@@ -98,6 +98,14 @@ def check_python_packages():
         INSTALL["faster-whisper"] + "; then the model, once: " + INSTALL["whisper-model"])
 
 
+def load_version(pkg):
+    """The version of an installed package, None when it cannot be read."""
+    try:
+        return json.loads(pkg.read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def check_node(remotion):
     node = shutil.which("node")
     v = out(["node", "--version"]).strip() if node else ""
@@ -127,8 +135,10 @@ def check_node(remotion):
     if ship:
         add(f"Remotion {ship}+ (the kit is checked with it)", "recommended", not newer(ship, ver.lstrip("^~=v ")),
             ver, remotion_fix(ship))
-    add("node_modules installed", "recommended", (Path(remotion) / "node_modules" / "remotion").is_dir(), "",
-        f"cd {remotion} && npm install")
+    there = load_version(Path(remotion) / "node_modules" / "remotion" / "package.json")
+    other = there and re.fullmatch(r"\d+\.\d+\.\d+\S*", ver) and there != ver  # a range ("^4.0", "4.0") is not one version
+    add("node_modules installed", "recommended", (Path(remotion) / "node_modules" / "remotion").is_dir() and not other,
+        f"remotion {there} is installed, package.json asks for {ver}" if other else "", f"cd {remotion} && npm install")
     have, ship = kit_version(Path(remotion) / "src"), kit_version(KIT)
     # a kit newer than the plugin's: kit.py update refuses to roll it back, so the advice is the plugin's update
     # (review 2026-11-17 #35: doctor sent the person to the command that says no)

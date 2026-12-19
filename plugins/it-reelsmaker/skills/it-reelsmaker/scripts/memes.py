@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reels_common import (GIF_EXT, IMAGE_EXT, VIDEO_EXT, edit_dir, editing_json, effective, library_dirs, load_config, load_json, media_kind,
                           online, probe, project_root, rel, run, score, terms, utf8_stdio, warn)
+from vp_core import meets
 from footage import put_insert, rights_blocked, save_credit, verdict_columns
 
 RIGHTS_OK = {"own", "licensed", "cc", "library"}  # library: the asset library, rights per the catalog's verdict
@@ -391,7 +392,7 @@ def cmd_place(a):
             sys.exit(f"--cam {a.cam}: expected z,cx,cy")
     L = ml.layout(s, doc)
     t0, t1 = i["start"], i["start"] + i["dur"]
-    keep = [k for k in plan.get("keep_clear", []) if k["start"] < t1 and k["end"] > t0]
+    keep = [k for k in plan.get("keep_clear", []) if meets(k, t0, t1)]
     paths = ml.frames(e, t0, t1, e / "inserts" / f"_{i['id']}")
     if a.no_face:
         faces = []

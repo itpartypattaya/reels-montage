@@ -32,7 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import photo_move
-from pic_track import MOVES, copy_shot
+from pic_track import MOVES, copy_shot, one_mark
 from reels_common import PHOTO_EXT, run, warn
 
 FITS = ("cover", "contain")
@@ -411,6 +411,7 @@ def build(c, e, segments, shots, total_video, level=True, final=None):
             except footage.ShortSource as x:
                 sys.exit(f"cut.json picture shot {g['i']}: {x}")
         files.append(out)
+    files = one_mark(files)
     lst = clips / "list.txt"
     lst.write_text("".join(f"file '{p.name}'\n" for p in files), encoding="utf-8")
     vtmp, atmp = clips / "video_only.mp4", clips / "audio_only.m4a"

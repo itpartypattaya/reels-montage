@@ -6,7 +6,7 @@ from reels_common import (CORNER_BOX, FRAMED_LABEL_UP, SUB_BLOCK_H, budget, edit
                           framed_at, framed_issues, framed_source, load_json, locked, online, probe, save_json, voice_mode)
 from vp_core import (CTA_RE, GEN_FIELDS, KINDS, SOURCES, STATUSES, TRANSITIONS, WINDOW_DEFAULT, build_plan,
                      current_settings, cut_id, editing_plan, end_now, end_tail, ensure_plan, fmt_t, format_label, load_plan,
-                     no_footage, norm_words, plan_duration, plan_path, resolve_at, snapshot)
+                     meets, no_footage, norm_words, plan_duration, plan_path, resolve_at, snapshot)
 from vp_scenes import (COVER_MODES, check_scenes, default_box, faces_seen, scene_text, scenes_only_cover, tone_issues,
                        window_issues, with_zones)
 from vp_defects import (defect_issues, stranger_issues)
@@ -405,6 +405,9 @@ def cmd_validate(a, quiet=False):
     fdata = fc.load(e)
     if not only:
         warns += [m for m in (media_note(e), measured_note(e, "faces.json")) if m]
+        marks = fc.not_faces(e)
+        if marks:
+            warns.append("marked as not a face, not checked there: " + ", ".join(f"{m['start']:.2f}-{m['end']:.2f} s ({m['why']})" for m in marks))
     fr = None if only else framed_at(e)
     errs += [f"reel.json: {m}" for m in framed_issues(load_json(e / "reel.json", {}) or {})]
     errs += voice_issues(e, plan, s, callouts)
@@ -530,7 +533,7 @@ def cmd_validate(a, quiet=False):
                     (errs if i["status"] == "ready" else warns).append(
                         f"{tag}: position and size are not chosen: memes.py place {plan['id']} {tag}")
                 else:
-                    keep = [k for k in plan.get("keep_clear", []) if k["start"] < i["start"] + i["dur"] and k["end"] > i["start"]]
+                    keep = [k for k in plan.get("keep_clear", []) if meets(k, i["start"], i["start"] + i["dur"])]
                     # everything in screen coordinates: the rough cut's faces (faces.json) -> through the meme's camera
                     # (memes.py place --cam writes i["cam"]; None means no camera). No cam field (an old plan): the
                     # coordinate system of the rough cut's faces is unknown, so with the meme's faces already checked

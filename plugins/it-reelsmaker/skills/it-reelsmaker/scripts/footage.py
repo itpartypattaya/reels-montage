@@ -668,6 +668,11 @@ def usable(src_dur, start, speed):
     return max(0.0, (float(src_dur) - start) / speed)
 
 
+# a photo of a picture shot -> the color of an ordinary clip: said here, or ffmpeg writes a JPEG's own (full range, bt470bg)
+PHOTO_COLOR = (",scale=out_range=tv:out_color_matrix=bt709,format=yuv444p,"
+               "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709")
+
+
 def prepare_shot(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=1.0, look=None, size=(1080, 1920),
                  fps=30, move="none", roi=None):
     """prepare(strict=True): one picture shot of cut.json at the video's size and fps, exactly round(dur * fps) frames,
@@ -707,6 +712,7 @@ def prepare_shot(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=
         else:
             body = framing(f"[0:v]{turn},format=rgb24," if turn else "[0:v]format=rgb24,")
             body += f",fps={fps}" + (f",{zp.replace('zoompan=', 'zoompan=d=1:', 1)}" if zp else "")
+        body += PHOTO_COLOR
     else:
         info = probe(src)
         src_dur = info.get("dur")
@@ -724,10 +730,10 @@ def prepare_shot(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=
             body += "," + zp.replace("zoompan=", "zoompan=d=1:", 1)
         inputs = ["-ss", f"{start:.3f}", "-t", f"{dur * speed + 0.5:.3f}", "-i", src]
     if look:
-        filt = look_chain(look, body, "v")
+        filt = look_chain(look, body, "v", matrix=None if is_img else info.get("matrix"))
         inputs += lut_inputs(look)
     else:
-        filt = body + ",setsar=1,format=yuv420p[v]"
+        filt = look_chain({}, body, "v", matrix=None if is_img else info.get("matrix"))
     run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", filt, "-map", "[v]", "-an", "-frames:v", str(n),
          "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-movflags", "+faststart", out])
     info = probe(out)

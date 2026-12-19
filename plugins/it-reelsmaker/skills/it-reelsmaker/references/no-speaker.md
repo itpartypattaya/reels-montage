@@ -134,7 +134,9 @@ comes out small.
 reading floor counted from the frame when the whole text is on screen and the entrance is over, until the text starts
 to leave (the plan check counts it the same way), plus `hold`; the blocks back to back, whole frames. With `--bpm` each
 block runs on to the next beat of the music, never shorter. It writes `script.json -> timing` with the text's
-fingerprint: an edit of the text after it stops `cut.py`, `music.py` and `validate` until the script is timed again.
+fingerprint: an edit of the text after it stops `cut.py`, `music.py` and `validate` until the script is timed again. After
+any edit of `script.json` (an accent or a box too) `passport.py edit/<id>` names the next step: time the text, cut, `init
+--no-speech --force`, stage; `kit.py render` refuses props staged from the earlier text.
 
 **The cut list.** No `ranges` (nothing is spoken), only picture blocks; their times may name the text blocks:
 

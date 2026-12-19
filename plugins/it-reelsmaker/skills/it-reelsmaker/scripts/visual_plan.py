@@ -93,7 +93,7 @@ from vp_core import (ABSTRACT_RE, AND_RE, CTA_RE, EMO_RE, END_CARD_S, FILLER_RE,
                      SOURCES, STATUSES, TRANSITIONS, UI_RE, WHY_OLD_FINISH, WINDOW_DEFAULT, WINDOW_SLOTS, _LIN,
                      _RU_AZ, _YE, _YO, _ru, auto_plan, build_plan, current_settings, cut_id, editing_plan, end_now,
                      end_tail, ensure_plan, enumeration, find_spoken, finish_of, fmt_t, format_label, is_inside,
-                     item_time, jround, load_plan, near_match, no_footage, norm_words, overlap, phrases, plan_duration,
+                     item_time, jround, load_plan, near_match, no_footage, norm_words, meets, overlap, phrases, plan_duration,
                      plan_path, read_need, refresh_plan, pin_span, resolve_at, scene_hints, snapshot, srgb_lum, NO_FOOTAGE,
                      SHAPES, VOICE_MAX_S, shape_error)  # noqa: F401
 from vp_camera import (camera_at, camera_off_on_moves, camera_shots, camera_view, chin_on_screen, plan_camera,
@@ -120,8 +120,8 @@ from vp_validate import (cmd_validate, follow_clock, follow_rough_cut, profile_i
 from vp_stage import (cmd_export, copy_voice, refresh, series_marks, stage, with_tone)  # noqa: F401
 from vp_shade import (SHADE_LINES, SHADE_TARGET, SHADE_X, cmd_shade)  # noqa: F401
 from vp_script import (BPM_RANGE, ENDING_ROLES, SCRIPT_FPS, MAX_BLOCK_S, ROLES, ROLE_TYPE, TEXT_TYPES, beats_file, beats_issues,
-                       block_type, clock_id, cmd_script, default_mode, load_script, read_frames, scene_of, script_id, script_issues, script_path,
-                       sha256_of, time_script, timing_of)  # noqa: F401
+                       block_ids, block_type, clock_id, cmd_script, default_mode, load_script, read_frames, scene_issues, scene_of, script_id, script_issues, script_path,
+                       script_state, script_steps, sha256_of, time_script, timing_of)  # noqa: F401
 
 
 def cmd_init(a):
@@ -270,7 +270,7 @@ def init_scenes_voice(a):
 def init_no_speech(a):
     """A no-speech reel (reel.json -> voice: none): the rough cut is the picture (cut.py on silent clips, timed by
     script.json), the scenes are the script's text blocks, word for word, at their timing (vp_script.py)."""
-    from vp_script import clock_id, scene_of, timing_of
+    from vp_script import block_ids, clock_id, scene_of, timing_of
     e = edit_dir(a.edit)
     doc, tm = timing_of(e)
     cap = load_json(e / "captions.json") or {}
@@ -300,6 +300,7 @@ def init_no_speech(a):
         if (old or {}).get("accepted_defects"):
             plan["accepted_defects"] = old["accepted_defects"]
         plan["format"] = "silent"
+        plan["script_blocks"] = block_ids(doc)
         plan["script_timing"] = [{"id": b["id"], "start": b["start"], "dur": b["dur"]} for b in tm["blocks"]]
         times = {b["id"]: b for b in tm["blocks"]}
         for k, b in enumerate(doc["blocks"]):

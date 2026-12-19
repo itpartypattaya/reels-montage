@@ -99,7 +99,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from level import describe as describe_level, level_audio
 from passport import media_of
-from pic_track import copy_shots
+from pic_track import copy_shots, one_mark
 from reels_common import (brand_file, edit_dir, file_mark, inside, load_config, load_json, probe, project_root, publish, run, safe_slug,
                           significant, speaker_of, take_words, utf8_stdio, warn)
 
@@ -472,17 +472,23 @@ def video_graph(c, src, speed, out_label="v"):
     chain.append(f"fps={c['fps']}:start_time=0")
     if src["scale"]:
         chain.append(src["scale"])
-    return look_chain(src.get("look") or c, "[0:v]" + ",".join(chain), out_label)
+    return look_chain(src.get("look") or c, "[0:v]" + ",".join(chain), out_label, matrix=(src.get("info") or {}).get("matrix"))
 
 
-def look_chain(c, head, out_label="v", lut_in="[1:v]"):
+def look_chain(c, head, out_label="v", lut_in="[1:v]", matrix=None):
     """The look after a filter chain (head) that ends in the frame to color: look.correct, the LUT at lut_mix (the
     HALD image on input lut_in), look.grade, then setsar and yuv420p -> [out_label]. One function for the rough cut,
     balance.py's still and footage.py's cutaways from the same shoot: they share one color (T2: a cutaway prepared
-    with its own LUT step came out a different color from the cut around it)."""
+    with its own LUT step came out a different color from the cut around it). The range is always the video one: the
+    pieces are joined without encoding, and a full-range phone clip or a photo changed the format in the middle of the
+    file (ffmpeg restarts its filters there: a contact sheet lost the first ten seconds). The same for the color matrix: a
+    source that names another one than bt709 (matrix: probe's; Android phones, old cameras, HDR) is converted, with the same
+    colors on screen; one that names none is left alone (pic_track.one_mark)."""
     if c.get("correct"):
         head += "," + c["correct"]
-    tail = (f",{c['grade']}" if c.get("grade") else "") + f",setsar=1,format=yuv420p[{out_label}]"
+    other = matrix not in (None, "", "unknown", "bt709", "gbr")
+    tail = (f",{c['grade']}" if c.get("grade") else "") + ",setsar=1,scale=out_range=tv" + (":out_color_matrix=bt709" if other else "") \
+        + ",format=yuv420p" + (",setparams=colorspace=bt709" if other else "") + f"[{out_label}]"
     if not c.get("lut"):
         return head + tail
     mix = max(0.0, min(1.0, c.get("lut_mix", LUT_MIX)))
@@ -795,7 +801,8 @@ def join(e, parts, segments, level=True, out=None):
     the joined audio is leveled first (level.py); returns its report (None without leveling or when it could not run)."""
     clips = e / "clips"
     lst = clips / "list.txt"
-    lst.write_text("".join(f"file '{p.name}'\n" for p in parts), encoding="utf-8")
+    shown = one_mark(parts) if len({g["source"] for g in segments}) > 1 else parts  # one camera: one format already
+    lst.write_text("".join(f"file '{p.name}'\n" for p in shown), encoding="utf-8")
     vtmp, atmp = clips / "video_only.mp4", clips / "audio_only.m4a"
     run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-map", "0:v", "-c", "copy", vtmp])
     from cut_voice import join_audio  # in batches: ~190 segments in one run passed the Windows command-line limit

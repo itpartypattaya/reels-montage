@@ -8,7 +8,7 @@ from reels_common import (FRAMED_HOOK_MIN, MEME_SIZES, SUB_BAND, SUB_BLOCK_H, SU
                           framed_at, inside, load_json, media_kind, numbers, probe, ui_zone, voice_mode, warn, HEIF_EXT, UnreadablePhoto,
                           photo_file)
 from vp_core import (HEADROOM_BAND, HEADROOM_MIN, SCENE_MODES, STATUSES, TRANSITIONS, WINDOW_DEFAULT, WINDOW_SLOTS,
-                     current_settings, editing_plan, find_spoken, fmt_t, format_label, is_inside, item_time, jround,
+                     current_settings, editing_plan, find_spoken, fmt_t, format_label, is_inside, item_time, jround, meets,
                      near_match, no_footage, norm_words, overlap, pin_span, plan_duration, read_need, resolve_at, shape_error, SHAPES)
 from vp_camera import (camera_at, camera_view, plan_camera)
 from pic_track import on_graphic, over_speaker, pic_shots, purposes
@@ -115,7 +115,7 @@ def window_issues(e, plan, ins, box, fdata=None):
                    + ("with the camera of camera.json)" if shots else "with the camera)" if ins.get("cam") else
                       "without a camera: if the span has a push-in, add ... --cam z,cx,cy)"))
     for k in plan.get("keep_clear", []):
-        if k["start"] < t1 and k["end"] > t0 and fc.inter(box, k["box"]):
+        if meets(k, t0, t1) and fc.inter(box, k["box"]):
             out.append(f"the window covers '{k.get('what', 'graphics')}' {k['box']}")
     return out
 
@@ -323,7 +323,7 @@ def scene_box_issues(e, plan, sc, box, fdata=None):
         out.append(f"box {box} covers the speaker's window {win} (the face must stay visible)")
     t0, t1 = sc["start"], sc["start"] + sc["dur"]
     for k in p.get("keep_clear", []):
-        if k["start"] < t1 and k["end"] > t0 and fc.inter(box, k["box"]):
+        if meets(k, t0, t1) and fc.inter(box, k["box"]):
             out.append(f"the box covers '{k.get('what', 'graphics')}' {k['box']}")
     return out
 
@@ -818,7 +818,7 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
         if rub and mode in ("overlay", "window") and typ != "cover":  # the series' label sits over every scene's top
             r0, r1 = rub
             box = sc.get("box") or default_box(mode)
-            if sc["start"] < r1 and sc["start"] + sc["dur"] > r0 and fc.inter(box, RUBRIC_BOX):
+            if meets({"start": sc["start"], "end": sc["start"] + sc["dur"]}, r0, r1) and fc.inter(box, RUBRIC_BOX):
                 E(sc, f"box {box} lies under the rubric label (y {RUBRIC_BOX[1]}-{RUBRIC_BOX[1] + RUBRIC_BOX[3]}, "
                       f"reel.json -> rubric): start it at y {UNDER_RUBRIC[1]} or lower (--box, or box in script.json)")
         if voice_band and mode == "full" and typ != "cover" and not hides_subtitles(sc, s):

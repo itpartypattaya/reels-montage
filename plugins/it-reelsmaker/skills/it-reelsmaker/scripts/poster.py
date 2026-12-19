@@ -261,6 +261,8 @@ def faces_near(e, t, span=0.5):
     for name in ("faces_render.json", "faces.json"):
         d = load_json(e / name)
         if d and isinstance(d.get("samples"), list):
+            from faces import drop_marked
+            drop_marked(e, d)
             return any(s.get("faces") for s in d["samples"] if abs(float(s.get("t", -9)) - t) <= span)
     return None
 

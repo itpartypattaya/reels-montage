@@ -15,7 +15,7 @@ from pathlib import Path
 
 import passport
 from reels_common import SUB_BAND, brand_file, load_json
-from vp_core import jround, resolve_at
+from vp_core import jround, meets, resolve_at
 from vp_scenes import VOICE_SUB_GAP, scene_keep_entries, scene_tone
 
 POSES = ["neutral", "talk", "point_left", "point_right", "point_up", "palm", "think", "surprise", "celebrate", "shrug",
@@ -188,7 +188,7 @@ def ui_safe_of(s, doc=None):
 def full_scenes(plan, t0, t1):
     """The full scenes on screen at the same time as the mascot [t0, t1): their text ends above it."""
     return [i for i in plan.get("inserts", []) if i.get("kind") == "scene" and i.get("status") != "skipped"
-            and i.get("type") != "cover" and i.get("mode") == "full" and i["start"] < t1 and i["start"] + i["dur"] > t0]
+            and i.get("type") != "cover" and i.get("mode") == "full" and meets({"start": i["start"], "end": i["start"] + i["dur"]}, t0, t1)]
 
 
 def facing_of(m, geo):
@@ -537,7 +537,7 @@ def issues(e, plan, s, doc, brand, bdir, fps=30):
         errs.append(f"mascot {r}: on the subtitle band {band} (its lowest point must stay {BAND_GAP} px above y "
                     f"{band[0]}): mascot.py plan --auto-place, or a smaller --scale")
     for k in keep_boxes(e, plan):
-        if k["start"] < t1 and k["end"] > t0 and hits(r, k["box"]):
+        if meets(k, t0, t1) and hits(r, k["box"]):
             errs.append(f"mascot {r}: over {k.get('what')} {k['box']} at {k['start']:.1f}-{k['end']:.1f} s")
     scenes = [i for i in plan.get("inserts", []) if i.get("kind") == "scene" and i.get("status") != "skipped"
               and i.get("type") != "cover"]
@@ -557,7 +557,7 @@ def issues(e, plan, s, doc, brand, bdir, fps=30):
                         f"px (y {FULL_TEXT_TOP}-{text_bottom}, at least {FULL_TEXT_MIN}): lower it or a smaller --scale "
                         f"(mascot.py plan --auto-place)")
     for sc_ in scenes:
-        if sc_.get("mode") == "panel" and sc_["start"] < t1 and sc_["start"] + sc_["dur"] > t0:
+        if sc_.get("mode") == "panel" and meets({"start": sc_["start"], "end": sc_["start"] + sc_["dur"]}, t0, t1):
             warns.append(f"mascot: drawn over the panel scene {sc_['id']}: textcheck.py measures its text "
                          f"against the mascot (text on the mascot is an error)")
         for edge, name in ((sc_["start"], "entrance"), (sc_["start"] + sc_["dur"], "exit")):

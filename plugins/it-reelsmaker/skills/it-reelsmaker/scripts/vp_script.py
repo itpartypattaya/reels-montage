@@ -193,6 +193,47 @@ def timing_of(e, stop=True):
     return doc, (None if why else tm)
 
 
+def block_ids(doc):
+    """{block id: the fingerprint of what its scene is made from}: everything of the block but the notes for people. The plan
+    keeps it (init --no-speech): an accent or a box changed in script.json moves no second, so script_id may stay."""
+    return {b["id"]: hashlib.sha1(json.dumps({k: v for k, v in b.items() if k not in ("what", "why")}, ensure_ascii=False,
+                                             sort_keys=True).encode("utf-8")).hexdigest()[:12] for b in doc["blocks"]}
+
+
+def script_state(e, plan=None):
+    """What was made from script.json and is of its earlier text: {"script" | "cut" | "plan": why}, {} when all follow it.
+    For passport.py; a script that cannot be read is "broken"."""
+    e = Path(e)
+    try:
+        doc, tm = timing_of(e, stop=False)
+    except SystemExit as x:
+        return {"broken": str(x)}
+    out = {}
+    if tm is None:
+        out["script"] = "its text changed after it was timed" if isinstance(doc.get("timing"), dict) else "its text blocks are not timed yet"
+    cap = load_json(e / "captions.json") or {}
+    if tm and cap.get("clock_id") and cap["clock_id"] != clock_id(tm):
+        out["cut"] = "it was cut for another timing of the text (script.json)"
+    if plan and plan.get("inserts"):
+        was, now = plan.get("script_blocks"), block_ids(doc)
+        moved = [b for b in {**(was or {}), **now} if was and was.get(b) != now.get(b)]
+        errs, _ = scene_issues(doc, tm, plan)
+        if moved or errs:
+            out["plan"] = f"{', '.join(moved)} of script.json changed after its scenes were made" if moved else errs[0]
+    return out
+
+
+def script_steps(e, state):
+    """The commands from script.json to a plan of its present text, for this script_state."""
+    tm = (load_json(script_path(e)) or {}).get("timing")
+    bpm = f" --bpm {tm['bpm']:g}" if isinstance(tm, dict) and tm.get("bpm") else ""
+    ed = f"edit/{Path(e).name}"
+    ed = ed if re.fullmatch(r"[\w./-]+", ed) else f'"{ed}"'
+    steps = [("script", f"visual_plan.py script {ed}{bpm}"), ("cut", f"cut.py {ed}"), ("plan", f"visual_plan.py init {ed} --no-speech --force")]
+    first = next((k for k, (name, _) in enumerate(steps) if name in state), len(steps))
+    return [cmd for _, cmd in steps[first:]]
+
+
 def cmd_script(a):
     """visual_plan.py script edit/<id> [--bpm N]: time the text blocks, write script.json -> timing, print them."""
     e = edit_dir(a.edit)
@@ -222,6 +263,27 @@ def script_issues(e, plan):
                     f"script edit/{e.name}" + (f" --bpm {tm['bpm']:g}" if tm and tm.get("bpm") else "")
                     + ", then cut.py and init --no-speech --force")
         tm = None
+    x, y = scene_issues(doc, tm, plan)
+    errs, warns = errs + x, warns + y
+    was, now = plan.get("script_blocks"), block_ids(doc)
+    moved = [b for b in now if was and b in was and was[b] != now[b]]
+    if moved:
+        warns.append(f"{f.name}: {', '.join(moved)} changed after the plan was made (an accent, a box, a mode count too): the scenes "
+                     f"keep the old look until init --no-speech --force")
+    cap = load_json(Path(e) / "captions.json") or {}
+    if tm and cap.get("clock_id") and cap["clock_id"] != clock_id(tm):
+        errs.append("the rough cut was cut for another timing of the text (blocks moved, the same length or not): "
+                    "cut.py again, then init --no-speech --force")
+    if tm and abs(float(plan.get("duration") or 0) - float(tm["duration"])) > 0.5 / SCRIPT_FPS:
+        errs.append(f"the plan is {plan.get('duration')} s, the timed text {tm['duration']} s: cut.py again "
+                    f"(the rough cut follows the text)")
+    return errs, warns
+
+
+def scene_issues(doc, tm, plan):
+    """The plan's scenes against the script's blocks: their text word for word, each once, at the timing tm (None: not timed
+    now, the seconds are not judged). -> (errors, warnings)."""
+    errs, warns = [], []
     times = {b["id"]: b for b in (tm or {}).get("blocks") or []}
     # only a scene that goes into the render shows its block: a skipped or pending one is not exported (Codex review)
     scenes = [i for i in plan.get("inserts", []) if i.get("kind") == "scene" and i.get("type") != "cover"
@@ -234,10 +296,10 @@ def script_issues(e, plan):
         bid = b.get("id")
         got = by.get(bid) or []
         if not got:
-            errs.append(f"{f.name} block {bid}: missing from the plan: every block of the brief is on screen once")
+            errs.append(f"script.json block {bid}: missing from the plan: every block of the brief is on screen once")
             continue
         if len(got) > 1:
-            errs.append(f"{f.name} block {bid}: shown twice ({', '.join(x['id'] for x in got)}): once is the rule")
+            errs.append(f"script.json block {bid}: shown twice ({', '.join(x['id'] for x in got)}): once is the rule")
         for sc in got:
             lines = [str(x) for x in ((sc.get("text") or {}).get("lines") or [])]
             if [x.strip() for x in lines] != [str(x).strip() for x in b.get("lines") or []]:
@@ -251,14 +313,7 @@ def script_issues(e, plan):
     known = {b.get("id") for b in doc["blocks"]}
     for bid, got in by.items():
         if bid not in known:
-            errs.append(f"{', '.join(x['id'] for x in got)}: block {bid} is not in {f.name}")
-    cap = load_json(Path(e) / "captions.json") or {}
-    if tm and cap.get("clock_id") and cap["clock_id"] != clock_id(tm):
-        errs.append("the rough cut was cut for another timing of the text (blocks moved, the same length or not): "
-                    "cut.py again, then init --no-speech --force")
-    if tm and abs(float(plan.get("duration") or 0) - float(tm["duration"])) > 0.5 / SCRIPT_FPS:
-        errs.append(f"the plan is {plan.get('duration')} s, the timed text {tm['duration']} s: cut.py again "
-                    f"(the rough cut follows the text)")
+            errs.append(f"{', '.join(x['id'] for x in got)}: block {bid} is not in script.json")
     return errs, warns
 
 

@@ -2,6 +2,23 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.46.0
+
+Fixes from a whole no-speech reel made of phone clips and photos, from the sources to the master. Nothing needs a change
+in your files.
+
+- **An edited text reaches the video.** In a reel without a voice, a change in `script.json` after the stage (a word, an
+  accent, the tempo) was not noticed: the passport said all was fine and the old text was rendered. Now the passport names
+  the next step, and `kit.py render` stops with the commands to run.
+- **Photos and clips from different cameras in one rough cut** have the same color format. Where a photo or a clip of another
+  camera stood next to the others, the format changed in the middle of `final.mp4`, and ffmpeg lost frames there in contact
+  sheets. The colors on screen stay as they were.
+- **“This is not a face.”** A hand with a glass taken for a face failed the checks with no way to answer:
+  `faces.py not-a-face edit/<id> --from S --to S --why "…"` leaves that stretch out until the next cut.
+- **Scenes back to back** are no longer reported as covering each other because of rounding.
+- **Other.** The passport's commands name your Remotion project when it is in the settings; `doctor.py` sees a Remotion
+  other than the one the project asks for; no warning about subtitles in a reel that has none.
+
 ## 1.45.0
 
 The reel's passport (1.43.0) after a review of its own. Nothing needs a change in your files.

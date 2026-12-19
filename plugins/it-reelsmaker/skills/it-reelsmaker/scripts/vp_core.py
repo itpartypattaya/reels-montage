@@ -629,6 +629,12 @@ def end_now(a, plan):
     return kind, corner, hook
 
 
+def meets(k, t0, t1):
+    """The zone k (start, end) is on screen at some moment of [t0, t1]. Back to back is not together: 8.067 + 3.466 is
+    11.533000000000001, and a scene "covered" the next one, which starts at 11.533."""
+    return k["start"] < t1 - 1e-6 and k["end"] > t0 + 1e-6
+
+
 def overlap(a, b):
     return min(a["start"] + a["dur"], b["start"] + b["dur"]) - max(a["start"], b["start"])
 

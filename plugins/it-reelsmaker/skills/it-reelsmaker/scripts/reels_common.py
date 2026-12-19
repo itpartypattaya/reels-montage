@@ -1246,19 +1246,19 @@ ANALYSIS_AF = "aresample=16000:async=1:first_pts=0"
 
 
 def probe(p):
-    """w, h, dur, fps, has_audio, vcodec, pix_fmt (the phone rotation tag applied; a HEIC: of its upright JPEG, an
+    """w, h, dur, fps, has_audio, vcodec, pix_fmt, matrix (color_space; the phone rotation tag applied; a HEIC: of its upright JPEG, an
     unreadable one: nothing known)."""
     if Path(p).suffix.lower() in HEIF_EXT:
         try:
             p = photo_file(p)
         except UnreadablePhoto:
-            return {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None}
+            return {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None, "matrix": None}
     r = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(p)], check=False)
     try:
         d = json.loads(r.stdout or "{}")
     except Exception:
         d = {}
-    info = {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None}
+    info = {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None, "matrix": None}
     for s in d.get("streams", []):
         if s.get("codec_type") == "video" and (s.get("disposition") or {}).get("attached_pic"):
             continue  # cover art of a recording (a phone memo, an mp3): a sound-only file, not a one-frame video
@@ -1271,7 +1271,7 @@ def probe(p):
             if rot in (90, 270):
                 w, h = h, w
             info.update(w=w, h=h, vcodec=s.get("codec_name"), pix_fmt=s.get("pix_fmt"),
-                        sar=s.get("sample_aspect_ratio") or "1:1")
+                        sar=s.get("sample_aspect_ratio") or "1:1", matrix=s.get("color_space"))
             fr = s.get("avg_frame_rate") or s.get("r_frame_rate") or "0/1"
             try:
                 a, b = fr.split("/")

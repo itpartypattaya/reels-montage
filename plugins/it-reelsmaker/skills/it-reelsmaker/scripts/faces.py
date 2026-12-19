@@ -311,6 +311,67 @@ def to_screen(data, frame):
     return data
 
 
+NOT_FACES = "not_faces.json"  # edit/<id>/: stretches a person looked at, where the detector's "face" is a hand, a glass, an animal
+
+
+def not_faces(e):
+    """The marks of not_faces.json that hold for the picture as it is cut now: [{start, end, why, shots_id}]. After a new cut
+    these seconds show something else, maybe a person."""
+    items = (load_json(Path(e) / NOT_FACES) or {}).get("items") or []
+    now = shots_id(load_json(Path(e) / "captions.json")) if items else None
+    live = [i for i in items if i.get("shots_id") == now]
+    if len(live) < len(items):
+        warn_once(f"{NOT_FACES}: {len(items) - len(live)} mark(s) were given for an earlier rough cut and are not used: look at the "
+                  f"frames and mark them again (faces.py not-a-face)")
+    return live
+
+
+def drop_marked(e, data):
+    """The boxes inside a marked stretch go to rejected with the person's reason, so every report still counts them."""
+    marks = not_faces(e)
+    for s in data["samples"] if marks else ():
+        m = next((m for m in marks if m["start"] - 1e-6 <= s["t"] <= m["end"] + 1e-6), None)
+        if m and s["faces"]:
+            s["rejected"] = [*s.get("rejected", []), *([*f[:5], f"marked as not a face: {m['why']}"] for f in s["faces"])]
+            s["faces"] = []
+    return data
+
+
+def cmd_not_a_face(a):
+    """A stretch with nobody in it where the detector sees a face: it is left out of the plan's checks and of the audit."""
+    e = edit_dir(a.edit)
+    f = e / NOT_FACES
+    items = (load_json(f) or {}).get("items") or []
+    if a.remove is not None:
+        if not 1 <= a.remove <= len(items):
+            sys.exit(f"--remove {a.remove}: {f} has {len(items)} mark(s)")
+        items.pop(a.remove - 1)
+    elif a.start is not None or a.end is not None or a.why:
+        if a.start is None or a.end is None or not a.start < a.end:
+            sys.exit("--from S --to S: the stretch in seconds of the video, from < to")
+        if not (a.why or "").strip():
+            sys.exit("--why: what it is (\"a hand with a glass\"): look at the frame first, a real face in this stretch would lose its protection")
+        sure = sorted(s["t"] for s in (load(e) or {}).get("samples", []) if a.start - 1e-6 <= s["t"] <= a.end + 1e-6
+                      and any(len(b) > 4 and b[4] >= STRONG for b in s["faces"]))
+        several = sorted(s["t"] for s in (load(e) or {}).get("samples", []) if a.start - 1e-6 <= s["t"] <= a.end + 1e-6 and len(s["faces"]) > 1)
+        if several:
+            warn(f"more than one box in {len(several)} frame(s) here ({several[0]:.2f}-{several[-1]:.2f} s): the mark drops them all; with a "
+                 f"person beside the object take it back (--remove)")
+        if sure:
+            warn(f"the detector is confident of a face in {len(sure)} sample(s) here ({sure[0]:.2f}-{sure[-1]:.2f} s): look at those frames "
+                 f"again; with a person in them take the mark back or make it shorter")
+        now = shots_id(load_json(e / "captions.json"))
+        items = [i for i in items if i.get("shots_id") == now]  # the marks of an earlier cut say nothing any more
+        items.append({"start": a.start, "end": a.end, "why": a.why.strip(), "shots_id": now})
+    if a.remove is not None or a.why:
+        save_json(f, {"items": items})
+    now = shots_id(load_json(e / "captions.json"))
+    for k, i in enumerate(items):
+        print(f"{k + 1}. {i['start']:.2f}-{i['end']:.2f} s: {i['why']}" + ("" if i.get("shots_id") == now else " (of an earlier cut, not used)"))
+    if not items:
+        print("no marks: the detector's faces are all used")
+
+
 def load(edit, raw=False, frame=None):
     """The rough cut's faces.json in 1080x1920 screen coordinates; false faces discarded (an older file without the
     filter is filtered on reading). A measurement in source geometry is mapped into the window: frame (x, y, w, h)
@@ -325,6 +386,8 @@ def load(edit, raw=False, frame=None):
         unfilter(data)
     elif data.get("filter", {}).get("v") != FILTER_V:
         filter_faces(data)  # the filter does not depend on scale: compute in the file's coordinates
+    if not raw:
+        drop_marked(edit, data)
     if data.get("geometry") == "source":
         fr = framed_at(edit)  # reel.json's window wins over the one stored at scan time: the source geometry is kept
         to_screen(data, frame or (fr or {}).get("window") or data.get("frame") or FRAME)
@@ -694,6 +757,8 @@ def cmd_audit(a):
     if data is None:
         print("face audit skipped (no model or OpenCV): check still frames by eye")
         return
+    if not a.raw:
+        drop_marked(e, data)
     save_json(e / "faces_render.json", data)
     sub = sub_band(e, a.sub, rendered=True)
     cap = load_json(e / "captions.json", {})
@@ -753,6 +818,7 @@ def cmd_audit(a):
                 cur = [t, t]
         spans.append(cur)
         print(f"✗ {kind}: " + ", ".join(f"{x:.2f}-{y:.2f} s" if y > x else f"{x:.2f} s" for x, y in spans))
+    print(f"nobody there (a hand, an object, an animal)? Look at the frame, then: faces.py not-a-face edit/{e.name} --from S --to S --why \"...\"")
     print("the audit does not see cards that were not registered with visual_plan.py keep-clear: check those on stills")
     sys.exit(1)
 
@@ -772,6 +838,10 @@ def main():
     p = sub.add_parser("check"); p.add_argument("edit"); p.add_argument("--box", required=True)  # noqa
     p.add_argument("--from", dest="start", type=float, required=True); p.add_argument("--to", dest="end", type=float, required=True)
     p.add_argument("--cam"); p.add_argument("--what"); p.add_argument("--frame", help=FR); p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("not-a-face", help="a stretch where the detector's \"face\" is a hand, an object or an animal and nobody is "
+                                          "in the frame: the checks leave it alone until the next cut; with no options: the marks")
+    p.add_argument("edit"); p.add_argument("--from", dest="start", type=float); p.add_argument("--to", dest="end", type=float)
+    p.add_argument("--why"); p.add_argument("--remove", type=int, metavar="N", help="take mark N back"); p.set_defaults(fn=cmd_not_a_face)
     p = sub.add_parser("audit", help="the finished render: audit out/<render>.mp4 --edit edit/<id>")
     p.add_argument("render", help="the rendered video, out/<render>.mp4 (not the video folder)")
     p.add_argument("--edit", required=True, help="the video folder, edit/<id>")

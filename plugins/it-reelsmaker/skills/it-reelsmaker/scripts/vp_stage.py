@@ -228,7 +228,7 @@ def stage(a, e):
             props["camera"], props["drift"] = cam, False
             print(f"camera: {len(cam)} shot(s) from camera.json")
         import faces as fc
-        top, band = subtitle_top(e, s, cam)
+        top, band = subtitle_top(e, s, cam, quiet=silent)  # no subtitles in a no-speech reel: nothing to warn about
         fr = None if only else framed_at(e)
         if fr:
             # the framed format: ReelKit draws the window, the label and the video inside it (props.framed); the
@@ -346,6 +346,9 @@ def stage(a, e):
     # The full choice goes into "finish" (the next stage keeps it, finish_of); the markers are what validate and the
     # profile's items read (end_tail, end_now, profile_issues)
     with editing_plan(e) as p2:
+        if plan.get("format") == "silent" and not p2.get("script_blocks"):  # a plan of a version before 1.46: from here on an
+            from vp_script import block_ids, load_script  # edit of script.json is seen; an existing record is init's alone
+            p2["script_blocks"] = block_ids(load_script(e))
         p2["finish"] = fin
         for k, on in (("corner", fin["corner"]), ("hook", bool(fin["hook"]))):
             if on:
