@@ -383,22 +383,23 @@ def file_identity(p):
 
 
 def same_file(identity, p):
-    """Is p the file this identity was taken from? The same size, and the same time, or (a copy or an archive can lose the
-    time) nothing left at the old path, or the same bytes as the original still there. The path alone decides nothing: a
-    project folder that was renamed counted as new recordings, and their corrected transcripts were made anew (2026-12-19)."""
+    """Is p the file this identity was taken from? The same size, and: the same bytes as the original, when that is still
+    there at another path (two recorders give files of one size and one time, 2026-12-20); else the same time, or (a copy
+    or an archive can lose the time) nothing left at the old path. The path alone decides nothing: a project folder that
+    was renamed counted as new recordings, and their corrected transcripts were made anew (2026-12-19)."""
     if not isinstance(identity, dict) or not Path(p).is_file():
         return False
     st = Path(p).stat()
     if identity.get("size") != st.st_size:
         return False
     same_time = lambda x: isinstance(identity.get("mtime_ns"), int) and abs(identity["mtime_ns"] - x.st_mtime_ns) <= MOVED_MTIME_S * 1e9  # noqa: E731
-    if same_time(st):
-        return True
     old = Path(str(identity.get("path") or ""))
     if not identity.get("path") or not old.is_file():
-        return bool(identity.get("path"))
+        return same_time(st) or bool(identity.get("path"))
     was = old.stat()
-    return was.st_size == st.st_size and same_time(was) and not os.path.samefile(old, p) and filecmp.cmp(old, p, shallow=False)
+    if os.path.samefile(old, p) or was.st_size != st.st_size or not same_time(was):  # p itself, or the original was replaced
+        return same_time(st)
+    return filecmp.cmp(old, p, shallow=False)
 
 
 MARK_PART = 1 << 20

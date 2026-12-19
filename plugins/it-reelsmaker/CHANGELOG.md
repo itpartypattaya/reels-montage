@@ -16,6 +16,8 @@ in your files.
 - **“This is not a face.”** A hand with a glass taken for a face failed the checks with no way to answer:
   `faces.py not-a-face edit/<id> --from S --to S --why "…"` leaves that stretch out until the next cut.
 - **Scenes back to back** are no longer reported as covering each other because of rounding.
+- **Two recordings with one file name, one size and one time** (two recorders stopped together) are no longer taken for one
+  file: the second one got the words of the first. Now the command stops and says whose transcript it is.
 - **Other.** The passport's commands name your Remotion project when it is in the settings; `doctor.py` sees a Remotion
   other than the one the project asks for; no warning about subtitles in a reel that has none.
 

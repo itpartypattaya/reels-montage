@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import make_video, needs_ffmpeg, run_script, write_json
+from conftest import ffmpeg, make_video, needs_ffmpeg, run_script, write_json
 from test_longform import cards, check, series  # noqa: F401 (series is a fixture)
 from test_plan import captions, plan_project
 from test_review_2026_12_19 import remotion
@@ -114,6 +114,40 @@ def test_a_copy_beside_the_original_is_the_same_recording(project):
     os.utime(new / "IMG_4821.MOV", (1_700_000_000, 1_700_000_000))
     r = transcribe(new, check=False)
     assert r.returncode != 0 and "another recording" in r.stderr
+
+
+def two_recorders(project):
+    """front/take.wav and side/take.wav: PCM of the same length is the same size, and both recorders stopped in one second."""
+    for d, hz in (("front", 440), ("side", 660)):
+        (project / d).mkdir()
+        ffmpeg("-f", "lavfi", "-i", f"sine=f={hz}:d=4:r=48000", "-c:a", "pcm_s16le", project / d / "take.wav")
+        os.utime(project / d / "take.wav", (1_700_000_000, 1_700_000_000))
+    a, b = project / "front" / "take.wav", project / "side" / "take.wav"
+    assert a.stat().st_size == b.stat().st_size and a.read_bytes() != b.read_bytes()
+
+
+@needs_ffmpeg
+def test_two_recordings_of_one_size_and_time_are_not_one(project):
+    # the second recorder's file was "cached" with the words of the first (Codex review of #76)
+    two_recorders(project)
+    run_script("transcribe.py", "edit/two", "front/take.wav", cwd=project, env=STUBS)
+    f = project / "edit" / "two" / "transcripts" / "take.json"
+    before = f.read_bytes()
+    r = run_script("transcribe.py", "edit/two", "side/take.wav", cwd=project, env=STUBS, check=False)
+    assert r.returncode != 0 and "another recording with the same file name" in r.stderr
+    assert f.read_bytes() == before
+    r = run_script("transcribe.py", "edit/two", "side/take.wav", "--force", cwd=project, env=STUBS)
+    assert Path(read(f)["source_identity"]["path"]) == (project / "side" / "take.wav").resolve()
+
+
+@needs_ffmpeg
+def test_a_copy_with_its_time_beside_the_original_keeps_its_words(project):
+    # the guard must not go too far: a backup made with the times kept, the original still there
+    f = corrected(project)
+    new = project.with_name("backup")
+    shutil.copytree(project, new)
+    assert (new / "IMG_4821.MOV").stat().st_mtime_ns == (project / "IMG_4821.MOV").stat().st_mtime_ns
+    assert transcribe(new).stdout.startswith("cached") and read(new / f)["words"][0]["text"] == "CORRECTED"
 
 
 @needs_ffmpeg
