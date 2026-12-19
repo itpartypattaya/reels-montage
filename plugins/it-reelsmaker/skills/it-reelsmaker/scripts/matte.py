@@ -35,6 +35,7 @@ import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from passport import picture_of
 from reels_common import local_media_args, inside, safe_slug, edit_dir, load_json, locked, probe, project_settings, run, save_json, ui_safe, utf8_stdio, warn
 
 W, H = 1080, 1920
@@ -301,7 +302,7 @@ def cmd_cut(a, engine=None):
     inside(e, e / "matte" / f"{a.name}.json", "matte output")
     inside(e, e / "matte" / f"{a.name}.webm", "matte output")
     inside(e, e / "matte" / f"{a.name}-check.png", "matte output")
-    video = Path(a.video) if a.video else e / "final.mp4"
+    video = Path(a.video) if a.video else picture_of(e, "so there is no figure to cut out")
     if not video.exists():
         sys.exit(f"no {video}")
     pr = probe(video)

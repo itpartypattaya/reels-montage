@@ -513,7 +513,8 @@ def cmd_rate(a):
     e = edit_dir(a.edit)
     cap = load_json(e / "captions.json")
     # a narration cut (a sound-only recording, cut_voice.py) is voice.wav, not final.mp4 (Codex review of PR #43)
-    sound = e / str(((cap or {}).get("voice") or {}).get("file") or "voice.wav") if (cap or {}).get("voice") else e / "final.mp4"
+    from passport import reel_mode
+    sound = reel_mode(e).track
     if not cap or not sound.exists():
         sys.exit(f"{e}: no captions.json or {sound.name}: build the rough cut first (cut.py)")
     envelope, hf = sm.load_envs(str(sound))

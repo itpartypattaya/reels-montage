@@ -29,6 +29,7 @@ import argparse, importlib.util, shutil, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from passport import picture_of  # noqa: E402
 from pic_track import pic_shots  # noqa: E402
 from reels_common import edit_dir, load_json, probe, utf8_stdio
 
@@ -192,7 +193,7 @@ def main():
     if not shutil.which("ffmpeg"):
         sys.exit("no ffmpeg on PATH")
     e = edit_dir(a.edit)
-    video = e / "final.mp4"
+    video = picture_of(e, "so there is nothing to follow")
     if not video.is_file():
         sys.exit(f"no {video}: the rough cut is tracked (cut.py)")
     fps = probe(video)["fps"]

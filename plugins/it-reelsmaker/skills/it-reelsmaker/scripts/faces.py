@@ -43,13 +43,14 @@ window, centered; the camera works relative to the window center ((540, 960) for
 past the video's edge (reels_common.cam_fit, as the kit draws it). zones/check clip faces to the window (beyond its
 edge a face is not visible); --frame sets another window. audit checks a face cut by the window's sides.
 """
-import argparse, hashlib, importlib.util, json, os, shutil, subprocess, sys, tempfile
+import argparse, importlib.util, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reels_common import (cam_fit, CHECK_MARGIN, FACE_MARGIN, READ_FRAME, SUB_BAND, SUB_MAX_TOP, edit_dir, framed_at, framed_view,
                           load_json, probe, project_root, project_settings, run, save_json, ui_safe, utf8_stdio, warn, warn_once)
-from pic_track import pic_shots, picture_id, shot_at, source_changes  # noqa: E402
+from passport import measured_note, picture_of  # noqa: E402
+from pic_track import pic_shots, shot_at, shots_id, source_changes  # noqa: E402
 
 W, H = 1080, 1920
 MODEL = None         # --model; otherwise it-reelsmaker.json -> face_model (model_path())
@@ -310,16 +311,6 @@ def to_screen(data, frame):
     return data
 
 
-def cut_mark(edit):
-    """Which picture the faces were measured on: the rough cut's pieces and picture shots, not its words or its sound
-    (a corrected subtitle or a levelled voice moves no face). None: no captions.json."""
-    cap = load_json(Path(edit) / "captions.json") or {}
-    if not cap.get("segments"):
-        return None
-    segs = [tuple(g.get(k) for k in ("source", "src_start", "src_end", "out_start", "out_dur")) for g in cap["segments"]]
-    return hashlib.sha1(repr((segs, picture_id(cap))).encode()).hexdigest()[:12]
-
-
 def load(edit, raw=False, frame=None):
     """The rough cut's faces.json in 1080x1920 screen coordinates; false faces discarded (an older file without the
     filter is filtered on reading). A measurement in source geometry is mapped into the window: frame (x, y, w, h)
@@ -327,9 +318,9 @@ def load(edit, raw=False, frame=None):
     data = load_json(Path(edit) / "faces.json")
     if not data or "samples" not in data:
         return data
-    if data.get("cut") and data["cut"] != cut_mark(edit):
-        warn_once(f"faces.json was measured on an earlier rough cut, its faces are at other seconds now: run "
-                  f"faces.py scan {Path(edit).name} again")
+    note = measured_note(edit, "faces.json")
+    if note:
+        warn_once(note)
     if raw:
         unfilter(data)
     elif data.get("filter", {}).get("v") != FILTER_V:
@@ -469,14 +460,15 @@ def parse_cam(s):
 
 def cmd_scan(a):
     e = edit_dir(a.edit)
-    video = Path(a.video) if a.video else e / "final.mp4"
+    video = Path(a.video) if a.video else picture_of(e, "so there are no faces to measure")
+    mark = None if a.video else shots_id(load_json(e / "captions.json"))  # before the scan: a cut can be rebuilt meanwhile
     fr = framed_at(e)  # reel.json -> format: framed: its window (else FRAME) for a horizontal video
     data = scan_video(video, a.step, a.raw, a.geometry, parse_box(a.frame) if a.frame else (fr or {}).get("window"))
     if data is None:
         print("faces not measured (no model or OpenCV): check faces on frames by eye")
         return
-    if not a.video and cut_mark(e):
-        data["cut"] = cut_mark(e)
+    if mark:
+        data["shots_id"] = mark
     save_json(e / "faces.json", data)
     n = sum(1 for s in data["samples"] if s["faces"])
     many = sum(1 for s in data["samples"] if len(s["faces"]) > 1)

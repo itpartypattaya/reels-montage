@@ -47,6 +47,7 @@ import argparse, json, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from passport import no_speech, reel_mode, render_note
 from reels_common import local_media_args, edit_dir, load_config, load_json, ui_safe, utf8_stdio, warn
 
 W, H = 1080, 1920
@@ -290,9 +291,9 @@ def hook_window(e):
 
 
 def no_voice(e):
-    """True for a reel with no speech (visual_plan.json format "silent"): its sound is music and sounds, so nothing
-    is timed to pauses of speech and no face can be caught mid-word."""
-    return (load_json(Path(e) / "visual_plan.json") or {}).get("format") == "silent"
+    """True for a reel with no speech (passport.py): its sound is music and sounds, so nothing is timed to pauses of
+    speech and no face can be caught mid-word."""
+    return no_speech(e)
 
 
 def rest_time(e, render=None):
@@ -328,6 +329,8 @@ def cmd_pick(a):
         print(f"render: {render} (the last kit.py render, render.json)")
     if not render.is_file():
         sys.exit(f"render not found: {render}")
+    if render_note(e, render):
+        warn(render_note(e, render))
     speech = not no_voice(e)
     if a.sheet:
         lo, hi, label = window_of(e, render, a.window, speech)
@@ -351,7 +354,7 @@ def cmd_pick(a):
         print(f"cover candidates ({label}, {lo:.2f}–{hi:.2f} s), "
               f"left to right: " + ", ".join(f"{j + 1}: {tt:.2f} s{'' if ok else ' (on speech)'}"
                                              for j, (tt, ok) in enumerate(cs)) + f" → {out}")
-        only = (load_json(e / "visual_plan.json") or {}).get("format") in ("scenes-only", "scenes-voice")  # no face
+        only = reel_mode(e).planned in ("scenes-only", "scenes-voice")  # no face
         face = not only and any(faces_near(e, tt) is not False for tt in ts)  # no face scan: assume there may be one
         if not any(ok for _, ok in cs):
             print(f"no pause of {PAUSE:.2f} s or more in the window (a dense cut): every candidate is on speech"

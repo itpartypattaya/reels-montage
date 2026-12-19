@@ -10,6 +10,7 @@ from vp_core import (CTA_RE, GEN_FIELDS, KINDS, SOURCES, STATUSES, TRANSITIONS, 
 from vp_scenes import (COVER_MODES, check_scenes, default_box, faces_seen, scene_text, scenes_only_cover, tone_issues,
                        window_issues, with_zones)
 from vp_defects import (defect_issues, stranger_issues)
+from passport import measured_note, media_note, reel_mode
 from pic_track import purposes, speaker_parts
 from vp_callouts import (_point, callout_at, callout_context, callout_times, check_callouts)
 
@@ -160,8 +161,8 @@ def voice_issues(e, plan, s, callouts):
     if voice_mode(s) != "off_camera":
         out.append(f"format 'scenes + voice': the narration is off camera, but reel.json has voice={voice_mode(s)}: "
                    f"reelcfg.py save edit/{e.name} --set voice=off_camera")
-    cap = load_json(e / "captions.json") or {}
-    if not (cap.get("voice") and (e / "voice.wav").is_file()):
+    now = reel_mode(e)
+    if now.cut in (None, "narration") and not (now.cut and now.track.is_file()):  # another cut: the plan's conflict
         out.append(f"format 'scenes + voice': no narration cut in {e.name} (voice.wav and captions.json -> voice): "
                    f"cut the recording with cut.py")
     if callouts:
@@ -180,9 +181,6 @@ def silent_issues(e, plan, s, tail=0.0, end=None):
     if voice_mode(s) != "none":
         errs.append(f"format 'no speech': the video has no voice, but reel.json has voice={voice_mode(s)}: reelcfg.py "
                     f"save edit/{e.name} --set voice=none")
-    cap = load_json(e / "captions.json") or {}
-    if cap.get("segments") or cap.get("words"):
-        errs.append("format 'no speech': captions.json has speech in it: cut.py again without ranges (voice none)")
     x, y = script_issues(e, plan)
     errs += x
     warns += y
@@ -318,7 +316,8 @@ def cmd_validate(a, quiet=False):
         if not plan.get("duration"):
             plan["duration"] = plan_duration(e, plan)
         cap0 = load_json(e / "captions.json") or {}
-        if plan.get("format") != "scenes-only" and cap0.get("duration") and plan.get("duration"):
+        other = reel_mode(e).conflict  # a plan for another kind of cut: named below, and the plan is not moved onto that cut
+        if not other and plan.get("format") != "scenes-only" and cap0.get("duration") and plan.get("duration"):
             if (abs(float(cap0["duration"]) - float(plan["duration"])) > 0.02
                     or plan.get("captions_id", cut_id(cap0)) != cut_id(cap0)):  # a re-cut of the same length too
                 follow_rough_cut(e, plan, cap0, s, prov, doc, quiet)
@@ -349,7 +348,7 @@ def cmd_validate(a, quiet=False):
     lim = doc.get("limits", {})
     brand = brand or {}
     ext = online()  # online sources (footage, memes) are available only with the online add-on
-    errs, warns = [], []
+    errs, warns = [other] if other else [], []
     if not plan.get("duration"):
         errs.append("the video length is unknown (no captions.json and no final.mp4): make the rough cut first")
         plan["duration"] = 0.0
@@ -400,6 +399,8 @@ def cmd_validate(a, quiet=False):
     cutaways = [m for m in memes if m.get("mode") == "cutaway"]
     import faces as fc
     fdata = fc.load(e)
+    if not only:
+        warns += [m for m in (media_note(e), measured_note(e, "faces.json")) if m]
     fr = None if only else framed_at(e)
     errs += [f"reel.json: {m}" for m in framed_issues(load_json(e / "reel.json", {}) or {})]
     errs += voice_issues(e, plan, s, callouts)

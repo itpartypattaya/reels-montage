@@ -82,6 +82,8 @@ from reels_common import (CORNER_BOX, FRAMED_HOOK_MIN, FRAMED_LABEL_UP, FRAMED_R
                           framed_at, framed_issues, framed_source, framed_view, inside, load_config, load_json, locked,
                           media_kind, numbers, online, parse_sets, probe, project_root, safe_slug, save_json, terms, ui_safe,
                           ui_zone, utf8_stdio, warn, LINE_FACE_MARGIN, UI_SAFE)
+from passport import reel_mode
+from pic_track import follows_sound
 # The plan's code is in the vp_* modules; this file is the command line and keeps every one of their names,
 # because the other scripts and the tests take them from visual_plan. Each module imports what it uses by
 # name, so a test that replaces a function patches it where the caller looks it up (vp_scenes.camera_at
@@ -92,7 +94,7 @@ from vp_core import (ABSTRACT_RE, AND_RE, CTA_RE, EMO_RE, END_CARD_S, FILLER_RE,
                      _RU_AZ, _YE, _YO, _ru, auto_plan, build_plan, current_settings, cut_id, editing_plan, end_now,
                      end_tail, ensure_plan, enumeration, find_spoken, finish_of, fmt_t, format_label, is_inside,
                      item_time, jround, load_plan, near_match, no_footage, norm_words, overlap, phrases, plan_duration,
-                     plan_path, read_need, refresh_plan, pin_span, resolve_at, scene_hints, snapshot, srgb_lum, staged_key, NO_FOOTAGE,
+                     plan_path, read_need, refresh_plan, pin_span, resolve_at, scene_hints, snapshot, srgb_lum, NO_FOOTAGE,
                      VOICE_MAX_S)  # noqa: F401
 from vp_camera import (camera_at, camera_off_on_moves, camera_shots, camera_view, chin_on_screen, plan_camera,
                        same_source, source_files, src_to_out, subtitle_top, subtitles_in)  # noqa: F401
@@ -132,10 +134,10 @@ def cmd_init(a):
     cap = load_json(e / "captions.json")
     if not cap:
         sys.exit(f"no {e / 'captions.json'}: the visual plan is built after the rough cut (step 6)")
-    if not cap.get("segments") and not cap.get("words") and (e / "script.json").is_file():
-        sys.exit(f"{e.name} is a no-speech reel (script.json, no speech in captions.json): visual_plan.py init "
-                 f"edit/{e.name} --no-speech")
-    if cap.get("voice"):  # cut.py cut a narration: no picture to plan over (a final.mp4 here is an earlier cut's)
+    now = reel_mode(e).cut
+    if now == "text":
+        sys.exit(f"{e.name} is a no-speech reel (no speech in captions.json): visual_plan.py init edit/{e.name} --no-speech")
+    if now == "narration":  # no picture to plan over (a final.mp4 here is an earlier cut's)
         sys.exit(f"{e.name} is a narration cut (voice.wav, no picture): its plan is scenes over the voice: "
                  f"visual_plan.py init edit/{e.name} --scenes-voice")
     over = parse_sets(a.set)
@@ -149,6 +151,8 @@ def cmd_init(a):
             with editing_json(e / "reel.json", {}) as reel:
                 reel.update(over)
             print(f"{e / 'reel.json'}: " + ", ".join(f"{k}={v}" for k, v in over.items()))
+        if "voice" not in over:
+            drop_old_voice(e, old, cap)
         s, prov, doc, bdir, brand = current_settings(e, old)
         plan = build_plan(e, cap, s, prov, doc)
         plan["keep_clear"] = own_zones(old)
@@ -178,6 +182,22 @@ def cmd_init(a):
                                                                                          "generate_now": "generate_now",
                                                                                          "online_memes": "use_online_memes"}[k]):
             print(f"  fallback: {k} - {r}")
+
+
+def drop_old_voice(e, old, cap):
+    """reel.json -> voice: off_camera is written by `init --scenes-voice`; left over when the reel became a talking head, it
+    kept the subtitles on over full scenes and took the speaker's rules off, without a word. A voice over a picture of its
+    own is off camera for real and stays; with no such plan before, it may be the person's choice: only named."""
+    if (load_json(e / "reel.json") or {}).get("voice") != "off_camera" or not follows_sound(cap):
+        return
+    if (old or {}).get("format") != "scenes-voice":
+        print(f"{e / 'reel.json'}: voice=off_camera, the speaker is not on screen. If they are: reelcfg.py save "
+              f"edit/{e.name} --set voice=on_camera")
+        return
+    with editing_json(e / "reel.json", {}) as reel:
+        reel.pop("voice", None)
+    print(f"{e / 'reel.json'}: voice=off_camera removed: it was for the scenes over a narration, and this cut has its own "
+          f"picture. The speaker is not on screen: reelcfg.py save edit/{e.name} --set voice=off_camera")
 
 
 def init_scenes_only(a):
@@ -215,7 +235,8 @@ def init_scenes_voice(a):
     captions.json with its words), the voice off camera, every scene full."""
     e = edit_dir(a.edit)
     cap = load_json(e / "captions.json") or {}
-    if not cap.get("voice") or not (e / "voice.wav").is_file():
+    now = reel_mode(e)
+    if now.cut != "narration" or not now.track.is_file():
         sys.exit(f"no narration cut in {e}: cut the recording first: cut.json with the sound-only file as its source, "
                  f"then cut.py edit/{e.name} (it writes voice.wav and captions.json)")
     over = parse_sets(a.set)

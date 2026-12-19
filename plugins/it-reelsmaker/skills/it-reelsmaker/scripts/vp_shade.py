@@ -4,6 +4,7 @@ import sys
 
 from reels_common import (SUB_BLOCK_H, cam_fit, edit_dir, framed_at, framed_source, framed_sub_area, load_config,
                           load_json)
+from passport import picture_of
 from vp_core import (fmt_t, plan_duration, plan_path, srgb_lum)
 from vp_camera import (camera_at, camera_view, plan_camera, subtitle_top)
 from vp_scenes import (hidden_windows, hides_subtitles)
@@ -28,7 +29,7 @@ def cmd_shade(a):
     import subprocess
     from reels_common import local_media_args
     e = edit_dir(a.edit)
-    video = e / "final.mp4"
+    video = picture_of(e, "so there is nothing to darken")
     if not video.exists():
         sys.exit(f"no {video}: the shade is measured on the rough cut (cut.py)")
     plan = load_json(plan_path(e)) or {}

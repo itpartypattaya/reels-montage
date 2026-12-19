@@ -140,22 +140,6 @@ def format_label(plan):
     return {"scenes-voice": "'scenes + voice'", "silent": "'no speech'"}.get((plan or {}).get("format"), "'scenes only'")
 
 
-def staged_key(e, plan):
-    """What a stage was made from: the plan's inserts, the subtitles, the settings, the camera and the rough cut. Kept in
-    the props ("staged"); check.py compares it with the files as they are now: a word corrected after the stage passed the
-    preflight and the render still showed the old one (review 2026-12-19)."""
-    import hashlib
-    h = hashlib.sha1(repr((plan.get("format"), plan.get("inserts"), plan.get("mascot"))).encode("utf-8"))
-    lang = (plan.get("settings") or {}).get("subtitles_lang")
-    for name in ("captions.json", f"captions-{lang}.json" if lang else None, "reel.json", "camera.json"):
-        f = Path(e) / name if name else None
-        h.update(f.read_bytes() if f and f.is_file() else b"-")
-    for name in ("final.mp4", "voice.wav"):
-        f = Path(e) / name
-        h.update(str(f.stat().st_size if f.is_file() else None).encode())
-    return h.hexdigest()[:12]
-
-
 def ensure_plan(e):
     """No plan yet and inserts and designed scenes off: a plan without inserts is created on the spot (as keep-clear
     does), so a plain edit needs no `init` before validate, md or stage. Inserts or scenes on and no plan: still an

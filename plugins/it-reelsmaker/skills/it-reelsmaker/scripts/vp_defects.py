@@ -3,6 +3,7 @@ of its own: the other scripts take these names from visual_plan."""
 import sys
 from pathlib import Path
 
+from passport import measured_note
 from reels_common import (edit_dir, load_json)
 from vp_core import (editing_plan, ensure_plan, fmt_t)
 from vp_scenes import (layout_frames, scene_timeline, scene_tone)
@@ -25,10 +26,7 @@ def load_defects(e):
     data = load_json(path)
     if not data:
         return [], None
-    cut = Path(e) / "final.mp4"
-    stale = cut.is_file() and cut.stat().st_mtime > path.stat().st_mtime + 1
-    return data.get("defects") or [], (f"{path.name} is older than the rough cut: run defects.py {Path(e).name} again"
-                                       if stale else None)
+    return data.get("defects") or [], measured_note(e, path.name)
 
 
 def hides_face(i):

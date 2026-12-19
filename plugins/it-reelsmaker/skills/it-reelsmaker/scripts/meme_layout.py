@@ -17,6 +17,7 @@ import json, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from passport import picture_of
 from reels_common import FACE_MARGIN, SUB_BAND, UI_SAFE, load_defaults, probe, run, warn
 
 W, H = 1080, 1920
@@ -114,7 +115,7 @@ def choose(L, aspect, faces, keep, size=None, slot=None):
 
 
 def frames(edit, t0, t1, outdir):
-    src = Path(edit) / "final.mp4"
+    src = picture_of(edit, "so there are no faces to keep a meme off")
     outdir.mkdir(parents=True, exist_ok=True)
     paths = []
     for k, t in enumerate((t0 + 0.05, (t0 + t1) / 2, max(t0, t1 - 0.05))):

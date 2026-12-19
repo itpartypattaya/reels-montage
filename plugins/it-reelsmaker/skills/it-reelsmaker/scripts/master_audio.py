@@ -50,6 +50,7 @@ import argparse, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from passport import failed_render, no_speech, reel_mode
 from reels_common import load_json, local_media_args
 
 TARGET, TP = -14.0, -1.0
@@ -238,6 +239,9 @@ def main():
         sys.exit(f"cover not found: {a.cover} (poster.py pick edit/<id> --render <render> -o edit/<id>/cover.jpg)")
     if Path(a.output).resolve() == Path(a.input).resolve():
         sys.exit("-o must differ from the input")
+    old = next((m for d in video_dirs(a) for m in [failed_render(d, a.input)] if m), None)
+    if old:
+        sys.exit(f"not mastered: {old}")
     if not a.cover:
         print("⚠ no cover (--cover): a file manager picks a random frame as the thumbnail and there is no cover picture "
               "to upload; poster.py pick edit/<id> --render <render> -o edit/<id>/cover.jpg, then master again with "
@@ -433,16 +437,17 @@ def project_doc(p):
 
 def video_dirs(a):
     """The video's folder candidates: --edit, then the folder of --cover."""
-    return ([Path(a.edit)] if getattr(a, "edit", None) else []) + ([Path(a.cover).parent] if getattr(a, "cover", None) else [])
+    dirs = ([Path(a.edit)] if getattr(a, "edit", None) else []) + ([Path(a.cover).parent] if getattr(a, "cover", None) else [])
+    for d in dirs:  # what passport.py reads: a file that cannot be read stops here with its name
+        for name in ("reel.json", "visual_plan.json", "captions.json"):
+            project_doc(d / name)
+    return dirs
 
 
 def no_speech_dir(a):
     """The video's folder (--edit, else the folder of --cover) when it is a no-speech reel (reel.json -> voice: none,
     or its plan's format silent), else None."""
-    for d in video_dirs(a):
-        if project_doc(d / "reel.json").get("voice") == "none" or project_doc(d / "visual_plan.json").get("format") == "silent":
-            return d
-    return None
+    return next((d for d in video_dirs(a) if no_speech(d)), None)
 
 
 def reel_music(d):
@@ -625,11 +630,7 @@ def narration_of(a):
     cut with spoken words (a talking head, a voice over your shots), else None (no-speech and "scenes only" videos)."""
     if no_speech_dir(a) is not None:
         return None
-    for d in video_dirs(a):
-        fmt = project_doc(d / "visual_plan.json").get("format")
-        if fmt == "scenes-voice" or (fmt != "scenes-only" and project_doc(d / "captions.json").get("words")):
-            return d
-    return None
+    return next((d for d in video_dirs(a) for m in [reel_mode(d)] if m.speech or m.planned == "scenes-voice"), None)
 
 
 def no_narration(a, why):
@@ -638,7 +639,7 @@ def no_narration(a, why):
     d = narration_of(a)
     if d is None or getattr(a, "voice_removed", False):
         return None
-    if project_doc(d / "visual_plan.json").get("format") == "scenes-voice":
+    if reel_mode(d).planned == "scenes-voice":
         print(f"{why}, but {d} is a 'scenes + voice' video: its narration did not reach the render. Nothing is written: "
               f"check props.voice and public/<id>/voice.wav (visual_plan.py stage --props), render again, then master")
     else:

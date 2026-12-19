@@ -32,9 +32,10 @@ import argparse, fnmatch, json, os, re, shlex, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from passport import stale_note
 from reels_common import (REMOTION_LEFTOVERS, SETTINGS_FILE, SKILL, edit_dir, editing_json, is_project, load_json, probe,
                           project_root, remotion_leftovers, remotion_tmp, remove_tree, save_json, sweep_tmp, tmp_root,
-                          utf8_stdio)
+                          utf8_stdio, warn)
 
 KIT = SKILL / "assets" / "remotion-kit"
 STARTER = SKILL / "assets" / "remotion-starter"
@@ -346,13 +347,19 @@ def cmd_render(a, still=False):
     e = edit_dir(a.edit)
     rem = remotion_dir(a.remotion)
     props = props_path(e, a.props)
+    # a piece to look at (--frames, or the same in --extra) is not the video: its own file, and no render.json (it took the
+    # full render's name and place, and the cover and the master were made from one second: review 2026-12-19)
+    part = None if still else a.frames or next((m.group(1) for m in [re.search(r"--frames[= ](\S+)", a.extra or "")] if m), None)
+    old = stale_note(e, props)
+    if old and not (still or part or a.stale_props):  # 8-10 minutes of a video nobody wants
+        sys.exit(f"not rendered: {old}. To render these props as they are: --stale-props")
+    if old:
+        warn(old)
+    staged = (load_json(props) or {}).get("staged")
     if still:
         out = Path(a.out).resolve() if a.out else e / "verify" / f"still-{a.comp}-{a.frame}.png"
         cmd = [npx(), "--no", "remotion", "still", a.comp, str(out), f"--props={props}", f"--frame={a.frame}"]
     else:
-        # a piece to look at (--frames, or the same in --extra) is not the video: its own file, and no render.json (it
-        # took the full render's name and place, and the cover and the master were made from one second: review 2026-12-19)
-        part = a.frames or next((m.group(1) for m in [re.search(r"--frames[= ](\S+)", a.extra or "")] if m), None)
         full = rem / "out" / f"{e.name}.mp4"
         out = Path(a.out).resolve() if a.out else \
             full.with_name(f"{e.name}-frames-{re.sub(r'[^0-9]+', '-', part).strip('-')}.mp4") if part else full
@@ -399,6 +406,7 @@ def cmd_render(a, still=False):
         return 0
     save_json(e / "render.json", {"out": str(out), "comp": a.comp, "props": str(props), "ok": bool(code == 0 and dur),
                                   "code": code, "seconds": round(took, 1), "duration": dur, "attempts": attempts,
+                                  **({"staged": staged} if staged else {}),  # which stage it shows (poster.py pick)
                                   "at": time.strftime("%Y-%m-%d %H:%M:%S")})
     if code != 0 or not fresh or not dur:
         why = f"code {code}" + ("" if fresh else (", the file is from an earlier render" if out.exists() else ", no file"))
@@ -459,6 +467,8 @@ def main(argv=None):
         if name == "render":
             p.add_argument("--concurrency", type=int, help="Remotion's threads (1-2 on an 8 GB laptop with other apps open)")
             p.add_argument("--frames", help="a range of frames, A-B")
+            p.add_argument("--stale-props", action="store_true", help="render even though the plan, the words, the brand or the "
+                           "settings changed after the stage the props are from (without it such a render is refused)")
         else:
             p.add_argument("--frame", type=int, required=True)
     p = sub.add_parser("clean-temp", help="old Remotion temp folders: list them, --yes removes them")

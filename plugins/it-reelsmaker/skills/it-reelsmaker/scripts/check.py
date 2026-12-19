@@ -17,7 +17,8 @@ import argparse, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import edit_dir, load_json, project_root, utf8_stdio
+from passport import stale_note
+from reels_common import edit_dir, project_root, utf8_stdio
 
 HERE = Path(__file__).resolve().parent
 SHEET_FRAMES = 12  # 6 x 2, as the contact sheet of SKILL.md step 9
@@ -65,15 +66,10 @@ def contact_sheet(render, out):
 
 def staged(e, given):
     """The props the board, the text check and the render read against the files they were staged from."""
-    from vp_core import load_plan, staged_key
-    props = load_json(Path(given) if given else e / "reelkit-props.json")
-    if not isinstance(props, dict) or not props.get("staged"):  # no stage yet (the board says so), or an older one
+    note = stale_note(e, Path(given) if given else e / "reelkit-props.json")
+    if not note:  # also: no stage yet (the board says so), or one by a version that did not keep the marks
         return "staged props", "ok"
-    if props["staged"] == staged_key(e, load_plan(e)):
-        return "staged props", "ok"
-    print(f"\n=== staged props: the subtitles, the plan, the settings or the rough cut changed after the last stage: the render "
-          f"would show the old ones. Stage again: visual_plan.py stage edit/{e.name} --remotion <project> --props "
-          f"{(Path(given) if given else e / 'reelkit-props.json').as_posix()}", flush=True)
+    print(f"\n=== staged props: {note}", flush=True)
     return "staged props", "FAIL"
 
 

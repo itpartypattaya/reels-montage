@@ -43,7 +43,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pic_track import follows_sound, pic_shots, purposes  # noqa: E402
+from passport import picture_of  # noqa: E402
+from pic_track import follows_sound, pic_shots, purposes, shots_id  # noqa: E402
 from reels_common import READ_FRAME, edit_dir, load_json, probe, save_json, utf8_stdio, warn  # noqa: E402
 
 STEP = 0.1
@@ -298,18 +299,19 @@ def main():
     a = ap.parse_args()
     fc.MODEL = a.model or None
     e = edit_dir(a.edit)
-    video = Path(a.video) if a.video else e / "final.mp4"
+    video = Path(a.video) if a.video else picture_of(e, "so there is nothing to check")
     if not video.is_file():
         sys.exit(f"no video {video}: make the rough cut first (cut.py)")
+    cap = load_json(e / "captions.json", {}) or {}
     data = scan(video, a.step)
     if data is None:
         print("picture defects not measured (no model or OpenCV): look at the rough cut's frames by eye")
         return
-    cap = load_json(e / "captions.json", {}) or {}
+    mark = None if a.video else shots_id(cap)
     off = [] if follows_sound(cap) else [(x, y) for x, y, p in purposes(cap) if p != "speaker"]
     defects, info = find(data, pic_shots(cap), cap.get("words") or [], off=off)  # the picture's sources, not the sound's
     save_json(e / "faces_defects.json", {"video": str(video), "step": a.step, "model": fc.model_path().name,
-                                         **info, "defects": defects})
+                                         **({"shots_id": mark} if mark else {}), **info, "defects": defects})
     if not info["on_camera"]:
         if info.get("facing") is False:
             print("the speaker does not face the camera in any source (a profile interview, a side view, a staged "

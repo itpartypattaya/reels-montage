@@ -13,6 +13,7 @@ Everything is resolved here, in Python, at stage (props.mascot.frames); the kit 
 import hashlib, math, re
 from pathlib import Path
 
+import passport
 from reels_common import SUB_BAND, brand_file, load_json
 from vp_core import jround, resolve_at
 from vp_scenes import VOICE_SUB_GAP, scene_keep_entries, scene_tone
@@ -106,14 +107,10 @@ def substitute(pose, geo):
 # ── the narration and its mouth ──
 
 def voice_track(e):
-    """The track the viewer hears, on the edit's timeline: voice.wav (scenes over a recorded narration), else the rough
-    cut's own audio (final.mp4, which stage copies to public/<id>/video.mp4). When an earlier cut left the other one
-    here, captions.json tells which is the current one: only a narration cut writes "voice" into it."""
-    cap = load_json(Path(e) / "captions.json") or {}
-    for name in ("final.mp4", "voice.wav") if cap.get("words") and not cap.get("voice") else ("voice.wav", "final.mp4"):
-        if (Path(e) / name).is_file():
-            return Path(e) / name
-    return None
+    """The track the viewer hears, on the edit's timeline: voice.wav (scenes over a recorded narration) or the rough cut's
+    own audio (final.mp4, which stage copies to public/<id>/video.mp4); None in a "scenes only" video, whatever an
+    earlier cut left in the folder (passport.py)."""
+    return passport.reel_mode(e).heard
 
 
 def file_stamp(p):
@@ -148,8 +145,11 @@ def load_mouth(e, fps=30):
         return m, "mouth.json was measured by an older mascot.py: measure it again"
     src = Path(m.get("source") or "")
     src = src if src.is_absolute() else e / src
-    if not m.get("explicit") and voice_track(e) and voice_track(e).resolve() != src.resolve():
-        return m, f"mouth.json was measured on {src.name}, the narration is now {voice_track(e).name}"
+    now = voice_track(e)
+    if not m.get("explicit") and now is None and src.is_file():
+        return None, f"mouth.json was measured on {src.name}, and this video has no voice"
+    if not m.get("explicit") and now and now.resolve() != src.resolve():
+        return m, f"mouth.json was measured on {src.name}, the narration is now {now.name}"
     if not src.is_file():
         return m, f"mouth.json: its track {src} is gone"
     if m.get("stamp") != file_stamp(src):

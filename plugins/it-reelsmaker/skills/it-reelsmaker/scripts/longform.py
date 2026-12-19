@@ -59,6 +59,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reels_common import (NUMBER_RE, edit_dir, editing_json, file_identity, is_project, load_json, locked, probe,
                           project_root, project_settings, rel, run, safe_slug, same_file, save_json, speaker_of, utf8_stdio, warn)
+from passport import measured, measured_note, render_state, stage_state  # noqa: E402
 from pic_track import follows_sound  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -1463,9 +1464,8 @@ def cmd_camera(a):
     if not data.get("source"):
         sys.exit(f"{ce}/faces.json was measured as a vertical cover: faces.py scan {ce.name} again (a framed clip is "
                  f"measured in its source geometry)")
-    final = ce / "final.mp4"
-    if final.is_file() and (ce / "faces.json").stat().st_mtime < final.stat().st_mtime - 1:
-        sys.exit(f"{ce}/faces.json is older than final.mp4: faces.py scan {ce.name} again")
+    if measured(ce, "faces.json") in ("stale", "older"):
+        sys.exit(f"{ce}: {measured_note(ce, 'faces.json')}")
     se, m, card = clip_card(ce, project)
     sides = dict((m or {}).get("sides") or {})
     given = parse_sides(a.side)
@@ -1488,7 +1488,7 @@ def cmd_camera(a):
               "series, e.g. --side " + ",".join(f"{w}=left" for w in unknown))
         for who, (piece_id, gr) in unknown.items():
             t = next((r["t"] for r in rows if r["who"] == who), 0.0)
-            print(f"  a frame of {who} speaking: ffmpeg -ss {t + 0.5:.2f} -i {rel(final, project)} -frames:v 1 "
+            print(f"  a frame of {who} speaking: ffmpeg -ss {t + 0.5:.2f} -i {rel(ce / 'final.mp4', project)} -frames:v 1 "
                   f"{rel(ce / 'verify' / 'side.jpg', project)}")
         print("nothing written")
         return 1
@@ -1537,10 +1537,11 @@ def newer(a, b):
 
 
 def stage(ce, project):
-    """The stages of a clip folder by its files: (label, state) with state ok / stale / FAILED / —. A stage is ok when
-    its file is newer than everything it was made from (the rough cut: cut.json AND each piece and transcript cut.json
-    names, which a re-extract replaces) and every stage before it is ok; once one is stale, so is everything after it
-    (review of PR #27: a re-extracted clip still showed its old rough cut, stage and render as current)."""
+    """The stages of a clip folder by its files: (label, state) with state ok / stale / FAILED / —. The stage and the render
+    say themselves what they were made from (passport.py); a file without such marks is ok when it is newer than
+    everything it was made from (the rough cut: cut.json AND each piece and transcript cut.json names, which a re-extract
+    replaces). Once one is stale, so is everything after it (review of PR #27: a re-extracted clip still showed its old
+    rough cut, stage and render as current)."""
     cut, final = ce / "cut.json", ce / "final.mp4"
     props, board, render, cover = ce / "reelkit-props.json", ce / "board" / "board.md", ce / "render.json", ce / "cover.jpg"
     made_from = [cut]
@@ -1556,9 +1557,10 @@ def stage(ce, project):
         if not f.is_file():
             out.append((label, "—"))
             continue
+        own = {"stage": stage_state, "render": render_state}.get(label, lambda _: (None, None))(ce)[0]
         if label == "render" and not rj.get("ok"):
             state = "FAILED"
-        elif broken or not all(q.is_file() and newer(f, q) for q in inputs):
+        elif broken or own == "stale" or own != "ok" and not all(q.is_file() and newer(f, q) for q in inputs):
             state = "stale"
         else:
             state = "ok"

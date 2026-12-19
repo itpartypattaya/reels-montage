@@ -25,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from level import describe as describe_level, level_audio
 from pic_track import copy_shots
-from reels_common import load_json, run, save_json, warn
+from reels_common import load_json, put_in_place, run, save_json, warn
 
 RATE = 48000
 FADE = 0.03         # s: the fade at every cut, as cut.py's
@@ -184,7 +184,11 @@ def build(c, e, segments, captions, total, extra, speed_arg=None, level=True, fo
     try:
         run(["ffmpeg", "-v", "error", "-y", "-i", audio, "-af", f"apad=whole_len={n},atrim=end_sample={n}",
              "-c:a", "pcm_s16le", "-ar", str(RATE), "-ac", "2", tmp])
-        os.replace(tmp, voice)
+        problems = check_voice(tmp, frames, c["fps"])
+        if problems:
+            print("voice.wav check FAILED: " + "; ".join(problems) + ". The narration cut before is untouched")
+            sys.exit(1)
+        put_in_place(tmp, voice)
     finally:
         if tmp.exists():
             tmp.unlink()
@@ -205,10 +209,6 @@ def build(c, e, segments, captions, total, extra, speed_arg=None, level=True, fo
                                     **({"leveling": leveling} if leveling else {}),
                                     "voice": {"file": voice.name, "sha1": sha1_file(voice), "rate": RATE,
                                               "frames": frames, "fps": c["fps"], "stamp": stamp}})
-    problems = check_voice(voice, frames, c["fps"])
-    if problems:
-        print("voice.wav check FAILED: " + "; ".join(problems))
-        sys.exit(1)
     print(f"voice.wav ready: {round(total, 3)} s, the narration on the edit timeline; captions.json, edl.json written. "
           f"Next: python scripts/speech_mask.py --edl {(e / 'edl.json').as_posix()}, then visual_plan.py init "
           f"edit/{e.name} --scenes-voice")

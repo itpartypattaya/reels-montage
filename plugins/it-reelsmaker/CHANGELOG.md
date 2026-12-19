@@ -2,6 +2,29 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.43.0
+
+The plugin now knows what each file of a video was made from, and says so before you spend time on an old one. Nothing
+needs a change in your files: the marks appear with the next cut, face scan, stage and render.
+
+- **An outdated assembly is not rendered.** When the brand's colors, the words, the plan, the camera, the faces or the
+  settings changed after the last `stage`, `kit.py render` stops before the 8–10 minutes of work and names what changed
+  and the command to run. `--stale-props` renders it anyway. Answers that change no frame (the music, an accepted flaw)
+  do not count.
+- **A brand color you changed reaches the video.** `stage` used to take the older copy of the brand in the Remotion
+  project; now it asks for `brand.py stage` first.
+- **A failed render is not mastered.** When the last render failed, the file on disk is an earlier version of the video:
+  the master refuses it.
+- **A failed cut leaves the previous one whole.** The new `final.mp4` is checked first and only then replaces the old one,
+  together with its words.
+- **One answer to “what kind of video is this”.** A `final.mp4` left from an earlier cut no longer gives its sound to a
+  “scenes only” video or its faces to a narration; a plan made for another kind of cut is named with the command that
+  fixes it. Going back from scenes over a voice to a talking head also takes off the “speaker off camera” setting.
+- **Faces and picture flaws measured on an earlier cut are named** in the plan check; a corrected word or another color
+  does not ask for a new measurement. The cover warns when the render is older than the last stage.
+- **Where did I stop?** `passport.py edit/<id>` shows the kind of the video, every step with “ok”, “stale” or “not known”,
+  and the next command.
+
 ## 1.42.0
 
 - **Moving a project keeps your work.** After the project folder was renamed or copied to another computer, the plugin

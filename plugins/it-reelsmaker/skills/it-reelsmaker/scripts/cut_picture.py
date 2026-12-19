@@ -356,8 +356,8 @@ def geometry(c):
     return 1080, 1920
 
 
-def build(c, e, segments, shots, total_video, level=True):
-    """final.mp4: the sound from the sound segments (padded with silence to the picture's end), the picture from the
+def build(c, e, segments, shots, total_video, level=True, final=None):
+    """final (default final.mp4): the sound from the sound segments (padded with silence to the picture's end), the picture from the
     shots, then the mux, as cut.py join() does it (video and audio apart, AAC alone, -c copy). -> the leveling report."""
     import cut_voice
     import footage
@@ -417,5 +417,5 @@ def build(c, e, segments, shots, total_video, level=True):
     run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-map", "0:v", "-c", "copy", vtmp])
     run(["ffmpeg", "-v", "error", "-y", "-i", sound, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", atmp])
     run(["ffmpeg", "-v", "error", "-y", "-i", vtmp, "-i", atmp, "-map", "0:v", "-map", "1:a", "-c", "copy",
-         "-movflags", "+faststart", e / "final.mp4"])
+         "-movflags", "+faststart", final or e / "final.mp4"])
     return leveling, frames

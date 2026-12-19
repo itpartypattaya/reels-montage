@@ -91,6 +91,18 @@ def save_json(p, obj):
             tmp.unlink()
 
 
+def put_in_place(tmp, out):
+    """A finished file takes its place in one step. Windows refuses while a player holds the old one open."""
+    for k in range(60):
+        try:
+            os.replace(tmp, out)
+            return
+        except PermissionError:
+            if k == 59:
+                sys.exit(f"{out} is open in another program: close it there and run this again (the old file is untouched)")
+            time.sleep(0.05)
+
+
 _HELD = {}
 
 

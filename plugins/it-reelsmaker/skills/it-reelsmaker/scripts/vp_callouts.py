@@ -6,7 +6,7 @@ from pathlib import Path
 
 from reels_common import (CORNER_BOX, LINE_FACE_MARGIN, SUB_BAND, edit_dir, framed_at, framed_source, load_config,
                           load_json, ui_safe, ui_zone, warn)
-from vp_core import (NUM_RE, STATUSES, _ru, editing_plan, fmt_t, jround, overlap, pin_span, read_need, resolve_at, srgb_lum)
+from vp_core import (NUM_RE, STATUSES, _ru, editing_plan, fmt_t, jround, no_footage, overlap, pin_span, read_need, resolve_at, srgb_lum)
 from pic_track import own_motion, pic_shots
 from vp_camera import (camera_at, plan_camera)
 from vp_scenes import (COVER_MODES, SCENE_SOURCES, default_box, hidden_windows, hides_subtitles, scene_tone)
@@ -30,7 +30,7 @@ def check_callouts(e, plan, s, doc, fdata, callouts, brolls, memes, scenes, corn
     def W(c, msg):
         warns.append(f"{c['id']}: {msg}")
 
-    only = plan.get("format") in ("scenes-only", "scenes-voice")  # no rough cut on screen (vp_core.NO_FOOTAGE)
+    only = no_footage(plan)  # no rough cut on screen
     fr = None if only else framed_at(e)
     ctx = callout_context(e, plan, fdata)
     segs, shots, drift, end = ctx[:4]

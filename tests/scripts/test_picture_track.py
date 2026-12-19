@@ -63,7 +63,7 @@ def test_cut_writes_the_picture_track_as_a_copy_of_the_sound(project):
     assert cap["shots"] == want and edl["shots"] == want
     assert "picture_id" not in cap  # a copy has no picture fingerprint
     # the sound records keep their shape: speech checks and speech_mask --edl read only them
-    assert list(cap) == ["duration", "segments", "shots", "words", "leveling"]
+    assert list(cap) == ["duration", "segments", "shots", "words", "leveling", "media"]  # media: which final.mp4 (passport.py)
     assert [list(r) for r in edl["ranges"]] == [["source", "start", "end", "speed", "beat"]] * 3
 
 

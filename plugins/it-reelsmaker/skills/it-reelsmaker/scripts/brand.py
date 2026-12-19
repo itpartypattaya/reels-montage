@@ -39,6 +39,7 @@ import argparse, contextlib, datetime, hashlib, json, os, re, shutil, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from passport import brand_id
 from reels_common import (BRAND_SCHEMA, SETTING_KEYS_BOOL, SKILL, TONE_PRESETS, migrate_brand, brand_file, brand_roots, editing_json, find_brand, inside, list_brands,
                           parse_value, project_root, safe_slug, save_json, save_text, tone_rules, tone_summary, utf8_stdio, warn)
 
@@ -744,7 +745,8 @@ def cmd_stage(a):
                                       "full_scenes_max", "transitions", "flash_max", "whip_max", "sfx")}
     out = {"slug": a.slug, "name": b.get("name"), "tagline": b.get("tagline"), "colors": b.get("colors"),
            "fonts": fonts, "logos": logos, "motion": rules.get("motion") or "calm", "tone": tone,
-           "subtitles_default": b.get("subtitles_default"), "style_default": (b.get("styles") or {}).get("default")}
+           "subtitles_default": b.get("subtitles_default"), "style_default": (b.get("styles") or {}).get("default"),
+           "made_from": brand_id(a.slug)}  # the plan's stage compares it with brand.json: an old copy is not rendered
     if b.get("looks") is not None:  # style looks for the Remotion template, as they are
         out["looks"] = b["looks"]
     mascot = stage_mascot(a.slug, d, b, rem, pub)

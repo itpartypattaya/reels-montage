@@ -358,8 +358,8 @@ def test_the_render_moves_by_the_tone_the_plan_was_checked_by():
 def test_preflight_stops_on_props_staged_before_a_correction(project):
     e = plan_project(project)
     run_script("visual_plan.py", "validate", "edit/4821", cwd=project, check=False)
-    from vp_core import staged_key
-    write_json(e / "reelkit-props.json", {"staged": staged_key(e, load_plan(e)), "captions": captions()})
+    from passport import staged_parts
+    write_json(e / "reelkit-props.json", {"staged": staged_parts(e, None), "captions": captions()})
     import check as preflight
     assert preflight.staged(e, None)[1] == "ok"
     cap = captions()

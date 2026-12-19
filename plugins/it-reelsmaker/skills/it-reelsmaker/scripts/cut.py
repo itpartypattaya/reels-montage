@@ -98,8 +98,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from level import describe as describe_level, level_audio
+from passport import media_of
 from pic_track import copy_shots
-from reels_common import (brand_file, edit_dir, inside, load_config, load_json, probe, project_root, run, safe_slug, save_json,
+from reels_common import (brand_file, edit_dir, inside, load_config, load_json, probe, project_root, put_in_place, run, safe_slug, save_json,
                           significant, speaker_of, take_words, utf8_stdio, warn)
 
 FADE = 0.03
@@ -789,9 +790,9 @@ def encode_segment(c, g, out):
          "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", out])
 
 
-def join(e, parts, segments, level=True):
-    """Video and audio joined separately (see the module docstring), then muxed into final.mp4. With level, the joined
-    audio is leveled first (level.py); returns its report (None without leveling or when it could not run)."""
+def join(e, parts, segments, level=True, out=None):
+    """Video and audio joined separately (see the module docstring), then muxed into out (default final.mp4). With level,
+    the joined audio is leveled first (level.py); returns its report (None without leveling or when it could not run)."""
     clips = e / "clips"
     lst = clips / "list.txt"
     lst.write_text("".join(f"file '{p.name}'\n" for p in parts), encoding="utf-8")
@@ -813,8 +814,21 @@ def join(e, parts, segments, level=True):
         except RuntimeError as x:
             warn(f"speech leveling skipped: {x}")
     run(["ffmpeg", "-v", "error", "-y", "-i", vtmp, "-i", audio, "-map", "0:v", "-map", "1:a", "-c", "copy",
-         "-movflags", "+faststart", e / "final.mp4"])
+         "-movflags", "+faststart", out or e / "final.mp4"])
     return report
+
+
+def accept(c, e, built, frames):
+    """The new rough cut takes the place of the one before: checked first, the extracts made, then replaced, and
+    captions.json right after (by the caller). It was written straight into final.mp4: a failed extract or check left the
+    new picture with the old words, or a broken file with new ones (2026-12-19). -> captions.json's "media"."""
+    problems = check_final(built, c["fps"], frames)
+    if problems:
+        print("final.mp4 check FAILED: " + "; ".join(problems) + f". The new file is {built}; the rough cut before it is untouched")
+        sys.exit(1)
+    extract(c, e)
+    put_in_place(built, e / "final.mp4")
+    return media_of(e / "final.mp4")
 
 
 def check_final(f, fps, expected_frames=None):
@@ -1004,11 +1018,11 @@ def main():
         out = clips / f"seg_{g['i']:02d}.mp4"
         encode_segment(c, g, out)
         parts.append(out)
-    leveling = join(e, parts, segments, c["level"] and not a.no_level)
+    built = clips / "final_new.mp4"
+    leveling = join(e, parts, segments, c["level"] and not a.no_level, built)
     if leveling:
         print(describe_level(leveling))
-    extract(c, e)
-    expected_frames = sum(g["_n"] for g in segments)
+    media = accept(c, e, built, sum(g["_n"] for g in segments))
     for g in segments:
         for k in ("_s", "_e", "_n", "_fps"):
             g.pop(k)
@@ -1025,11 +1039,7 @@ def main():
                                "shots": shots, "total_duration_s": round(total, 3)})
     save_json(e / "captions.json", {"duration": round(total, 3), "segments": segments, "shots": shots, "words": captions,
                                     **({"speakers": speakers_of(captions)} if speakers_of(captions) else {}),
-                                    **({"leveling": leveling} if leveling else {})})
-    problems = check_final(e / "final.mp4", c["fps"], expected_frames)
-    if problems:
-        print("final.mp4 check FAILED: " + "; ".join(problems))
-        sys.exit(1)
+                                    **({"leveling": leveling} if leveling else {}), "media": media})
     print(f"final.mp4 ready: {round(total, 3)} s; captions.json, edl.json written. Next: python scripts/speech_mask.py --edl "
           f"{(e / 'edl.json').as_posix()}")
 
@@ -1046,10 +1056,11 @@ def build_own_picture(c, e, segments, captions, shots, total, video_total, level
     edl.json -> picture_sources (speech_mask.py --edl opens only the sound)."""
     import cut_picture
     from pic_track import picture_id
-    leveling, frames = cut_picture.build(c, e, segments, shots, video_total, level)
+    built = e / "clips" / "final_new.mp4"
+    leveling, frames = cut_picture.build(c, e, segments, shots, video_total, level, built)
     if leveling:
         print(describe_level(leveling))
-    extract(c, e)
+    media = accept(c, e, built, frames)
     for g in segments:
         for k in ("_s", "_e", "_n", "_fps"):
             g.pop(k)
@@ -1067,13 +1078,9 @@ def build_own_picture(c, e, segments, captions, shots, total, video_total, level
     cap = {"duration": round(video_total, 3), "segments": segments, "shots": pic, "words": captions,
            **({"clock_id": c["clock"]["id"]} if c.get("clock") else {}),  # the text timing the picture was cut on
            **({"speakers": speakers_of(captions)} if speakers_of(captions) else {}),
-           **({"leveling": leveling} if leveling else {})}
+           **({"leveling": leveling} if leveling else {}), "media": media}
     pid = picture_id(cap)
     save_json(e / "captions.json", {**cap, **({"picture_id": pid} if pid else {})})
-    problems = check_final(e / "final.mp4", c["fps"], frames)
-    if problems:
-        print("final.mp4 check FAILED: " + "; ".join(problems))
-        sys.exit(1)
     if not segments:  # a no-speech reel: nothing spoken to check at the edges
         print(f"final.mp4 ready: {round(video_total, 3)} s ({len(pic)} picture shots, no speech: the text is the clock); "
               f"captions.json (no words), edl.json written. Next: python scripts/visual_plan.py init edit/{e.name} "

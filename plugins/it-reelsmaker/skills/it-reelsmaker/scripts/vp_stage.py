@@ -4,12 +4,13 @@ import filecmp, shutil, sys
 from pathlib import Path
 
 from reels_common import (CORNER_BOX, FRAMED_RADIUS, FRAMED_SUB_GAP, SUB_BLOCK_H, UI_SAFE, edit_dir, framed_at,
-                          framed_source, framed_sub_area, inside, load_json, safe_slug, save_json, ui_safe, voice_mode, warn)
-from vp_core import (END_CARD_S, editing_plan, finish_of, jround, load_plan, no_footage, staged_key)
+                          framed_source, framed_sub_area, inside, load_json, project_root, safe_slug, save_json, ui_safe, voice_mode, warn)
+from vp_core import (END_CARD_S, editing_plan, finish_of, jround, load_plan, no_footage)
 from vp_camera import (camera_shots, subtitle_top, subtitles_in)
 from vp_scenes import (hidden_windows, public_copy, scene_export, scene_keep_entries, span_frames)
 from vp_callouts import (callout_context, callout_keep_entries, callout_path, callout_width)
 from vp_validate import (cmd_validate)
+from passport import brand_id, media_note, reel_mode, staged_parts
 
 
 def copy_voice(e, rem, name):
@@ -60,6 +61,9 @@ def cmd_export(a):
         for m in errs:
             print("error: " + m)
         sys.exit("the plan has errors: fix them (or use --force)")
+    other = reel_mode(e).conflict
+    if other:  # not for --force: the props would take the sound or the picture of another cut
+        sys.exit(f"nothing staged: {other}")
     plan = load_plan(e)  # after validate the settings snapshot is current
     fin, notes, kept = finish_of(a, plan)  # hook, corner logo, end: this run's flags, else the last stage's choice
     if notes:  # reviews 2026-10-18: a warning and a dropped card made the video 2.6 s shorter, and the next stage was silent
@@ -162,15 +166,18 @@ def cmd_export(a):
         brand = load_json(rem / "src" / "brands" / f"{safe_slug(plan['brand'], 'the plan brand')}.json")
         if not brand:
             sys.exit(f"no src/brands/{plan['brand']}.json: run brand.py stage {plan['brand']} --remotion {a.remotion}")
+        made_from = brand.pop("made_from", None)  # the profile the Remotion project's copy was made from
+        if made_from and brand_id(plan["brand"], project_root(e)) not in (None, made_from):
+            sys.exit(f"the brand {plan['brand']} changed after it was put into the Remotion project, and the props take that "
+                     f"copy: run brand.py stage {plan['brand']} --remotion {a.remotion}, then this stage again")
         only = no_footage(plan)  # no rough cut on screen: "scenes only", "scenes + voice"
         voice = plan.get("format") == "scenes-voice"  # the narration (voice.wav) is the sound, its words the subtitles
         vid, src_v = rem / "public" / name / "video.mp4", e / "final.mp4"
-        if not only and (load_json(e / "captions.json", {}) or {}).get("voice"):
-            sys.exit(f"{e.name} is cut as a narration now (voice.wav): {src_v.name} here is an earlier cut's picture and "
-                     f"sound. Its plan: visual_plan.py init edit/{e.name} --scenes-voice")
         if not only and not src_v.exists():
             sys.exit(f"no {src_v}: the rough cut is not built")
         # the rough cut copy is refreshed if final.mp4 was re-cut (a different size or modification time)
+        if not only and media_note(e):  # validate ran quietly
+            warn(media_note(e))
         st, dt = (src_v.stat() if not only else None), (vid.stat() if vid.exists() else None)
         if not only and (a.copy_video or not dt or dt.st_size != st.st_size or abs(dt.st_mtime - st.st_mtime) > 1):
             vid.parent.mkdir(parents=True, exist_ok=True)
@@ -304,7 +311,7 @@ def cmd_export(a):
         if plan.get("mascot"):  # the brand mascot: props.mascot, its box kept clear (references/mascot.md)
             from mascot_plan import stage_into
             stage_into(e, props, brand, rem)
-        props["staged"] = staged_key(e, load_plan(e))
+        props["staged"] = {**staged_parts(e, lang), "brand": made_from}
         save_json(Path(a.props), props)
         save_json(*plan_doc)
         print(f"template props: {a.props}")

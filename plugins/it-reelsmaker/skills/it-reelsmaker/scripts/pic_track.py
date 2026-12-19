@@ -26,6 +26,7 @@ made before the picture track has no "shots" key: its segments are its picture. 
 picture" and is never replaced by the segments.
 """
 import hashlib
+import json
 
 SHOT_KEYS = ("i", "kind", "source", "src_start", "src_end", "speed", "out_start", "out_dur", "move", "look")
 MOVES = ("none", "still", "push", "pull", "pan")  # a shot's own motion (cut.json picture, footage.prepare)
@@ -77,6 +78,17 @@ def picture_id(cap):
     shots = [tuple(g.get(k) for k in SHOT_KEYS) + tuple((k, repr(g[k])) for k in ("roi_path", "framing") if g.get(k))
              for g in pic_shots(cap)]
     return hashlib.sha1(repr(((cap or {}).get("duration"), shots)).encode()).hexdigest()[:12]
+
+
+def shots_id(cap):
+    """Which picture the faces and the defects were measured on (faces.json, faces_defects.json): the shots, their seconds
+    and framing, not their look; a corrected word, a leveled voice or another color moves no face. None: no shots."""
+    shots = pic_shots(cap)
+    if not shots:
+        return None
+    keys = [k for k in SHOT_KEYS if k != "look"]
+    rows = [[g.get(k) for k in keys] + [g.get("framing"), g.get("roi_path")] for g in shots]
+    return hashlib.sha1(json.dumps([cap.get("duration"), rows], sort_keys=True).encode()).hexdigest()[:12]
 
 
 def shot_at(shots, t):
