@@ -25,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from level import describe as describe_level, level_audio
 from pic_track import copy_shots
-from reels_common import load_json, put_in_place, run, save_json, warn
+from reels_common import load_json, publish, run, warn
 
 RATE = 48000
 FADE = 0.03         # s: the fade at every cut, as cut.py's
@@ -188,27 +188,26 @@ def build(c, e, segments, captions, total, extra, speed_arg=None, level=True, fo
         if problems:
             print("voice.wav check FAILED: " + "; ".join(problems) + ". The narration cut before is untouched")
             sys.exit(1)
-        put_in_place(tmp, voice)
+        for g in segments:
+            for k in ("_s", "_e", "_n", "_fps"):
+                g.pop(k)
+        speeds = {name: sv["speed"] for name, sv in c["sources"].items()}
+        # the picture track (pic_track.py): a recorded voice has no picture of its own, every stretch is the style's
+        # background ("fill") that the designed scenes are drawn over
+        shots = copy_shots(segments, audio_only=set(c["sources"]))
+        # edl.json and captions.json in the format cut.py writes for a video (speech_mask.py --edl, visual_plan.py)
+        edl = {"version": 1, "sources": {name: str(sv["path"]) for name, sv in c["sources"].items()},
+               "speed": c["speed"], "speeds": speeds, "grade": "none",
+               "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
+                           "speed": g["speed"], "beat": g["beat"]} for g in segments],
+               "shots": shots, "total_duration_s": round(total, 3)}
+        cap = {"duration": round(total, 3), "segments": segments, "shots": shots, "words": captions, **extra,
+               **({"leveling": leveling} if leveling else {}),
+               "voice": {"file": voice.name, "sha1": sha1_file(tmp), "rate": RATE, "frames": frames, "fps": c["fps"], "stamp": stamp}}
+        publish([(e / "edl.json", edl), (e / "captions.json", cap)], tmp, voice)
     finally:
         if tmp.exists():
             tmp.unlink()
-    for g in segments:
-        for k in ("_s", "_e", "_n", "_fps"):
-            g.pop(k)
-    speeds = {name: sv["speed"] for name, sv in c["sources"].items()}
-    # the picture track (pic_track.py): a recorded voice has no picture of its own, every stretch is the style's
-    # background ("fill") that the designed scenes are drawn over
-    shots = copy_shots(segments, audio_only=set(c["sources"]))
-    # edl.json and captions.json in the format cut.py writes for a video (speech_mask.py --edl, visual_plan.py)
-    save_json(e / "edl.json", {"version": 1, "sources": {name: str(sv["path"]) for name, sv in c["sources"].items()},
-                               "speed": c["speed"], "speeds": speeds, "grade": "none",
-                               "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
-                                           "speed": g["speed"], "beat": g["beat"]} for g in segments],
-                               "shots": shots, "total_duration_s": round(total, 3)})
-    save_json(e / "captions.json", {"duration": round(total, 3), "segments": segments, "shots": shots, "words": captions, **extra,
-                                    **({"leveling": leveling} if leveling else {}),
-                                    "voice": {"file": voice.name, "sha1": sha1_file(voice), "rate": RATE,
-                                              "frames": frames, "fps": c["fps"], "stamp": stamp}})
     print(f"voice.wav ready: {round(total, 3)} s, the narration on the edit timeline; captions.json, edl.json written. "
           f"Next: python scripts/speech_mask.py --edl {(e / 'edl.json').as_posix()}, then visual_plan.py init "
           f"edit/{e.name} --scenes-voice")

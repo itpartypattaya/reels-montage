@@ -37,7 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import media_note, media_of, picture_of
-from reels_common import edit_dir, load_json, local_media_args, project_root, put_in_place, save_json, utf8_stdio, warn
+from reels_common import edit_dir, load_json, local_media_args, project_root, publish, utf8_stdio, warn
 
 HOP = 0.010          # s: analysis window, as in speech_mask.py
 MIN_SPEECH = 1.0     # s of speech: less than this in a piece -> its source's level
@@ -343,11 +343,11 @@ def main():
     if r.returncode != 0:
         sys.exit(f"ffmpeg mux failed: {r.stderr.strip()[-300:]}")
     known = media_note(e) is None
-    put_in_place(tmp, final)
     cap["leveling"] = rep
     if known:  # a file replaced by hand before stays named as such
-        cap["media"] = media_of(final)
-    save_json(e / "captions.json", cap)
+        media = cap.get("media")
+        cap["media"] = {**(media if isinstance(media, dict) else {}), **media_of(tmp), "file": final.name}
+    publish([(e / "captions.json", cap)], tmp, final)
     print(describe(rep))
     if len(rep.get("sources", {})) > 1:
         after = [v["after_db"] for v in rep["sources"].values() if v["after_db"] is not None]

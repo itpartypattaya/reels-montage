@@ -5,7 +5,7 @@ Imported by the other scripts (brand.py, reelcfg.py, visual_plan.py, footage.py,
 only, no network access: online sources live in the it-reelsmaker-online add-on, which this module loads only when it
 is installed (see online()).
 """
-import contextlib, filecmp, importlib, json, math, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, uuid
+import contextlib, filecmp, hashlib, importlib, json, math, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, uuid
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent
@@ -101,6 +101,38 @@ def put_in_place(tmp, out):
             if k == 59:
                 sys.exit(f"{out} is open in another program: close it there and run this again (the old file is untouched)")
             time.sleep(0.05)
+
+
+def publish(docs, tmp, out):
+    """A finished media file and the JSON files that describe it ([(path, document)]) take their places together, or none does.
+    The documents go first and come back when the file cannot follow: a rough cut of 2 s stood beside the words of the 4 s
+    before it because another program held captions.json open (review 2026-12-20)."""
+    before = [(Path(p), Path(p).read_bytes() if Path(p).is_file() else None) for p, _ in docs]
+    done = []
+    try:
+        for (p, doc), old in zip(docs, before):
+            try:
+                save_json(p, doc)
+            except PermissionError:
+                sys.exit(f"{p} is open in another program: close it there and run this again (the version before is untouched)")
+            done.append(old)
+        put_in_place(tmp, out)
+    except BaseException:
+        lost = []
+        for p, old in done:  # each by itself: one that another program opened meanwhile must not keep the others new
+            back = p.with_name(f".{p.name}.{os.getpid()}.back.tmp")
+            try:
+                if old is None:
+                    p.unlink(missing_ok=True)
+                else:
+                    back.write_bytes(old)
+                    put_in_place(back, p)
+            except (OSError, SystemExit):
+                lost.append(p.name)
+                back.unlink(missing_ok=True)
+        if lost:
+            warn(f"{', '.join(lost)} could not be put back and no longer fit{'s' if len(lost) == 1 else ''} {Path(out).name}: run this command again")
+        raise
 
 
 _HELD = {}
@@ -235,6 +267,28 @@ def project_root(start=None):
     return p
 
 
+def project_of(e):
+    """The editing project of the reel's folder e, wherever the command runs; a folder outside any project: the current one."""
+    home = project_root(e)
+    return home if is_project(home) else project_root()
+
+
+@contextlib.contextmanager
+def at_home(e):
+    """Run in the reel's own project: run from a Remotion project elsewhere, a stage took that folder's settings, brand and
+    interface zone, and the reel was staged with the defaults (review 2026-12-20). Paths given by the person are made
+    absolute before."""
+    was, home = os.getcwd(), project_of(e)
+    if home == project_root():
+        yield
+        return
+    os.chdir(home)
+    try:
+        yield
+    finally:
+        os.chdir(was)
+
+
 def project_settings(project=None):
     """it-reelsmaker.json of the project ({} if there is none)."""
     project = project or project_root()
@@ -345,6 +399,24 @@ def same_file(identity, p):
         return bool(identity.get("path"))
     was = old.stat()
     return was.st_size == st.st_size and same_time(was) and not os.path.samefile(old, p) and filecmp.cmp(old, p, shallow=False)
+
+
+MARK_PART = 1 << 20
+
+
+def file_mark(p):
+    """A fingerprint of a file's content that a move or a copy does not change; None: no such file. The whole of it up to 3 MB,
+    else the size and a megabyte at the start, in the middle and at the end: another export or take differs there, and
+    a recording of several GB is not read through."""
+    p = Path(p)
+    if not p.is_file():
+        return None
+    size, h = p.stat().st_size, hashlib.sha1()
+    with open(p, "rb") as f:
+        for at in (0, size // 2, size - MARK_PART) if size > 3 * MARK_PART else (0,):
+            f.seek(at)
+            h.update(f.read(MARK_PART if size > 3 * MARK_PART else -1))
+    return f"{size}-{h.hexdigest()[:12]}"
 
 
 def rel(p, base):
@@ -1001,7 +1073,7 @@ def load_config(edit=None, overrides=None, project=None):
     edit/<id>/reel.json <- overrides (words from the prompt). settings["profile_rules"] is the resolved profile or None. settings["brand_tone"] is the resolved brand tone (the
     ceilings for visual_plan.py validate); it comes only from the profile, reel.json can't change it (going louder
     takes tone_override). Returns (settings, provenance, defaults_doc, brand_dir, brand)."""
-    project = project or project_root()
+    project = project or (project_of(edit) if edit else project_root())  # the reel's own, wherever the command runs
     doc, prov = {}, {}
     for label, layer in defaults_layers(project):
         if isinstance(layer.get("settings"), dict):  # an old setting name in a project's or the add-on's defaults

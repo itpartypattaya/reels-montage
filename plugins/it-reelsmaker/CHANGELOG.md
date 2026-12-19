@@ -2,6 +2,25 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.45.0
+
+The reel's passport (1.43.0) after a review of its own. Nothing needs a change in your files.
+
+- **Versions in two languages.** Each version keeps its own subtitles, headline and ending: the command the passport
+  advises stages the German version as the German one, and the next step is named for the version you rendered last.
+  `visual_plan.py stage --lang <code>` (or `none`) stages one version without changing the reel's settings.
+- **Replaced files are noticed.** A narration, an insert, a logo, a font or a presenter cut-out replaced under its old
+  name, another take under the same name in `cut.json`, a corrected translation, a camera move tied to a phrase that
+  moved: the passport says what changed, and the next stage takes the new one.
+- **A rough cut is replaced whole or not at all**, also when another program holds one of its files open. If something
+  could not be put back, the file is named.
+- **A failed render is not mastered** also when the reel is not named in the command, as long as the command or the file is
+  in the editing project.
+- **A spot fix is called a spot fix.** After it the passport says which seconds show the last changes.
+- **The stage takes the reel's own settings** wherever the command runs.
+- **Other.** A video of designed scenes only is no longer sent to a cut; a missing render is named as missing; a recording
+  registered again after a move keeps its clips; the transcript before a new slice is kept as `<name>.prev.json`.
+
 ## 1.44.0
 
 The second half of the whole-plugin review. Nothing needs a change in your files.

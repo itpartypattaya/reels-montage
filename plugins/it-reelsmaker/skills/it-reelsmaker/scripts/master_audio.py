@@ -51,7 +51,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import failed_render, no_speech, reel_mode
-from reels_common import load_json, local_media_args, put_in_place
+from reels_common import load_json, local_media_args, project_root, put_in_place
 
 TARGET, TP = -14.0, -1.0
 TP_PROC = -1.5   # loudnorm target with headroom for AAC: the encoder adds ~0.2 dB or more to the true peak
@@ -239,7 +239,7 @@ def main():
         sys.exit(f"cover not found: {a.cover} (poster.py pick edit/<id> --render <render> -o edit/<id>/cover.jpg)")
     if Path(a.output).resolve() == Path(a.input).resolve():
         sys.exit("-o must differ from the input")
-    old = next((m for d in video_dirs(a) for m in [failed_render(d, a.input)] if m), None)
+    old = next((m for d in [*video_dirs(a), *reels_of(a.input)] for m in [failed_render(d, a.input)] if m), None)
     if old:
         sys.exit(f"not mastered: {old}")
     if not a.cover:
@@ -433,9 +433,6 @@ def master_no_voice(a, tmp, D, why):
             print("REMINDER: this no-speech reel takes its music in the app: pick the track when publishing (the "
                   "scenes were not timed to it)")
     return report(*acceptance(a.output, D, loudness=bool(a.music)))
-    if not a.cover:
-        print("file:", a.output + ("" if not code else " — do not publish it; deal with the failure first"))
-    return code
 
 
 def project_doc(p):
@@ -456,6 +453,20 @@ def video_dirs(a):
         for name in ("reel.json", "visual_plan.json", "captions.json"):
             project_doc(d / name)
     return dirs
+
+
+def reels_of(video):
+    """The reels whose last kit.py render went into this file, in the project of the current folder and the file's own: the
+    master is often asked for without --edit (review 2026-12-20)."""
+    out = []
+    for f in (f for p in {project_root(), project_root(Path(video).resolve().parent)} for d in (p / "edit").glob("*") for f in [d / "render.json"]):
+        try:
+            rec = load_json(f)
+        except (OSError, ValueError):  # another reel's broken record says nothing of this file
+            continue
+        if isinstance(rec, dict) and rec.get("out") and Path(str(rec["out"])).resolve() == Path(video).resolve():
+            out.append(f.parent)
+    return out
 
 
 def no_speech_dir(a):

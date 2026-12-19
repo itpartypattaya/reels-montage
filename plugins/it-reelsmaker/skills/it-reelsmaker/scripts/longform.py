@@ -354,7 +354,10 @@ def cmd_init(a):
     except Exception:
         off = 0.0
     with editing_json(e / "longform.json", {}) as m:
-        m.update({"schema": SCHEMA, "source": {"file": rel(src, project), "name": src.name, "identity": file_identity(src),
+        # the same recording, moved: its clips were cut from this identity, and a new path made them all again (2026-12-20)
+        was = (m.get("source") or {}).get("identity")
+        m.update({"schema": SCHEMA, "source": {"file": rel(src, project), "name": src.name,
+                                               "identity": was if same_file(was, src) else file_identity(src),
                                                "duration": round(pr["dur"], 3), "w": pr["w"], "h": pr["h"],
                                                "fps": pr["fps"], "audio_offset": off}})
         if a.preset:
@@ -1050,7 +1053,7 @@ def cmd_extract(a):
             if not (fresh and isinstance(cur, dict) and same_file(cur.get("source_identity"), frag)):  # the same piece keeps its words:
                 if cur and cur.get("words") != d["words"]:  # a word corrected by hand came back wrong (review 2026-12-19)
                     from transcribe import backup_path
-                    b = backup_path(out, cur)
+                    b = backup_path(out, cur, "prev")
                     if b:
                         save_json(b, cur)
                         warn(f"{out.name} is cut anew from the whole transcript; the one before (its corrections too) is {b.name}")
@@ -1621,13 +1624,12 @@ def stage(ce, project):
         own = {"stage": stage_state, "render": render_state}.get(label, lambda _: (None, None))(ce)[0]
         if label == "render" and not rj.get("ok"):
             state = "FAILED"
-        elif broken or own == "stale" or own != "ok" and not all(q.is_file() and newer(f, q) for q in inputs):
+        elif broken or own == "stale" or own == "missing" and not rj.get("out") or own != "ok" and not all(q.is_file() and newer(f, q) for q in inputs):
             state = "stale"
         else:
-            state = "ok"
-        gone = label == "render" and state == "ok" and rj.get("out") and not Path(rj["out"]).is_file()
-        broken = broken or state != "ok"
-        if gone:  # moved away or deleted after it was made: nothing after it is wrong for that
+            state = "partly" if own == "partial" else "ok"  # patched: some seconds show the last changes, look at the rest
+        broken = broken or state not in ("ok", "partly")
+        if own == "missing" and state == "ok":  # moved away or deleted after it was made: nothing after it is wrong for that
             state = "ok, but its file is gone"
         out.append((label, state))
     return out

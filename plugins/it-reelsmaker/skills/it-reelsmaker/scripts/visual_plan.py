@@ -77,7 +77,7 @@ import argparse, contextlib, datetime, filecmp, hashlib, json, math, re, shutil,
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (CORNER_BOX, FRAMED_HOOK_MIN, FRAMED_LABEL_UP, FRAMED_RADIUS, FRAMED_SUB_GAP, MEME_SIZES, NUMBER_RE, SUB_BAND, SUB_BLOCK_H, SUB_MAX_TOP,
+from reels_common import (at_home, CORNER_BOX, FRAMED_HOOK_MIN, FRAMED_LABEL_UP, FRAMED_RADIUS, FRAMED_SUB_GAP, MEME_SIZES, NUMBER_RE, SUB_BAND, SUB_BLOCK_H, SUB_MAX_TOP,
                           SUB_TOP_KIT, budget, cam_fit, edit_dir, editing_json, effective, forbidden_hits, framed_area, framed_sub_area,
                           framed_at, framed_issues, framed_source, framed_view, inside, load_config, load_json, locked,
                           media_kind, numbers, online, parse_sets, probe, project_root, safe_slug, save_json, terms, ui_safe,
@@ -117,7 +117,7 @@ from vp_callouts import (CALLOUT, CALLOUT_AT_ONCE, CALLOUT_GAP_S, CALLOUT_INK, C
                          path_issue, person_path, picture_motion, screen_to_frame, track_key, zoom_at)  # noqa: F401
 from vp_validate import (cmd_validate, follow_clock, follow_rough_cut, profile_issues, refresh_clock, silent_issues, stays_in_seconds,
                          voice_issues)  # noqa: F401
-from vp_stage import (cmd_export, copy_voice, refresh, series_marks, with_tone)  # noqa: F401
+from vp_stage import (cmd_export, copy_voice, refresh, series_marks, stage, with_tone)  # noqa: F401
 from vp_shade import (SHADE_LINES, SHADE_TARGET, SHADE_X, cmd_shade)  # noqa: F401
 from vp_script import (BPM_RANGE, ENDING_ROLES, SCRIPT_FPS, MAX_BLOCK_S, ROLES, ROLE_TYPE, TEXT_TYPES, beats_file, beats_issues,
                        block_type, clock_id, cmd_script, default_mode, load_script, read_frames, scene_of, script_id, script_issues, script_path,
@@ -709,6 +709,8 @@ def main():
     p = sub.add_parser("stage"); p.add_argument("edit"); p.add_argument("--remotion", required=True); p.add_argument("--name")
     p.add_argument("--force", action="store_true"); p.add_argument("--props", help="the props file for the template composition")
     p.add_argument("--subtitles", choices=["accent", "plate", "typewriter", "none"])
+    p.add_argument("--lang", help="this version's subtitles: a language of subs.py, or none for the spoken one (default: "
+                                  "reel.json -> subtitles_lang)")
     # hook, corner logo and end are kept from the last stage unless a flag changes them (finish_of)
     g = p.add_mutually_exclusive_group()
     g.add_argument("--hook", help="the hook headline over the first 2.4 s (kept by later stages)")
@@ -723,6 +725,10 @@ def main():
     p.add_argument("--copy-video", action="store_true")
     p.set_defaults(fn=cmd_export)
     a = ap.parse_args()
+    if a.fn is cmd_validate:  # the reel's own settings and interface zone, wherever it runs (stage does the same)
+        a.edit = str(edit_dir(a.edit))
+        with at_home(a.edit):
+            return a.fn(a)
     a.fn(a)
 
 

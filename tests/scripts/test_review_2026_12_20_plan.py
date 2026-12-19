@@ -92,6 +92,28 @@ def test_a_new_cut_of_the_same_size_and_time_reaches_the_render(project):
         assert (rem / "public" / "4821" / "video.mp4").read_bytes() == body
 
 
+def test_a_new_presenter_cut_out_of_the_same_size_and_time_reaches_the_render(project):
+    # the passport named the replaced figure, the stage it asked for left the old copy and then called itself current
+    from passport import stage_state
+    e = plan_project(project)
+    run_script("visual_plan.py", "init", "edit/4821", cwd=project)
+    (e / "final.mp4").write_bytes(b"a cut")
+    plan = read(e / "visual_plan.json")
+    write_json(e / "visual_plan.json", {**plan, "keep_clear": [
+        {"start": 1.0, "end": 2.0, "box": [0, 900, 400, 1500], "what": "the presenter", "matte": "host"}]})
+    rem, webm = remotion(project), e / "matte" / "host.webm"
+    webm.parent.mkdir()
+    props = e / "reelkit-props.json"
+    for n, body in enumerate((b"figure one", b"figure two")):
+        webm.write_bytes(body)
+        os.utime(webm, (1_700_000_000, 1_700_000_000))
+        if n:
+            assert stage_state(e)[0] == "stale"
+        r = run_script("visual_plan.py", "stage", "edit/4821", "--remotion", rem, "--props", props, cwd=project, check=False)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert (rem / "public" / "4821" / "host.webm").read_bytes() == body and stage_state(e)[0] == "ok"
+
+
 def test_a_lost_captions_json_stops_the_stage(project):
     e = plan_project(project)
     run_script("visual_plan.py", "init", "edit/4821", cwd=project)

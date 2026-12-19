@@ -100,7 +100,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from level import describe as describe_level, level_audio
 from passport import media_of
 from pic_track import copy_shots
-from reels_common import (brand_file, edit_dir, inside, load_config, load_json, probe, project_root, put_in_place, run, safe_slug, save_json,
+from reels_common import (brand_file, edit_dir, file_mark, inside, load_config, load_json, probe, project_root, publish, run, safe_slug,
                           significant, speaker_of, take_words, utf8_stdio, warn)
 
 FADE = 0.03
@@ -819,16 +819,15 @@ def join(e, parts, segments, level=True, out=None):
 
 
 def accept(c, e, built, frames):
-    """The new rough cut takes the place of the one before: checked first, the extracts made, then replaced, and
-    captions.json right after (by the caller). It was written straight into final.mp4: a failed extract or check left the
-    new picture with the old words, or a broken file with new ones (2026-12-19). -> captions.json's "media"."""
+    """The new rough cut is checked and the extracts made before anything of the one before is replaced (the caller's
+    publish). It was written straight into final.mp4: a failed extract or check left the new picture with the old words,
+    or a broken file with new ones (2026-12-19). -> captions.json's "media"."""
     problems = check_final(built, c["fps"], frames)
     if problems:
         print("final.mp4 check FAILED: " + "; ".join(problems) + f". The new file is {built}; the rough cut before it is untouched")
         sys.exit(1)
     extract(c, e)
-    put_in_place(built, e / "final.mp4")
-    return media_of(e / "final.mp4")
+    return {**media_of(built), "file": "final.mp4", "sources": {n: file_mark(sv["path"]) for n, sv in c["sources"].items()}}
 
 
 def check_final(f, fps, expected_frames=None):
@@ -1032,14 +1031,15 @@ def main():
     speeds = {n: sv["speed"] for n, sv in c["sources"].items()}
     look = ", ".join(filter(None, [c["correct"], f"haldclut {Path(c['lut']).name} {round(c['lut_mix'] * 100)}%" if c["lut"] else "",
                                    c["grade"]]))
-    save_json(e / "edl.json", {"version": 1, "sources": {n: str(sv["path"]) for n, sv in c["sources"].items()},
-                               "speed": c["speed"], "speeds": speeds, "grade": look or "none",
-                               "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
-                                           "speed": g["speed"], "beat": g["beat"]} for g in segments],
-                               "shots": shots, "total_duration_s": round(total, 3)})
-    save_json(e / "captions.json", {"duration": round(total, 3), "segments": segments, "shots": shots, "words": captions,
-                                    **({"speakers": speakers_of(captions)} if speakers_of(captions) else {}),
-                                    **({"leveling": leveling} if leveling else {}), "media": media})
+    edl = {"version": 1, "sources": {n: str(sv["path"]) for n, sv in c["sources"].items()},
+           "speed": c["speed"], "speeds": speeds, "grade": look or "none",
+           "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
+                       "speed": g["speed"], "beat": g["beat"]} for g in segments],
+           "shots": shots, "total_duration_s": round(total, 3)}
+    cap = {"duration": round(total, 3), "segments": segments, "shots": shots, "words": captions,
+           **({"speakers": speakers_of(captions)} if speakers_of(captions) else {}),
+           **({"leveling": leveling} if leveling else {}), "media": media}
+    publish([(e / "edl.json", edl), (e / "captions.json", cap)], built, e / "final.mp4")
     print(f"final.mp4 ready: {round(total, 3)} s; captions.json, edl.json written. Next: python scripts/speech_mask.py --edl "
           f"{(e / 'edl.json').as_posix()}")
 
@@ -1069,18 +1069,18 @@ def build_own_picture(c, e, segments, captions, shots, total, video_total, level
     speeds = {n: sv["speed"] for n, sv in c["sources"].items() if n not in only}
     look = ", ".join(filter(None, [c["correct"], f"haldclut {Path(c['lut']).name} {round(c['lut_mix'] * 100)}%" if c["lut"] else "",
                                    c["grade"]]))
-    save_json(e / "edl.json", {"version": 1, "sources": {n: str(sv["path"]) for n, sv in c["sources"].items() if n not in only},
-                               "picture_sources": {n: str(c["sources"][n]["path"]) for n in c["sources"] if n in only},
-                               "speed": c["speed"], "speeds": speeds, "grade": look or "none",
-                               "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
-                                           "speed": g["speed"], "beat": g["beat"]} for g in segments],
-                               "shots": pic, "total_duration_s": round(video_total, 3)})
+    edl = {"version": 1, "sources": {n: str(sv["path"]) for n, sv in c["sources"].items() if n not in only},
+           "picture_sources": {n: str(c["sources"][n]["path"]) for n in c["sources"] if n in only},
+           "speed": c["speed"], "speeds": speeds, "grade": look or "none",
+           "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
+                       "speed": g["speed"], "beat": g["beat"]} for g in segments],
+           "shots": pic, "total_duration_s": round(video_total, 3)}
     cap = {"duration": round(video_total, 3), "segments": segments, "shots": pic, "words": captions,
            **({"clock_id": c["clock"]["id"]} if c.get("clock") else {}),  # the text timing the picture was cut on
            **({"speakers": speakers_of(captions)} if speakers_of(captions) else {}),
            **({"leveling": leveling} if leveling else {}), "media": media}
     pid = picture_id(cap)
-    save_json(e / "captions.json", {**cap, **({"picture_id": pid} if pid else {})})
+    publish([(e / "edl.json", edl), (e / "captions.json", {**cap, **({"picture_id": pid} if pid else {})})], built, e / "final.mp4")
     if not segments:  # a no-speech reel: nothing spoken to check at the edges
         print(f"final.mp4 ready: {round(video_total, 3)} s ({len(pic)} picture shots, no speech: the text is the clock); "
               f"captions.json (no words), edl.json written. Next: python scripts/visual_plan.py init edit/{e.name} "

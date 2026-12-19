@@ -762,6 +762,7 @@ def cmd_stage(a):
     mascot = stage_mascot(a.slug, d, b, rem, pub)
     if mascot:
         out["mascot"] = mascot
+        out["made_from"] = brand_id(a.slug)  # stage_mascot may have refreshed the mascot's box in brand.json
     save_json(rem / "src" / "brands" / f"{a.slug}.json", out)
     print(f"src/brands/{a.slug}.json + {len(logos)} logo(s) in public/brands/{a.slug}/; tone {tone['preset']}, "
           f"motion {out['motion']}")

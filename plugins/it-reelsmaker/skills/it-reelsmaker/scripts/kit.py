@@ -32,7 +32,7 @@ import argparse, fnmatch, json, os, re, shlex, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from passport import stale_note
+from passport import stage_marks, stale_note
 from reels_common import (REMOTION_LEFTOVERS, SETTINGS_FILE, SKILL, edit_dir, editing_json, is_project, load_json, probe,
                           project_root, remotion_leftovers, remotion_tmp, remove_tree, save_json, sweep_tmp, tmp_root,
                           utf8_stdio, warn)
@@ -365,7 +365,7 @@ def cmd_render(a, still=False):
         sys.exit(f"not rendered: {old}. To render these props as they are: --stale-props")
     if old:
         warn(old)
-    staged = (load_json(props) or {}).get("staged")
+    staged = stage_marks(props)
     if still:
         out = Path(a.out).resolve() if a.out else e / "verify" / f"still-{a.comp}-{a.frame}.png"
         cmd = [npx(), "--no", "remotion", "still", a.comp, str(out), f"--props={props}", f"--frame={a.frame}"]

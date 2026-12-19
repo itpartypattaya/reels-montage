@@ -449,7 +449,7 @@ def test_extracting_a_clip_again_keeps_its_corrected_words(series):  # noqa: F81
     run_script("longform.py", "extract", "edit/talk", "01", cwd=project)
     assert read(f)["words"][0]["text"] == "Corrected"
     run_script("longform.py", "extract", "edit/talk", "01", "--pad", "0.9", cwd=project)  # cut anew: kept aside
-    assert any(read(b)["words"][0]["text"] == "Corrected" for b in (ce / "transcripts").glob("*presplice*"))
+    assert any(read(b)["words"][0]["text"] == "Corrected" for b in (ce / "transcripts").glob("*.prev*.json"))
 
 
 def test_another_recording_under_the_same_name_stops_the_series(series):  # noqa: F811

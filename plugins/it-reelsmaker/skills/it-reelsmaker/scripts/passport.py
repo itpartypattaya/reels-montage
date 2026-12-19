@@ -16,13 +16,14 @@ format. The faces are measured on the cut before there is a plan for it, so whoe
 import argparse
 import hashlib
 import json
+import re
 import sys
 from collections import namedtuple
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pic_track import shots_id  # noqa: E402
-from reels_common import edit_dir, find_brand, load_config, load_json, project_root, utf8_stdio  # noqa: E402
+from reels_common import brand_file, edit_dir, file_mark, find_brand, load_config, load_json, project_of, utf8_stdio  # noqa: E402
 
 # cut       footage (final.mp4: a video with its sound, or a voice over your own shots), narration (voice.wav, no picture),
 #           text (final.mp4 of a no-speech reel, timed by its script), None: no captions.json (put together by hand)
@@ -35,8 +36,21 @@ from reels_common import edit_dir, find_brand, load_config, load_json, project_r
 Mode = namedtuple("Mode", "cut planned picture track heard speech conflict")
 
 
+def _doc(f):
+    """A file the scripts write as an object; {}: not there, or empty. Another shape stops with the file's name."""
+    d = load_json(f)
+    if d and not isinstance(d, dict):
+        sys.exit(f"{f} is not a file of these scripts (an object was expected, it holds a {type(d).__name__}): repair it or make it again")
+    return d or {}
+
+
+def _mark(doc, key):
+    """An object inside a file, {} when it is another thing: a mark set by hand ("voice": true) has no fields."""
+    return doc[key] if isinstance(doc.get(key), dict) else {}
+
+
 def _cut(cap):
-    if not isinstance(cap, dict) or not cap:
+    if not cap:
         return None
     if cap.get("voice"):  # only cut_voice.py writes it
         return "narration"
@@ -67,18 +81,18 @@ def _conflict(name, cut, planned):
 def reel_mode(e):
     """What edit/<id> is now (see Mode)."""
     e = Path(e)
-    cap, plan = load_json(e / "captions.json"), load_json(e / "visual_plan.json")
+    cap, plan = _doc(e / "captions.json"), _doc(e / "visual_plan.json")
     cut = _cut(cap)
-    planned = (plan.get("format") or "footage") if isinstance(plan, dict) else None
+    planned = (plan.get("format") or "footage") if plan else None
     final, voice = e / "final.mp4", e / "voice.wav"
     if cut is None:  # by hand, or before captions.json: what is there
         picture, track = final, voice if voice.is_file() else final
     elif cut == "narration":
-        picture, track = None, e / str((cap["voice"] if isinstance(cap["voice"], dict) else {}).get("file") or voice.name)
+        picture, track = None, e / str(_mark(cap, "voice").get("file") or voice.name)
     else:  # voice.wav alone beside words that do not name it: a narration put together by hand
         picture, track = final, voice if voice.is_file() and not final.is_file() else final
     heard = track if planned != "scenes-only" and track.is_file() else None
-    speech = planned != "scenes-only" and bool((cap or {}).get("words"))
+    speech = planned != "scenes-only" and bool(cap.get("words"))
     return Mode(cut, planned, picture, track, heard, speech, _conflict(e.name, cut, planned))
 
 
@@ -91,8 +105,8 @@ def media_of(f):
 def media_note(e):
     """A warning when the rough cut is not the file captions.json was written with, else None (a cut without the mark: None).
     Not an error: a final.mp4 put in by hand on purpose is an ordinary way to work."""
-    media = (load_json(Path(e) / "captions.json") or {}).get("media")
-    f = Path(e) / str((media or {}).get("file") or "final.mp4")
+    media = _mark(_doc(Path(e) / "captions.json"), "media")
+    f = Path(e) / str(media.get("file") or "final.mp4")
     if not media or not f.is_file() or media_of(f)["size"] == media.get("size"):
         return None
     return (f"{f.name} is not the file captions.json was written with: replaced by hand, or cut.py stopped half way. The "
@@ -126,13 +140,16 @@ def measured_note(e, name):
 # --- the stage and the render ---
 
 # what the props were staged from, part by part, so a message can name what changed
-PARTS = {"lang": "the subtitle language", "plan": "the plan", "captions": "the words or the cut", "subtitles": "the translation",
+PARTS = {"lang": "the subtitle language", "plan": "the plan", "files": "the inserts' files", "captions": "the words or the cut", "subtitles": "the translation",
          "settings": "the settings", "brand": "the brand", "camera": "the camera", "measures": "the measured faces or the mouth",
          "media": "the rough cut's file"}
 # the settings visual_plan.py stage reads (vp_stage.cmd_export and what it calls): the others, the music or the budgets,
 # change no frame. A new setting the stage reads is added here
 STAGE_SETTINGS = ("brand", "subtitles", "style", "subtitles_shade", "scene_tone", "brand_tone", "voice", "format", "window", "label",
-                  "subtitles_at", "rubric", "corner_last_s", "tone_override")
+                  "subtitles_at", "rubric", "corner_last_s")
+# of the resolved brand tone, what moves the kit and the mascot: the ceilings of the checks change no frame
+TONE_LOOK = ("loudness", "overshoot", "shake", "scene_tone", "motion", "mascot")
+CAPTIONS_LOOK = ("duration", "segments", "shots", "words", "speakers")  # captions.json: what the kit reads
 
 
 def _hash(x):
@@ -143,37 +160,98 @@ def _hash(x):
 BRAND_LOOK = ("name", "tagline", "colors", "fonts", "logos", "tone", "motion", "subtitles_default", "styles", "looks", "mascot")
 
 
+def _texts(x):
+    return [x] if isinstance(x, str) else [t for v in (x.values() if isinstance(x, dict) else x if isinstance(x, list) else ()) for t in _texts(v)]
+
+
 def brand_id(slug, project=None):
-    """The fingerprint of the brand's look (BRAND_LOOK); None: no such brand here."""
+    """The fingerprint of the brand's look (BRAND_LOOK) with the logos, fonts and the mascot's atlas it names: a logo
+    replaced under its old name left the old one in the video (review 2026-12-20). None: no such brand here."""
     d, _ = find_brand(slug, project) if slug else (None, None)
     doc = load_json(Path(d) / "brand.json") if d else None
-    return _hash({k: doc.get(k) for k in BRAND_LOOK}) if isinstance(doc, dict) else None
+    if not isinstance(doc, dict):
+        return None
+    look = {k: doc.get(k) for k in BRAND_LOOK}
+    files = {t: brand_file(t, d, project) for t in _texts(look) if re.fullmatch(r"[^\n]{1,250}\.[A-Za-z0-9]{2,5}", t)}
+    rig = files.get(_mark(look, "mascot").get("rig"))
+    if rig:
+        files["atlas"] = rig.parent / str(_doc(rig).get("atlas") or "atlas.png")
+    return _hash([look, {t: file_mark(f) for t, f in files.items() if f}])
+
+
+def look_id(props):
+    """The fingerprint of what the render draws from the props: two stages of one reel can differ by a hook or an ending
+    given to the command, and no file says so. The cover is a still of its own."""
+    cap = _mark(props, "captions")
+    return _hash({**{k: v for k, v in props.items() if k not in ("staged", "cover")}, "captions": {k: cap.get(k) for k in CAPTIONS_LOOK}})
+
+
+def stage_marks(props):
+    """The marks of a props file ("staged") with the look it has now: it may have been edited after the stage. None: no marks."""
+    doc = _doc(props)
+    return {**doc["staged"], "look": look_id(doc)} if _mark(doc, "staged") else None
+
+
+def _anchors(items, plan, cap):
+    """The seconds the anchors of these items stand for now ("at": a phrase, a beat, a marker): they move with the plan, not
+    with the item. None: not an anchor, or it leads nowhere (the stage says so)."""
+    from vp_core import resolve_at
+    out = []
+    for x in items:
+        try:
+            fixed = x.get("at") is None or x.get("t") is not None or "src" in x  # seconds of its own come first, as in the stage
+            out.append(None if fixed else resolve_at(str(x["at"]), plan, cap))
+        except (SystemExit, AttributeError, KeyError, TypeError, ValueError):
+            out.append(None)
+    return out
+
+
+def _translation(e, lang):
+    """(the translation subs.py apply was run on, the one in subs/<lang>.json now)."""
+    from subs import subs_file, translation_id
+    return (load_json(Path(e) / f"captions-{lang}.json") or {}).get("translation"), translation_id(load_json(subs_file(Path(e), lang)))
 
 
 def staged_parts(e, lang):
     """What a stage of edit/<id> with subtitles in lang would be made from now: {part: fingerprint} (PARTS). Left out on
     purpose: what stage writes itself (finish, the subtitle band, the scenes' zones), an accepted defect, a measured motion."""
     e = Path(e)
-    plan, cap = load_json(e / "visual_plan.json") or {}, load_json(e / "captions.json") or {}
-    home = project_root(e)  # the reel's own project: the command may run from a Remotion project elsewhere
+    plan, cap = _doc(e / "visual_plan.json"), _doc(e / "captions.json")
+    home = project_of(e)  # the reel's own project: the command may run from a Remotion project elsewhere
     s, _, doc, _, _ = load_config(e, project=home)
     m = reel_mode(e)
     only = m.planned in ("scenes-only", "scenes-voice")  # no rough cut on screen: its camera and faces are not in the props
     own = [{k: v for k, v in i.items() if k != "motion"} for i in plan.get("inserts") or []]
+    timed = [x for i in own if i.get("status") == "ready" for x in [*(i.get("items") or []), i.get("interaction") or {}]]
     matte = [k for k in plan.get("keep_clear") or [] if k.get("matte")]
+    files = [f for i in own if i.get("status") == "ready" for f in (i.get("file"), _mark(i, "media").get("file")) if f]
+    files += [f"matte/{k['matte']}.webm" for k in matte]
+    cam = _doc(e / "camera.json")
+    tone = _mark(s, "brand_tone")
     ml = doc.get("meme_layout") or {}
     mouth = load_json(e / "mouth.json") if plan.get("mascot") else None
     used = m.planned != "scenes-only"  # the cut gives the video its words and its sound
-    return {"lang": lang or None,
-            "plan": _hash([m.planned, plan.get("duration"), own, plan.get("mascot"), plan.get("hide_subtitles"), matte]),
-            "captions": _hash({k: cap.get(k) for k in ("duration", "segments", "shots", "words", "speakers")}) if used else None,
-            "subtitles": _hash(load_json(e / f"captions-{lang}.json")) if used and lang else None,
-            "settings": _hash([{k: s.get(k) for k in STAGE_SETTINGS}, (s.get("profile_rules") or {}).get("safe_zone"),
+    subtitled = used and m.planned != "silent"
+    return {"lang": lang if subtitled and lang else None,
+            "plan": _hash([m.planned, plan.get("duration"), own, plan.get("mascot"), plan.get("hide_subtitles"), matte,
+                           _anchors(timed, plan, cap)]),
+            "files": _hash({f: file_mark(e / f) for f in files}),
+            "captions": _hash({k: cap.get(k) for k in CAPTIONS_LOOK}) if used else None,
+            "subtitles": _hash([load_json(e / f"captions-{lang}.json"), _translation(e, lang)]) if used and lang else None,
+            "settings": _hash([{k: s.get(k) for k in STAGE_SETTINGS if k != "brand_tone"}, {k: tone.get(k) for k in TONE_LOOK},
+                               (s.get("profile_rules") or {}).get("safe_zone"),
                                ml.get("safe"), ml.get("subtitles_band")]),
             "brand": brand_id(plan.get("brand"), home),
-            "camera": None if only else _hash(load_json(e / "camera.json")),
+            "camera": None if only else _hash([cam, _anchors(cam.get("shots") or [], plan, cap)]),
             "measures": _hash([None if only else load_json(e / "faces.json"), mouth]),
-            "media": ((cap.get("voice") or {}).get("sha1") or m.track.is_file() and m.track.stat().st_size or None) if used else None}
+            # the narration by its content (a WAV of a minute is read at once), the rough cut by its size, as media_of
+            "media": (None if not used else "no file" if not m.track.is_file() else _sha1(m.track) if m.cut == "narration"
+                      else m.track.stat().st_size)}
+
+
+def _sha1(f):
+    from cut_voice import sha1_file
+    return sha1_file(f)
 
 
 def stale_parts(e, props):
@@ -184,10 +262,52 @@ def stale_parts(e, props):
         return []
     now = staged_parts(e, was.get("lang"))
     # two language versions live in two props files: only the video's own file follows the current setting
-    if Path(props).resolve() == (Path(e) / "reelkit-props.json").resolve():
-        now["lang"] = load_config(e, project=project_root(e))[0].get("subtitles_lang") or None
+    if Path(props).resolve() == (Path(e) / "reelkit-props.json").resolve() and not _mark(was, "asked").get("lang") \
+            and reel_mode(e).planned not in ("scenes-only", "silent"):  # these have no subtitles
+        now["lang"] = _setting_lang(e)
     unknown = {k for k in ("brand",) if was.get(k) is None or now[k] is None}
     return [k for k in PARTS if k in was and k not in unknown and was[k] != now[k]]
+
+
+def _setting_lang(e):
+    return load_config(e)[0].get("subtitles_lang") or None
+
+
+def _q(x):
+    """A word of a command as it is typed: in quotes when it has a space or a sign the shell reads."""
+    x = str(x)
+    return x if re.fullmatch(r"[\w./:~-]+", x) else f"'{x}'" if re.search(r'["$`]', x) and "'" not in x else f'"{x}"'
+
+
+def _finish_flags(was, now):
+    """stage's flags for the hook, the corner logo and the ending these props had, where the plan's last choice is another
+    one now: two versions share one plan, and the German one took the English hook (review 2026-12-20)."""
+    out = ""
+    if was.get("hook") != now.get("hook"):
+        out += f" --hook {_q(was['hook'])}" if was.get("hook") else " --no-hook"
+    if bool(was.get("corner")) != bool(now.get("corner")):
+        out += " --corner" if was.get("corner") else " --no-corner"
+    if was.get("end") != now.get("end"):
+        end = was.get("end") or {}
+        out += " --card " + " ".join(_q(x) for x in end.get("lines") or []) if end.get("kind") == "card" else " --sting" if end else " --no-end"
+    return out
+
+
+def stage_command(e, props):
+    """The command that stages these props again as the version they are: with the name, the language and the subtitle kind
+    the last stage was given. Without them the German version was staged anew as the original (review 2026-12-20)."""
+    e, was = Path(e), _mark(_doc(props), "staged")
+    asked, more = _mark(was, "asked"), ""
+    own = Path(props).resolve() == (e / "reelkit-props.json").resolve()
+    if asked.get("name") and asked["name"] != _doc(e / "visual_plan.json").get("id"):
+        more += f" --name {_q(asked['name'])}"
+    if asked.get("lang") or "lang" in was and not own and (was["lang"] or None) != _setting_lang(e):
+        more += f" --lang {_q(was['lang'] or 'none')}"
+    if asked.get("subtitles"):
+        more += f" --subtitles {_q(asked['subtitles'])}"
+    if "finish" in was:
+        more += _finish_flags(_mark(was, "finish"), _mark(_doc(e / "visual_plan.json"), "finish"))
+    return f"visual_plan.py stage {_q('edit/' + e.name)} --remotion <project> --props {_q(Path(props).as_posix())}{more}"
 
 
 def stale_note(e, props):
@@ -195,22 +315,61 @@ def stale_note(e, props):
     parts = stale_parts(e, props)
     if not parts:
         return None
-    slug = (load_json(Path(e) / "visual_plan.json") or {}).get("brand")
+    slug, lang, first = _doc(Path(e) / "visual_plan.json").get("brand"), _mark(_doc(props), "staged").get("lang"), ""
+    if "brand" in parts:
+        first += f"brand.py stage {slug} --remotion <project>, then "
+    if "subtitles" in parts and len(set(_translation(e, lang))) > 1:
+        first += f"subs.py apply {_q('edit/' + Path(e).name)} --lang {lang}, then "
     return (f"{Path(props).name} was staged before the last changes ({', '.join(PARTS[k] for k in parts)}), the render would show "
-            f"the old ones. Run " + (f"brand.py stage {slug} --remotion <project>, then " if "brand" in parts else "")
-            + f"visual_plan.py stage edit/{Path(e).name} --remotion <project> --props {Path(props).as_posix()}")
+            f"the old ones. Run " + first + stage_command(e, props))
+
+
+def _other_frames(was, now):
+    """What differs between the renders of two stages, in words; []: they draw the same."""
+    if "look" in was and all(was.get(k) == now.get(k) for k in ("look", "files", "media", "brand")):
+        return []
+    parts = [PARTS[k] for k in PARTS if now.get(k) != was.get(k)]
+    return parts or (["the hook, the ending or another choice of the stage"] if was.get("look") != now.get("look") else [])
+
+
+def rendered_props(e, rec):
+    """The props file this render was made from; in a project that moved, the one of that name in the reel's folder; None: it
+    is gone, and another version's file says nothing of this render."""
+    e, p = Path(e), Path(str(rec.get("props") or "reelkit-props.json"))
+    return next((f for f in (p, e / p.name) if f.is_file()), None) if rec.get("props") else e / p.name
 
 
 def render_note(e, render):
-    """A warning when this render was made before the props it came from were staged again, else None."""
-    rec = load_json(Path(e) / "render.json") or {}
-    if not rec.get("out") or Path(rec["out"]).resolve() != Path(render).resolve() or not isinstance(rec.get("staged"), dict):
+    """A warning when this render was made before the props it came from were staged again, or only a piece of it shows them
+    (patch_render.py), else None."""
+    rec = _doc(Path(e) / "render.json")
+    if not rec.get("out") or Path(rec["out"]).resolve() != Path(render).resolve() or not _mark(rec, "staged"):
         return None
-    now = (load_json(rec.get("props") or "") or {}).get("staged") if rec.get("props") else None
-    if not isinstance(now, dict) or now == rec["staged"]:
+    props = rendered_props(e, rec)
+    now = stage_marks(props) if props else None
+    parts = _other_frames(rec["staged"], now) if now else []
+    if parts:
+        return f"{Path(render).name} was rendered before the last stage ({', '.join(parts)} changed): render it again first (kit.py render)"
+    return _patch_note(rec)
+
+
+def _patch_note(rec):
+    p = _mark(rec, "patch")
+    if not p.get("parts"):
         return None
-    parts = [PARTS[k] for k in PARTS if now.get(k) != rec["staged"].get(k)]
-    return f"{Path(render).name} was rendered before the last stage ({', '.join(parts)} changed): render it again first (kit.py render)"
+    return (f"only {', '.join('%.2f-%.2f' % tuple(x) for x in p['spans'])} s of {Path(str(rec.get('out'))).name} show the last changes "
+            f"({', '.join(p['parts'])}); the rest and the sound are of the render before: if a change reaches past those seconds, render it whole")
+
+
+def patched(rec, staged, span):
+    """render.json's fields after a patch (patch_render.py) of the seconds span with the props marked staged. A patch renders a
+    few seconds: what else changed since the render is named in "patch" -> parts, and the passport does not call it current."""
+    if not isinstance(staged, dict):
+        return {}
+    was, p = _mark(rec, "staged"), _mark(rec, "patch")
+    parts = _other_frames(was, staged) if was else ["an older render without marks"]
+    return {"staged": staged, "patch": {"spans": [*p.get("spans", []), *([[round(x, 3) for x in span]] if span else [])],
+                                        "parts": list(dict.fromkeys([*p.get("parts", []), *parts]))}}
 
 
 def failed_render(e, video):
@@ -253,16 +412,16 @@ def _older(a, b):
     return a.is_file() and b.is_file() and a.stat().st_mtime < b.stat().st_mtime - 1
 
 
-def stage_state(e):
-    """The props of the last stage -> (state, what changed). ok | stale | older: no marks in them and the cut is newer |
+def stage_state(e, props=None):
+    """The props of the last stage (or this props file) -> (state, what changed). ok | stale | older: no marks in them and the cut is newer |
     unknown: no marks | None: not staged."""
     e = Path(e)
-    props = e / "reelkit-props.json"
+    props = Path(props or e / "reelkit-props.json")
     if not props.is_file():
         return None, None
     try:
-        marked = isinstance((load_json(props) or {}).get("staged"), dict)
-    except ValueError:  # judged by its time, as a file without the marks
+        marked = bool(_mark(load_json(props) or {}, "staged"))
+    except (ValueError, AttributeError):  # judged by its time, as a file without the marks
         marked = False
     if marked:
         note = stale_note(e, props)
@@ -271,7 +430,8 @@ def stage_state(e):
 
 
 def render_state(e):
-    """The last kit.py render -> (state, why): as stage_state, and failed."""
+    """The last kit.py render -> (state, why): as stage_state, and failed, missing (its file is not there),
+    partial (a patch of some seconds shows the last changes)."""
     e = Path(e)
     f = e / "render.json"
     rec = load_json(f)
@@ -279,37 +439,49 @@ def render_state(e):
         return None, None
     if not rec.get("ok"):
         return "failed", "the last render failed (render.log)"
-    stage, _ = stage_state(e)
-    if stage == "stale":
+    if not rec.get("out"):
+        return "missing", "render.json does not name its file"
+    if not Path(str(rec["out"])).is_file():
+        return "missing", f"{rec['out']} is not there any more (moved? then name it to the next commands)"
+    props = rendered_props(e, rec)  # a version in another language has its own
+    if not props:
+        return "unknown", f"its props {rec['props']} are not there any more"
+    if stage_state(e, props)[0] == "stale":
         return "stale", "it shows the stage before the last changes"
-    if isinstance(rec.get("staged"), dict):
+    if _mark(rec, "staged"):
         note = render_note(e, rec["out"])
-        return ("stale", note) if note else ("ok", None)
-    return ("older", "the props are newer") if _older(f, e / "reelkit-props.json") else ("unknown", "rendered by an older version")
+        return ("partial" if note == _patch_note(rec) else "stale", note) if note else ("ok", None)
+    return ("older", "the props are newer") if _older(f, props) else ("unknown", "rendered by an older version")
 
 
 def chain(e):
     """[(step, state, why, command)] in the order of the work. A state of None: not made yet."""
     e = Path(e)
-    m, ed = reel_mode(e), f"edit/{Path(e).name}"
+    m, ed = reel_mode(e), _q(f"edit/{Path(e).name}")
     out = []
     made = m.track.is_file() and m.cut
     note = media_note(e)
     if made and _older(e / "captions.json", e / "cut.json"):
         note = note or "cut.json was changed after it"
-    out.append(("cut", None if not made and not m.track.is_file() else "older" if note else "ok" if made else "unknown",
-                note or (None if made or not m.track.is_file() else "no captions.json: put together by hand"), f"cut.py {ed}"))
+    if m.planned != "scenes-only":  # a video of designed scenes alone has no recording to cut
+        out.append(("cut", None if not made and not m.track.is_file() else "older" if note else "ok" if made else "unknown",
+                    note or (None if made or not m.track.is_file() else "no captions.json: put together by hand"), f"cut.py {ed}"))
     if m.planned not in ("scenes-only", "scenes-voice") and m.picture and m.picture.is_file():
         for name, cmd in (("faces.json", f"faces.py scan {ed}"), ("faces_defects.json", f"defects.py {ed}")):
             out.append((name, measured(e, name), measured_note(e, name), cmd))
-    out.append(("plan", "stale" if m.conflict else "ok" if m.planned else None, m.conflict, f"visual_plan.py init {ed}"))
+    out.append(("plan", "stale" if m.conflict else "ok" if m.planned else None, m.conflict,
+                f"visual_plan.py init {ed}" + {"narration": " --scenes-voice", "text": " --no-speech"}.get(m.cut, "")))
     st, why = stage_state(e)
-    out.append(("stage", st, why, f"visual_plan.py stage {ed} --remotion <project> --props {ed}/reelkit-props.json"))
+    out.append(("stage", st, why, stage_command(e, e / "reelkit-props.json")))
     rs, why = render_state(e)
-    rec = load_json(e / "render.json") or {}
-    if rs == "ok" and not Path(rec["out"]).is_file():
-        rs, why = "unknown", f"{rec['out']} is not there any more"
-    out.append(("render", rs, why, f"check.py {ed}, then kit.py render {ed}"))
+    rec, first, version, again = _doc(e / "render.json"), "", "", ""
+    props = rendered_props(e, rec)
+    if props and props.resolve() != (e / "reelkit-props.json").resolve() and props.is_file():  # a version of its own: the same file again
+        version = f" --props {_q(props.as_posix())}"
+        again = f" --out {_q(Path(str(rec['out'])).as_posix())}" if rec.get("out") else ""
+        if stage_state(e, props)[0] == "stale":
+            first = stage_command(e, props) + ", then "
+    out.append(("render", rs, why, f"{first}check.py {ed}{version}, then kit.py render {ed}{version}{again}"))
     cover = e / "cover.jpg"
     old = cover.is_file() and _older(cover, e / "render.json")
     out.append(("cover", None if not cover.is_file() else "older" if old else "ok", "the render is newer" if old else None,
@@ -321,7 +493,7 @@ KINDS = {"footage": "a video with a picture and sound", "narration": "a narratio
          "text": "a no-speech reel, timed by its text", None: "no cut yet (no captions.json)"}
 PLANS = {"footage": "over the footage", "scenes-voice": "scenes over the voice", "scenes-only": "scenes only, no voice",
          "silent": "no speech, the text is the clock", None: "no plan yet"}
-SAYS = {"ok": "ok", "stale": "STALE", "older": "maybe stale", "unknown": "not known", "failed": "FAILED", None: "-"}
+SAYS = {"ok": "ok", "stale": "STALE", "older": "maybe stale", "unknown": "not known", "failed": "FAILED", "missing": "MISSING", "partial": "PARTLY", None: "-"}
 OPTIONAL = ("faces.json", "faces_defects.json")  # a missing one is not the next step: not every reel needs it
 
 
@@ -336,8 +508,10 @@ def main():
     todo = None
     for step, state, why, cmd in chain(e):
         print(f"  {step:<20} {SAYS[state]:<12} {why or ''}".rstrip())
-        if todo is None and (state in ("stale", "failed") or state is None and step not in OPTIONAL):
+        if todo is None and (state in ("stale", "failed", "missing") or state is None and step not in OPTIONAL):
             todo = cmd if step != "plan" or not m.conflict else m.conflict
+        elif todo is None and state == "partial":
+            todo = f"{why}. Look it through; fine as it is: the cover and the master"
     print(f"next: {todo}" if todo else "next: nothing is stale; the master is made from the render and the cover (master_audio.py)")
 
 

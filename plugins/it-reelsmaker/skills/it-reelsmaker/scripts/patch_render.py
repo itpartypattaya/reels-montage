@@ -39,6 +39,7 @@ import argparse, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from passport import patched, stage_marks
 from reels_common import load_json, local_media_args, locked, put_in_place, remotion_tmp, save_json
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -215,17 +216,17 @@ def props_arg(v):
     return str(p.resolve())
 
 
-def recorded(props, old, new):
+def recorded(props, old, new, span=None):
     """The fixed file becomes the video's last render (render.json next to the props), so the cover and the audit that
-    follow take it and not the one with the mistake (review 2026-12-19)."""
+    follow take it and not the one with the mistake (review 2026-12-19). span: (from, to), the seconds rendered again, the
+    sound left as it was; what changed since the render and may reach past them is kept in the record (passport.patched)."""
     f = Path(props).resolve().parent / "render.json" if props and Path(str(props)).is_file() else None
     if not f or not f.is_file():
         return
     with locked(f):
         rec = load_json(f)
         if isinstance(rec, dict) and rec.get("out") and Path(rec["out"]).resolve() == Path(old).resolve():
-            staged = (load_json(props) or {}).get("staged")
-            save_json(f, {**rec, "out": str(new), "patched_from": str(old), **({"staged": staged} if staged else {})})
+            save_json(f, {**rec, "out": str(new), "patched_from": str(old), **patched(rec, stage_marks(props), span)})
             print(f"render.json: the last render is {Path(new).name} now")
 
 
@@ -413,7 +414,7 @@ def main():
         print(f"done ({used}, {time.time() - t0:.0f} s): {final}")
         if sheet:
             print(f"joins (frames {', '.join(str(p) for p in points if 0 <= p < n_old)}): {sheet}")
-        recorded(a.props, old, final)
+        recorded(a.props, old, final, (k1 / fps, k2 / fps))
         print(f"next: check.py edit/<id> --render {final}, then the cover and master_audio.py from this file")
     finally:
         if a.keep_temp:

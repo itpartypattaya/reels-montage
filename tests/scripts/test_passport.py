@@ -342,7 +342,8 @@ def test_a_failed_rebuild_leaves_the_rough_cut_before_it_whole(project, own_pict
     monkeypatch.undo()
     monkeypatch.chdir(project)
     run_script("cut.py", "edit/4821", cwd=project)  # and the next run goes through
-    assert read(e / "captions.json")["media"] == {"file": "final.mp4", "size": (e / "final.mp4").stat().st_size}
+    media = read(e / "captions.json")["media"]
+    assert (media["file"], media["size"]) == ("final.mp4", (e / "final.mp4").stat().st_size)
     assert read(e / "captions.json")["duration"] < 3
 
 

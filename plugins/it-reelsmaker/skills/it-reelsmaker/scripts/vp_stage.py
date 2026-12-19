@@ -3,14 +3,14 @@ of its own: the other scripts take these names from visual_plan."""
 import filecmp, shutil, sys
 from pathlib import Path
 
-from reels_common import (CORNER_BOX, FRAMED_RADIUS, FRAMED_SUB_GAP, SUB_BLOCK_H, UI_SAFE, edit_dir, framed_at,
+from reels_common import (at_home, project_of, CORNER_BOX, FRAMED_RADIUS, FRAMED_SUB_GAP, SUB_BLOCK_H, UI_SAFE, edit_dir, framed_at,
                           framed_source, framed_sub_area, inside, load_json, project_root, put_in_place, safe_slug, save_json, ui_safe, voice_mode, warn)
 from vp_core import (END_CARD_S, editing_plan, finish_of, jround, load_plan, no_footage, plan_path)
 from vp_camera import (camera_shots, subtitle_top, subtitles_in)
 from vp_scenes import (hidden_windows, public_copy, rubric_span, scene_export, scene_keep_entries, span_frames)
 from vp_callouts import (callout_context, callout_keep_entries, callout_path, callout_width)
 from vp_validate import (cmd_validate)
-from passport import brand_id, media_note, reel_mode, staged_parts
+from passport import brand_id, look_id, media_note, reel_mode, staged_parts
 
 
 def refresh(src, dst):
@@ -31,7 +31,8 @@ def refresh(src, dst):
 
 def copy_voice(e, rem, name):
     """The narration of a "scenes + voice" video -> public/<name>/voice.wav, where props.voice points."""
-    src = e / "voice.wav"
+    m = reel_mode(e)
+    src = m.track if m.cut == "narration" else e / "voice.wav"  # captions.json may name a file of another name
     if not src.is_file():
         sys.exit(f"no {src}: cut the narration first (cut.py edit/{e.name})")
     dst = inside(rem / "public", rem / "public" / name / "voice.wav", "voice copy")
@@ -65,6 +66,13 @@ def series_marks(props, s, plan):
 
 def cmd_export(a):
     e = edit_dir(a.edit)
+    if project_of(e) != project_root():  # run from elsewhere: the paths are the person's, the settings the reel's
+        a.edit, a.remotion, a.props = str(e), str(Path(a.remotion).resolve()), str(Path(a.props).resolve()) if a.props else a.props
+    with at_home(e):
+        stage(a, e)
+
+
+def stage(a, e):
     errs, _ = cmd_validate(a, quiet=True)
     if errs and not a.force:
         for m in errs:
@@ -176,7 +184,7 @@ def cmd_export(a):
         if not brand:
             sys.exit(f"no src/brands/{plan['brand']}.json: run brand.py stage {plan['brand']} --remotion {a.remotion}")
         made_from = brand.pop("made_from", None)  # the profile the Remotion project's copy was made from
-        if made_from and brand_id(plan["brand"], project_root(e)) not in (None, made_from):
+        if made_from and brand_id(plan["brand"], project_of(e)) not in (None, made_from):
             sys.exit(f"the brand {plan['brand']} changed after it was put into the Remotion project, and the props take that "
                      f"copy: run brand.py stage {plan['brand']} --remotion {a.remotion}, then this stage again")
         only = no_footage(plan)  # no rough cut on screen: "scenes only", "scenes + voice"
@@ -197,7 +205,7 @@ def cmd_export(a):
             print(f"video: {src_v} -> public/{name}/video.mp4{new}")
         if voice:
             copy_voice(e, rem, name)
-        lang = plan["settings"].get("subtitles_lang")
+        lang = plan["settings"].get("subtitles_lang") if not a.lang else None if a.lang == "none" else a.lang
         silent = plan.get("format") == "silent"  # a no-speech reel: its text is in the scenes, there are no subtitles
         subs_cap = None if (only and not voice) or silent or not lang else subtitles_in(e, lang)
         # the speech words stay in captions (scenes land on them, the render length is its duration); a translation
@@ -323,7 +331,9 @@ def cmd_export(a):
         if plan.get("mascot"):  # the brand mascot: props.mascot, its box kept clear (references/mascot.md)
             from mascot_plan import stage_into
             stage_into(e, props, brand, rem)
-        props["staged"] = {**staged_parts(e, lang), "brand": made_from}
+        # what it was made from, what came out, and what only this command said (the advice to stage again repeats it)
+        props["staged"] = {**staged_parts(e, lang), "brand": made_from, "look": look_id(props),
+                           "finish": fin, "asked": {"name": name, **{k: v for k, v in (("lang", a.lang), ("subtitles", a.subtitles)) if v}}}
         save_json(Path(a.props), props)
         save_json(*plan_doc)
         print(f"template props: {a.props}")

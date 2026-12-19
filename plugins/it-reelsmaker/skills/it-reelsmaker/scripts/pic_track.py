@@ -82,12 +82,17 @@ def picture_id(cap):
 
 def shots_id(cap):
     """Which picture the faces and the defects were measured on (faces.json, faces_defects.json): the shots, their seconds
-    and framing, not their look; a corrected word, a leveled voice or another color moves no face. None: no shots."""
+    and framing, not their look; a corrected word, a leveled voice or another color moves no face. And the recordings
+    themselves (captions.json -> media.sources): another take under the same name in cut.json has other faces. None: no shots."""
     shots = pic_shots(cap)
     if not shots:
         return None
     keys = [k for k in SHOT_KEYS if k != "look"]
-    rows = [[g.get(k) for k in keys] + [g.get("framing"), g.get("roi_path")] for g in shots]
+    media = cap.get("media")
+    files = media.get("sources") if isinstance(media, dict) else None
+    files = files if isinstance(files, dict) else {}  # none in a cut made before 1.43
+    rows = [[g.get(k) for k in keys] + [g.get("framing"), g.get("roi_path")]
+            + ([files[g["source"]]] if files.get(g.get("source")) else []) for g in shots]
     return hashlib.sha1(json.dumps([cap.get("duration"), rows], sort_keys=True).encode()).hexdigest()[:12]
 
 
