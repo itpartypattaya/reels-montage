@@ -170,9 +170,12 @@ def remember(rem):
 
 def cmd_new(a):
     rem = outside_plugin(Path(a.dir).resolve())
-    if rem.exists() and (not rem.is_dir() or any(rem.iterdir())):
+    unfinished = rem / ".kit-new"  # a run that stopped half way (a full disk): its own files are written again
+    if rem.exists() and (not rem.is_dir() or any(rem.iterdir())) and not unfinished.is_file():
         sys.exit(f"{rem} exists and is not empty; for an existing Remotion project use kit.py update --remotion {a.dir}")
     name = re.sub(r"[^a-z0-9-]+", "-", (a.name or rem.name).lower()).strip("-") or "reels"
+    rem.mkdir(parents=True, exist_ok=True)
+    unfinished.touch()
     for f in sorted(STARTER.rglob("*")):
         if f.is_file():
             r = f.relative_to(STARTER)
@@ -189,6 +192,7 @@ def cmd_new(a):
         put(KIT / "gen" / name, rem / "src" / "gen" / name)
     for d in ("src/brands", "src/plans", "public"):
         (rem / d).mkdir(parents=True, exist_ok=True)
+    unfinished.unlink()
     print(f"created the Remotion project {rem} (kit {kit_version(KIT)})")
     remember(rem)
     print("next (downloads the packages from npm, ~300 MB; the first render also downloads Remotion's headless "
@@ -210,8 +214,10 @@ def cmd_check(a):
     for label, files in (("missing", missing), ("differs", changed), ("not in the plugin's kit", extra)):
         for p in files:
             print(f"  {label}: src/{p.as_posix()}")
+    for name in gen_missing(rem):
+        print(f"  missing: src/gen/{name}")
     cache_hint(rem)
-    if missing or changed:
+    if missing or changed or gen_missing(rem):
         print(f"update: {script_cmd('kit.py')} update --remotion \"{rem}\" (replaced files are backed up first)")
         return 1
     print("the kit matches the plugin")
@@ -231,12 +237,16 @@ def cache_hint(rem):
               f"found at position N\". Add: {CACHE_LINE}")
 
 
+def gen_missing(rem):
+    """src/gen/ files the project lacks: ReelKit imports them, so without one nothing builds."""
+    return [name for name in GEN_FILES if not (Path(rem) / "src" / "gen" / name).is_file()]
+
+
 def add_gen(rem):
     """src/gen/ files the project lacks (the person's own: added when missing, never replaced)."""
-    for name in GEN_FILES:
-        if not (rem / "src" / "gen" / name).exists():
-            put(KIT / "gen" / name, rem / "src" / "gen" / name)
-            print(f"  add: src/gen/{name}")
+    for name in gen_missing(rem):
+        put(KIT / "gen" / name, rem / "src" / "gen" / name)
+        print(f"  add: src/gen/{name}")
 
 
 def cmd_update(a):

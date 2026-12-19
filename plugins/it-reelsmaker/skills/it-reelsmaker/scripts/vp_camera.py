@@ -29,6 +29,11 @@ def same_source(a, b, files=None):
     a, b = str(a or ""), str(b or "")
     if not (a and b):
         return False
+    # two recordings of cut.json are told apart by their names there, also with one file name (day1/clip.mp4, day2/clip.mp4)
+    key = lambda x: x if x in (files or {}) else next((k for k, v in (files or {}).items() if Path(v) == Path(x)), None)  # noqa: E731
+    ka, kb = key(a), key(b)
+    if ka and kb:
+        return ka == kb or Path(files[ka]) == Path(files[kb])
 
     def names(x):
         out = {x, Path(x).name, Path(x).stem}

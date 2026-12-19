@@ -154,6 +154,9 @@ def time_script(e, doc, bpm=None, fps=SCRIPT_FPS):
     for b in doc["blocks"]:
         n, need = read_frames(b, s, cfg, fps)
         hold = int(round(float(b.get("hold", 0.0)) * fps))
+        if b is doc["blocks"][-1] and len(doc["blocks"]) > 1 and b["role"] in ENDING_ROLES:
+            # the last seconds belong to the ending (vp_scenes): a two-word CTA is held, or the block before it is refused there
+            hold = max(hold, math.ceil(float((cfg.get("scenes") or {}).get("final_s", 2.0)) * fps - 1e-9) - n)
         end = cur + n + hold
         if beat:
             k = math.ceil(end / fps / beat - 1e-9)

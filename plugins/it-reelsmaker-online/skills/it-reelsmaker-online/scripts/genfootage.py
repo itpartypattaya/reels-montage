@@ -331,7 +331,8 @@ def cmd_run(a):
     e = edit_dir(a.edit)
     plan, (s, prov, doc, bdir, brand) = plan_of(e)
     eff, why = effective(s)
-    todo = [i for i in gen_inserts(plan) if (i.get("gen") or {}).get("engine") == "model" and i["status"] != "ready"]
+    todo = [i for i in gen_inserts(plan) if (i.get("gen") or {}).get("engine") == "model"
+            and i["status"] not in ("ready", "skipped")]  # skipped: declined, not to be paid for (an older core lists it too)
     if not todo:
         print("nothing to generate with a model")
         return

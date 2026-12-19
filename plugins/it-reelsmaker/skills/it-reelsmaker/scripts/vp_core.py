@@ -6,6 +6,7 @@ from pathlib import Path
 
 from reels_common import (NUMBER_RE, budget, editing_json, effective, load_config, load_json, locked, probe,
                           save_json, take_words, warn)
+from passport import reel_mode
 from pic_track import pic_shots, shots_of_words
 
 
@@ -118,7 +119,18 @@ def load_plan(e):
     for i in p.get("inserts") or []:  # an id names files (inserts/<id>.mp4): "../final" would write over the rough cut
         if not re.fullmatch(r"\w[\w.-]{0,63}", str(i.get("id") or "")) or ".." in str(i["id"]):
             sys.exit(f"{plan_path(e)}: insert id {i.get('id')!r}: letters, digits, - and _ only")
+        for k, t in SHAPES.items() if i.get("kind") in ("scene", "callout") else ():
+            if i.get(k) is not None and not isinstance(i[k], t):
+                sys.exit(f"{plan_path(e)}: {i['id']}: {shape_error(k, i[k])}")
     return p
+
+
+# the fields of an insert that are an object or a list: every command reads them as such
+SHAPES = {"items": list, "value": dict, "interaction": dict, "media": dict, "text": dict}
+
+
+def shape_error(k, v):
+    return f"{k} is {'a list of objects' if SHAPES[k] is list else 'an object {...}'}, not {str(v)[:60]!r}"
 
 
 # what a rebuilt plan (init, init --force) keeps from the old one besides keep_clear: the last stage's hook, corner
@@ -157,6 +169,11 @@ def ensure_plan(e):
         sys.exit(f"no plan: {plan_path(e)}; inserts or designed scenes are on, so run visual_plan.py init first")
     if not load_json(e / "captions.json"):  # review 2026-10-18: a plan without it staged "captions": null to the kit
         sys.exit(f"no {e / 'captions.json'}: the plan follows the rough cut, build it first (cut.py)")
+    # a cut whose picture or text comes from its plan is not a plain edit: the automatic plan dropped a no-speech reel's
+    # whole text (review 2026-12-19)
+    kind = {"text": ("a no-speech reel", "--no-speech"), "narration": ("a narration with no picture", "--scenes-voice")}.get(reel_mode(e).cut)
+    if kind:
+        sys.exit(f"no plan: {e.name} is {kind[0]}, its scenes are the plan: run visual_plan.py init edit/{e.name} {kind[1]}")
     with locked(plan_path(e)):
         if load_json(plan_path(e)) is None:
             save_json(plan_path(e), auto_plan(e, load_json(e / "captions.json"), s, prov, doc))
@@ -390,6 +407,8 @@ def resolve_at(at, plan, cap):
         key = lambda t: re.sub(r"[^\w-]", "", unicodedata.normalize("NFKC", t).lower().replace(_YO, _YE))
         target, nth = key(m.group(1)), int(m.group(2) or 1)  # the same cleaning on both sides: word:don't = "don't,"
         hits = [w for w in cap.get("words", []) if key(w["text"]) == target]
+        if nth < 1:
+            sys.exit(f"{at}: occurrences are counted from 1 (word:{target}#1 is the first)")
         if len(hits) < nth:
             sys.exit(f"the word '{target}' occurs {len(hits)} time(s), #{nth} is needed")
         return round(hits[nth - 1]["start"], 3)

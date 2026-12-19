@@ -9,7 +9,7 @@ from reels_common import (CORNER_BOX, LINE_FACE_MARGIN, SUB_BAND, edit_dir, fram
 from vp_core import (NUM_RE, STATUSES, _ru, editing_plan, fmt_t, jround, no_footage, overlap, pin_span, read_need, resolve_at, srgb_lum)
 from pic_track import own_motion, pic_shots
 from vp_camera import (camera_at, plan_camera)
-from vp_scenes import (COVER_MODES, SCENE_SOURCES, default_box, hidden_windows, hides_subtitles, scene_tone)
+from vp_scenes import (COVER_MODES, RUBRIC_BOX, SCENE_SOURCES, rubric_span, default_box, hidden_windows, hides_subtitles, scene_tone)
 
 
 def check_callouts(e, plan, s, doc, fdata, callouts, brolls, memes, scenes, corner=False, hook=False, motions=None):
@@ -59,6 +59,8 @@ def check_callouts(e, plan, s, doc, fdata, callouts, brolls, memes, scenes, corn
     horizontal = bool(src and src[0] > src[1])
     boxes = [(x, x.get("box") or default_box("overlay")) for x in scenes if x.get("mode") == "overlay" and x.get("type") != "cover"]
     boxes += [(x, x["box"]) for x in brolls + memes if x.get("mode") in ("window", "popup") and x.get("box")]
+    if rub := rubric_span(s, float(plan.get("duration") or 0)):  # drawn under the callouts: a label would lie on its text
+        keep.append({"start": rub[0], "end": rub[1], "what": "the rubric label", "box": RUBRIC_BOX})
     geo = {}
     for c in callouts:
         lines = [str(x) for x in ((c.get("text") or {}).get("lines") or []) if str(x).strip()]

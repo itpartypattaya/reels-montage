@@ -49,7 +49,7 @@ third-party rights applies to every brand anyway.
 
 Needs ffmpeg and ffprobe in PATH and Pillow (pip install Pillow).
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 try:
@@ -80,7 +80,7 @@ def run(args):
 
 def probe(p):
     r = run(["ffprobe", "-v", "error", "-show_entries",
-             "stream=codec_type,width,height,pix_fmt:format=duration", "-of", "json", str(p)])
+             "stream=codec_type,codec_name,width,height,pix_fmt:stream_tags=alpha_mode:format=duration", "-of", "json", str(p)])
     try:
         return json.loads(r.stdout)
     except Exception:
@@ -123,14 +123,22 @@ def bg_of(im):
     return "other"
 
 
+def webm_alpha(v):
+    """A VP8 or VP9 stream with transparency: the plane is apart (the alpha_mode tag), pix_fmt says yuv420p, and only the
+    libvpx decoders read it -> the decoder's name, else None."""
+    tags = {str(k).lower(): x for k, x in (v.get("tags") or {}).items()}
+    return {"vp8": "libvpx", "vp9": "libvpx-vp9"}.get(v.get("codec_name")) if str(tags.get("alpha_mode")) == "1" else None
+
+
 def grab_frame(p, t):
     """A video frame at second t -> RGBA or None. A temp file of its own per call, and the exit code is checked:
     a shared frame file showed the PREVIOUS asset's frame for a short or broken video."""
+    dec = next((d for s in probe(p).get("streams", []) if s.get("codec_type") == "video" for d in [webm_alpha(s)] if d), None)
     fd, tmp = tempfile.mkstemp(prefix="library_catalog_", suffix=".png")
     os.close(fd)
     try:
         for ss in dict.fromkeys((max(0.0, t), 0.0)):  # nothing at t (the video is shorter): the first frame
-            r = run(["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.3f}", "-i", str(p), "-frames:v", "1", tmp])
+            r = run(["ffmpeg", "-v", "error", "-y", *(["-c:v", dec] if dec else []), "-ss", f"{ss:.3f}", "-i", str(p), "-frames:v", "1", tmp])
             if r.returncode == 0 and os.path.getsize(tmp) > 0:
                 try:
                     with Image.open(tmp) as im:
@@ -163,7 +171,7 @@ def visual_info(p):
         info["bg"] = bg_of(im) if im is not None else "?"
         if im is None:
             info["frame"] = "not grabbed"  # a broken file or one ffmpeg can't read: look at it by hand
-        info["alpha"] = bool(info.get("pix") and ALPHA_PIX.search(info["pix"]))
+        info["alpha"] = bool(webm_alpha(v) or info.get("pix") and ALPHA_PIX.search(info["pix"]))
     else:
         try:
             with Image.open(p) as im:
@@ -262,6 +270,8 @@ def sheets(entries, out=None):
     T, cols = 150, 10
     for folder, items in by.items():
         name = "top" if folder == "." else folder.replace("/", "_")
+        if folder != "." and ("_" in folder or folder.lower() == "top"):  # a/b and a_b are two folders
+            name += "-" + hashlib.sha1(folder.encode("utf-8")).hexdigest()[:4]
         for page in range(0, len(items), 80):
             chunk = items[page:page + 80]
             rows = (len(chunk) + cols - 1) // cols

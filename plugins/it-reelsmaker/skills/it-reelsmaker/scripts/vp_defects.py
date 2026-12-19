@@ -155,22 +155,35 @@ def cmd_accept(a):
 # insert (a full scene, a replacing B-roll, a cutaway meme: hides_face) must hide it from COVER_PAD before to COVER_PAD
 # after, entering and leaving by then. Not answered, or not hidden: an error, the video is not released. A face
 # detector only suggests candidates for the marks; the marks are the person's.
-def stranger_issues(e, plan, s, doc, cap):
-    """-> [error] for the strangers of the picture sources of edit/<id>."""
+def stranger_marks(marks):
+    """cut.json -> sources.<name>.strangers as [(from, to)]: [] for none or "ok". None: not an answer (a reversed pair
+    matched no shot and false or "" read as "none", so people nobody agreed to show went into the video: review 2026-12-19)."""
+    if marks == "ok":
+        return []
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    if not isinstance(marks, list) or not all(isinstance(m, list) and len(m) == 2 and num(m[0]) and num(m[1]) and 0 <= m[0] < m[1]
+                                              for m in marks):
+        return None
+    return [tuple(m) for m in marks]
+
+
+COVER_AT = 1.0  # the second of the rough cut under ReelCover without frameAt (ReelKit.tsx)
+
+
+def stranger_spans(e, cap, s):
+    """-> ([(source, from, to, shot's start, shot's end)] where marked strangers are on screen in the rough cut, [error])."""
     from pic_track import purposes, to_out
     from reels_common import voice_mode
     cut = load_json(Path(e) / "cut.json", {}) or {}
     srcs = cut.get("sources") or {}
     shots = {g["i"]: g for g in (cap or {}).get("shots") or []}
     if not shots:
-        return []
+        return [], []
     spans = purposes(cap, voice_mode(s))
     shown = [g for g in sorted(shots.values(), key=lambda x: x["out_start"])
              if g.get("kind") in ("video", "photo") and any(abs(a - g["out_start"]) < 1e-6 and p == "picture"
                                                             for a, _, p in spans)]
-    errs, D = [], float(plan.get("duration") or (cap or {}).get("duration") or 1e9)
-    live = [i for i in plan.get("inserts", []) if i.get("status") != "skipped" and hides_face(i)]
-    asked = set()
+    out, errs, asked = [], [], set()
     for g in shown:
         name = g.get("source")
         sv = srcs.get(name)
@@ -182,25 +195,46 @@ def stranger_issues(e, plan, s, doc, cap):
                             f"cut.json sources.{name}.strangers = [] (none), [[from, to], ...] (its seconds where they "
                             f"are: they get hidden under a full scene) or \"ok\" (they may be shown)")
             continue
-        if marks == "ok" or not marks:
+        pairs = stranger_marks(marks)
+        if pairs is None:
+            if name not in asked:
+                asked.add(name)
+                errs.append(f"strangers: cut.json sources.{name}.strangers is {marks!r}: write [] (none), [[from, to], ...] "
+                            f"(its seconds, from before to) or \"ok\" (they may be shown)")
             continue
-        if not isinstance(marks, list) or not all(isinstance(m, list) and len(m) == 2 for m in marks):
-            errs.append(f"strangers: cut.json sources.{name}.strangers is [] , [[from, to], ...] or \"ok\"")
+        for a, b in pairs:
+            w = (g["out_start"], g["out_start"] + g["out_dur"]) if g["kind"] == "photo" else to_out(g, a, b)
+            if w:
+                out.append((name, a, b, *w))
+    return out, errs
+
+
+def cover_on_strangers(spans, at):
+    """The stretch of strangers under second `at`, where a cover takes the rough cut's own frame: no scene hides them there."""
+    return next((x for x in spans if x[3] - COVER_PAD <= at <= x[4] + COVER_PAD), None)
+
+
+def stranger_issues(e, plan, s, doc, cap):
+    """-> [error] for the strangers of the picture sources of edit/<id>."""
+    spans, errs = stranger_spans(e, cap, s)
+    D = float(plan.get("duration") or (cap or {}).get("duration") or 1e9)
+    live = [i for i in plan.get("inserts", []) if i.get("status") != "skipped" and hides_face(i)]
+    for name, a, b, w0, w1 in spans:
+        p0, p1 = max(0.0, w0 - COVER_PAD), min(D, w1 + COVER_PAD)
+        by = [i for i in live if hidden_span(i, s, doc, cap)[0] <= p0 + 1e-6 and hidden_span(i, s, doc, cap)[1] >= p1 - 1e-6]
+        if any(i.get("status") == "ready" for i in by):
             continue
-        for a, b in marks:
-            if g["kind"] == "photo":
-                w0, w1 = g["out_start"], g["out_start"] + g["out_dur"]
-            else:
-                w = to_out(g, a, b)
-                if not w:
-                    continue
-                w0, w1 = w
-            p0, p1 = max(0.0, w0 - COVER_PAD), min(D, w1 + COVER_PAD)
-            by = [i for i in live if hidden_span(i, s, doc, cap)[0] <= p0 + 1e-6 and hidden_span(i, s, doc, cap)[1] >= p1 - 1e-6]
-            if any(i.get("status") == "ready" for i in by):
-                continue
-            errs.append(f"strangers: {name} {float(a):.2f}-{float(b):.2f} s is on screen at {w0:.2f}-{w1:.2f} s: hide it "
-                        f"under a full scene (or a replacing B-roll, a cutaway) from {p0:.2f} to {p1:.2f} s, entering "
-                        f"and leaving by a cut" + (f" ({by[0]['id']} covers it once it is ready)" if by else "")
-                        + "; or cut that stretch out of the shot")
+        errs.append(f"strangers: {name} {float(a):.2f}-{float(b):.2f} s is on screen at {w0:.2f}-{w1:.2f} s: hide it "
+                    f"under a full scene (or a replacing B-roll, a cutaway) from {p0:.2f} to {p1:.2f} s, entering "
+                    f"and leaving by a cut" + (f" ({by[0]['id']} covers it once it is ready)" if by else "")
+                    + "; or cut that stretch out of the shot")
+    # the cover (ReelCover) is drawn on the rough cut's own frame: the scene that hides them in the video is not there
+    for i in plan.get("inserts", []):
+        if i.get("type") == "cover" and i.get("status") != "skipped":
+            at = float(i["frame_at"]) if i.get("frame_at") is not None else COVER_AT
+            x = cover_on_strangers(spans, at)
+            if x:
+                errs.append(f"strangers: the cover {i['id']} is the rough cut's frame at {at:.2f} s, and {x[0]} shows them at "
+                            f"{x[3]:.2f}-{x[4]:.2f} s: another second (--frame-at), or take the cover from the render "
+                            f"(poster.py pick)")
     return errs

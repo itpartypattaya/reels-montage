@@ -2,6 +2,11 @@
 
 What changed in IT Reelsmaker Online. The newest version is on top.
 
+## 1.8.1
+
+- **Money.** A declined insert is not sent to paid generation. An old clip with the insert's name no longer closes a paid job
+  that is still running (with the core 1.44 and newer).
+
 ## 1.8.0
 
 Run `link` once more after the update, as after every update: it also records the add-on on this computer, and the core

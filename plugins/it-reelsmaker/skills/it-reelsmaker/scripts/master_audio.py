@@ -51,7 +51,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import failed_render, no_speech, reel_mode
-from reels_common import load_json, local_media_args
+from reels_common import load_json, local_media_args, put_in_place
 
 TARGET, TP = -14.0, -1.0
 TP_PROC = -1.5   # loudnorm target with headroom for AAC: the encoder adds ~0.2 dB or more to the true peak
@@ -252,7 +252,7 @@ def main():
         print("⚠ --duck needs --music: there is no music to duck, ignored")
     tmp = tempfile.mkdtemp(prefix="master_")
     try:
-        code = with_cover(a, tmp) if a.cover else master(a, tmp)
+        code = delivered(a, tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     sys.exit(code)
@@ -285,17 +285,32 @@ def cover_jpg_of(output):
     return p.with_name(stem + "-cover.jpg")
 
 
-def with_cover(a, tmp):
-    """The master with its cover in one run: master the sound -> attach the cover art -> the jpg next to it. Frame 0
-    stays the render's: replacing it re-encoded the whole video (since 1.22; poster.py bake does it by hand)."""
-    out, cover = Path(a.output), Path(a.cover)
+def delivered(a, tmp):
+    """The master, built and checked in the temp folder, then put into its place; with --cover, its cover art and the jpg next to
+    it in the same run. Frame 0 stays the render's: replacing it re-encoded the whole video (since 1.22; poster.py bake does
+    it by hand). One that failed its checks goes beside as <name>-rejected.mp4: it replaced the good master of the last
+    run (review 2026-12-19)."""
+    out = Path(a.output)
     a.output = os.path.join(tmp, "master.mp4")
     code = master(a, tmp)
-    if code and not Path(a.output).exists():  # refused before mastering (a "scenes + voice" render without its voice)
+    built = Path(a.output)
+    if not built.exists():  # refused before mastering (a "scenes + voice" render without its voice)
         return code
     out.parent.mkdir(parents=True, exist_ok=True)
+    if code:
+        bad = out.with_name(f"{out.stem}-rejected{out.suffix}")
+        shutil.copyfile(built, bad)
+        print(f"file: {bad}: do not publish it, deal with the failure first" + (f"; {out} is the one from before" if out.exists() else ""))
+        return code
+    part = out.with_name(f"{out.stem}.new{out.suffix}")
+    if not a.cover:
+        shutil.copyfile(built, part)
+        put_in_place(part, out)
+        print("file:", out)
+        return 0
+    cover = Path(a.cover)
     print(f"cover: embedded as cover art (poster.py attach) -> {out}")
-    if poster("attach", a.output, "--cover", cover, "-o", out):
+    if poster("attach", built, "--cover", cover, "-o", out):
         return 1
     jpg = cover_jpg_of(out)
     if jpg.resolve() == cover.resolve():  # remastering from the sidecar itself: ffmpeg can't write its own input (PR review)
@@ -303,8 +318,8 @@ def with_cover(a, tmp):
     else:
         run(["ffmpeg", "-y", "-hide_banner", "-i", str(cover), "-frames:v", "1", "-q:v", "2", str(jpg)])
         print(f"cover picture for uploading it by hand: {jpg}")
-    print("file:", str(out) + ("" if not code else " — do not publish it; deal with the failure first"))
-    return code
+    print("file:", out)
+    return 0
 
 
 DUCK_DB = -14.0   # dB: the music under a main line, against the bed around it ("near silence", references/library.md)
@@ -368,8 +383,7 @@ def master_no_voice(a, tmp, D, why):
         # a silent track fell through to the loudness measurement, which fails on silence (Codex review)
         run(["ffmpeg", "-y", "-hide_banner", "-i", a.input, "-map", "0", "-map", "-0:a", "-c", "copy",
              "-metadata", f"comment={TAG_NO_SOUND}", "-movflags", "+faststart", a.output])
-        print(f"{why}: no voice and no effects, mastering skipped, the file is copied as is (+faststart)"
-              + ("" if a.cover else f": {a.output}"))
+        print(f"{why}: no voice and no effects, mastering skipped, the file is copied as is (+faststart)")
         print("the −14 LUFS check does not apply to a video without sound: add music in the app when publishing, or a "
               "track with a commercial license via --music; scene sounds (--sfx) go onto silence, with the true peak "
               "checked and no −14 LUFS target")
@@ -418,7 +432,7 @@ def master_no_voice(a, tmp, D, why):
         if no_speech_dir(a) and reel_music(no_speech_dir(a)).get("source") == "app":
             print("REMINDER: this no-speech reel takes its music in the app: pick the track when publishing (the "
                   "scenes were not timed to it)")
-    code = report(*acceptance(a.output, D, loudness=bool(a.music)))
+    return report(*acceptance(a.output, D, loudness=bool(a.music)))
     if not a.cover:
         print("file:", a.output + ("" if not code else " — do not publish it; deal with the failure first"))
     return code
@@ -707,10 +721,7 @@ def master(a, tmp):
     run(["ffmpeg", "-y", "-hide_banner", "-i", a.input, "-i", mix, "-map", "0:v:0", "-map", "1:a:0",
          "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-shortest", *clear, "-movflags", "+faststart",
          a.output])
-    code = report(*acceptance(a.output, D))
-    if not a.cover:
-        print("file:", a.output + ("" if not code else " — do not publish it; deal with the failure first"))
-    return code
+    return report(*acceptance(a.output, D))
 
 
 if __name__ == "__main__":

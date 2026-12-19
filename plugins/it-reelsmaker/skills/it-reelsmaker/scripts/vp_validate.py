@@ -240,6 +240,8 @@ def follow_clock(plan):
             try:
                 t = round(resolve_at(at, plan, {}) + (float(i.get("offset") or 0) if key == "start" else 0), 3)
             except SystemExit as ex:
+                if i.get("status") == "skipped":
+                    continue
                 sys.exit(f"{name} is placed by {at}: {ex.code}. Place it again (visual_plan.py remove, then add --at)")
             if x.get(key) is None or abs(t - float(x[key])) > 0.001:
                 x[key] = t
@@ -264,10 +266,12 @@ def follow_rough_cut(e, plan, cap, s, prov, doc, quiet=False):
         try:
             return resolve_at(at, plan, cap)
         except SystemExit as x:
-            lost.append(f"{name} ({at}: {x.code})")
+            if not declined:  # a declined insert is not in the video: its word may be gone with it
+                lost.append(f"{name} ({at}: {x.code})")
             return None
 
     for i in plan.get("inserts", []):
+        declined = i.get("status") == "skipped"
         at = str(i.get("at") or "")
         span = re.fullmatch(r"s\d+", at)
         if span and not i.get("at_word"):
@@ -531,10 +535,9 @@ def cmd_validate(a, quiet=False):
                     # (memes.py place --cam writes i["cam"]; None means no camera). No cam field (an old plan): the
                     # coordinate system of the rough cut's faces is unknown, so with the meme's faces already checked
                     # an overlap with them is only a warning
-                    measured = fc.between(fdata, i["start"], i["start"] + i["dur"])
-                    known = "cam" in i
-                    if known:
-                        measured = [fc.cam_box(b, i["cam"]) for b in measured]
+                    # camera.json moves the picture under a meme whatever --cam it was placed with (review 2026-12-19)
+                    measured, how = faces_seen(e, plan, fdata, i["start"], i["start"] + i["dur"], i.get("cam"))
+                    known = "cam" in i or how == "camera.json"
                     strict = known or i.get("faces") is None
                     for m in ml.check_box(i["box"], L, (i.get("faces") or []) + (measured if strict else []), keep):
                         errs.append(f"{tag}: {m}")

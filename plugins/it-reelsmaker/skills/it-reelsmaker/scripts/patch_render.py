@@ -35,11 +35,11 @@ Output by default: `<render>-patched.mp4`; `--in-place`: after a successful chec
 `<render>.prev.mp4` and the patched one takes its place (handy before master_audio.py). Temporary files go to a temp
 folder and are deleted.
 """
-import argparse, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import load_json, local_media_args, locked, remotion_tmp, save_json
+from reels_common import load_json, local_media_args, locked, put_in_place, remotion_tmp, save_json
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -263,6 +263,8 @@ def main():
         if a.t_to is None:
             sys.exit("--to is needed together with --from")
         A, B = int(a.t_from * fps), int(round(a.t_to * fps))
+    if min(A, B) >= n_old or max(A, B) < 0:
+        sys.exit(f"the fix {min(A, B)}-{max(A, B)} is outside the video: it has frames 0-{n_old - 1} ({n_old / fps:.2f} s)")
     A, B = max(0, min(A, B)), min(n_old - 1, max(A, B))
     ks = keyframes(old, fps)
     k1 = max([k for k in ks if k <= A] or [0])
@@ -271,8 +273,10 @@ def main():
     print(f"fix: frames {A}-{B} ({A / fps:.2f}-{(B + 1) / fps:.2f} s) -> patch between keyframes {k1}-{k2 - 1} "
           f"({k1 / fps:.2f}-{k2 / fps:.2f} s, {k2 - k1} of {n_old} frames)")
 
-    work = Path(tempfile.mkdtemp(prefix="patch_"))
     out = Path(a.out).resolve() if a.out else old.with_name(old.stem + "-patched.mp4")
+    if out == old and not a.in_place:
+        sys.exit(f"-o is the render itself: --in-place replaces it and keeps the old one as {old.stem}.prev.mp4")
+    work = Path(tempfile.mkdtemp(prefix="patch_"))
     try:
         # 1. the patch in Remotion
         patch = work / "patch.mp4"
@@ -300,6 +304,9 @@ def main():
                 cmd.append(f"--props={a.props}")
             with remotion_tmp(rem, a.props, a.comp) as (_run_dir, extra):
                 run(cmd + extra, cwd=rem, what="audio render (Remotion)")
+            d = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(wav)], what="ffprobe").stdout or 0)
+            if abs(d - n_old / fps) > 2 / fps:  # the video's length changed: its picture needs a full render too
+                sys.exit(f"the new sound is {d:.2f} s, the video {n_old / fps:.2f} s: the composition's length changed, a full render is needed")
             audio_src = wav
             print(f"audio re-rendered in {time.time() - t:.0f} s")
 
@@ -393,17 +400,15 @@ def main():
             result, used = dst, "reencode"
 
         print("\n".join(report))
+        final = old if a.in_place else out
+        final.parent.mkdir(parents=True, exist_ok=True)
+        part = final.with_name(f"{final.stem}.new{final.suffix}")  # on the same disk first: the temp folder may be on another, and
+        shutil.move(str(result), str(part))                          # a copy that stopped left no render at all
         if a.in_place:
             prev = old.with_name(old.stem + ".prev.mp4")
-            if prev.exists():
-                prev.unlink()
-            os.replace(old, prev)
-            shutil.move(str(result), str(old))
-            final = old
+            shutil.copy2(old, prev)
             print(f"old render -> {prev.name}")
-        else:
-            shutil.move(str(result), str(out))
-            final = out
+        put_in_place(part, final)
         sheet = seams_sheet(final, fps, [p for p in points if 0 <= p < n_old], final.with_name(final.stem + "-seams.jpg"), work)
         print(f"done ({used}, {time.time() - t0:.0f} s): {final}")
         if sheet:

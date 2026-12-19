@@ -5,11 +5,11 @@ import filecmp, json, math, re, shutil, sys
 from pathlib import Path
 
 from reels_common import (FRAMED_HOOK_MIN, MEME_SIZES, SUB_BAND, SUB_BLOCK_H, SUB_TOP_KIT, edit_dir, framed_area,
-                          framed_at, load_json, media_kind, numbers, probe, ui_zone, voice_mode, warn, HEIF_EXT, UnreadablePhoto,
+                          framed_at, inside, load_json, media_kind, numbers, probe, ui_zone, voice_mode, warn, HEIF_EXT, UnreadablePhoto,
                           photo_file)
 from vp_core import (HEADROOM_BAND, HEADROOM_MIN, SCENE_MODES, STATUSES, TRANSITIONS, WINDOW_DEFAULT, WINDOW_SLOTS,
                      current_settings, editing_plan, find_spoken, fmt_t, format_label, is_inside, item_time, jround,
-                     near_match, no_footage, norm_words, overlap, pin_span, plan_duration, read_need, resolve_at)
+                     near_match, no_footage, norm_words, overlap, pin_span, plan_duration, read_need, resolve_at, shape_error, SHAPES)
 from vp_camera import (camera_at, camera_view, plan_camera)
 from pic_track import on_graphic, over_speaker, pic_shots, purposes
 from vp_script import ENDING_ROLES
@@ -45,6 +45,18 @@ SPLIT_BOX = [60, 220, 900, 660]          # split: the scene on top, y 220-880
 SPLIT_CAM = [0.56, 540.0, 107.143]       # split: the speaker x0.56 centered, top of the video at y 900: the "camera" for the rough cut's faces
 WINDOW_SCENE_BOX = [60, 250, 900, 700]   # window: the scene content above the speaker's window
 SPEAKER_WINDOW = {"left": [40, 1000, 360, 480], "right": [600, 1000, 360, 480]}  # the speaker's 360x480 window (Presenter in the scene kit)
+
+
+def rubric_span(s, D):
+    """(from, to) seconds the series' rubric label is on screen (reel.json -> rubric: a string or {text, from, to}), or None."""
+    r = s.get("rubric")
+    if isinstance(r, dict):
+        r = r if str(r.get("text") or "").strip() else None
+    elif not (isinstance(r, str) and r.strip()):
+        r = None
+    if not r:
+        return None
+    return (0.0, D) if isinstance(r, str) else (float(r.get("from") or 0.0), float(r["to"]) if r.get("to") is not None else D)
 
 
 def experimental(i):
@@ -376,14 +388,17 @@ def add_scene(a):
     if a.variant and not variants:
         sys.exit(f"scene {a.type} has no variants: drop --variant")
 
-    def js(v, what):
+    def js(v, k):
         if v is None:
             return None
         try:
-            return json.loads(v)
+            v = json.loads(v)
         except Exception as x:
-            sys.exit(f"{what}: not JSON ({x})")
-    items, value, inter = js(a.items_json, "--items-json"), js(a.value_json, "--value-json"), js(a.interaction_json, "--interaction-json")
+            sys.exit(f"--{k}-json: not JSON ({x})")
+        if v is not None and not isinstance(v, SHAPES[k]):
+            sys.exit(f"--{k}-json: {shape_error(k, v)}")
+        return v
+    items, value, inter = js(a.items_json, "items"), js(a.value_json, "value"), js(a.interaction_json, "interaction")
     if a.source not in SCENE_SOURCES + ["auto"]:
         sys.exit(f"scene: --source is where the text comes from ({', '.join(SCENE_SOURCES)}), not {a.source}")
     media = None
@@ -502,7 +517,7 @@ def text_frames(tl, s, tones, fps, only):
 
 def scenes_only_cover(plan, s, doc):
     """"Scenes only": (seconds the scenes cover, seconds their text is on screen) for the validate summary."""
-    tl = [x for x in plan.get("inserts", []) if x.get("kind") == "scene" and x.get("status") != "skipped"
+    tl = [x for x in plan.get("inserts", []) if x.get("kind") == "scene" and x.get("status") not in ("skipped", "pending")
           and x.get("type") in SCENE_TYPES and x.get("type") != "cover" and isinstance(x.get("dur"), (int, float))]
     fps = (doc.get("scenes") or {}).get("fps", 30)
     tones = {k: v for k, v in (doc.get("scene_tones") or {}).items() if not k.startswith("_")}
@@ -524,9 +539,11 @@ def scenes_only_cover(plan, s, doc):
 def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail=0.0):
     """Scene checks (references/scenes.md, the plan check). -> (errors, warnings, ids of scenes with errors)."""
     errs, warns, bad = [], [], set()
-    if not [x for x in scenes if x.get("type") != "cover"]:
+    if not [x for x in scenes if x.get("type") != "cover" and x.get("status") != "pending"]:
         if no_footage(plan):
-            errs.append(f"{format_label(plan)}: the plan has no scenes; the video would be an empty frame in the brand color")
+            waits = [x["id"] for x in scenes if x.get("status") == "pending"]
+            errs.append(f"{format_label(plan)}: the plan has no scenes" + (f" that are ready ({', '.join(waits)}: pending)" if waits else "")
+                        + "; the video would be an empty frame in the brand color")
         if not scenes:
             return errs, warns, bad
     import faces as fc
@@ -797,10 +814,9 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
                                             f"label: the field joins the text area) or give it more of the window's "
                                             f"headroom; {FRAMED_HOOK_MIN} px is the floor inside the window"
                                             if framed else "the hook rule is 92-120 px: a taller box, or fewer lines"))
-        rub = s.get("rubric")
+        rub = rubric_span(s, D)
         if rub and mode in ("overlay", "window") and typ != "cover":  # the series' label sits over every scene's top
-            r0, r1 = ((float(rub.get("from") or 0), float(rub["to"]) if rub.get("to") is not None else D)
-                      if isinstance(rub, dict) else (0.0, D))
+            r0, r1 = rub
             box = sc.get("box") or default_box(mode)
             if sc["start"] < r1 and sc["start"] + sc["dur"] > r0 and fc.inter(box, RUBRIC_BOX):
                 E(sc, f"box {box} lies under the rubric label (y {RUBRIC_BOX[1]}-{RUBRIC_BOX[1] + RUBRIC_BOX[3]}, "
@@ -877,7 +893,8 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
         if only and not lo <= D <= hi:  # "scenes + voice": the narration's own length
             warns.append(f"'scenes only': length {D} s is outside {lo}-{hi} s (best {'-'.join(map(str, so.get('optimum', [18, 22])))} s)")
         cov, cur = 0.0, None
-        for x0, x1 in sorted((x["start"], x["start"] + x["dur"]) for x in tl):
+        waits = [x["id"] for x in tl if x.get("status") == "pending"]  # stage leaves them out: an empty frame there
+        for x0, x1 in sorted((x["start"], x["start"] + x["dur"]) for x in tl if x.get("status") != "pending"):
             if cur and x0 <= cur[1] + 1e-6:
                 cur[1] = max(cur[1], x1)
             else:
@@ -889,7 +906,8 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
             # "scenes + voice": between scenes the field still carries the narration's subtitles: a warning
             (errs if only else warns).append(
                 f"{format_label(plan)}: scenes cover {cov:.1f} of {D} s ({cov / D * 100:.0f} %) < {need * 100:.0f} %: "
-                f"put the scenes back to back, with no empty frame")
+                f"put the scenes back to back, with no empty frame"
+                + (f"; {', '.join(waits)}: pending, not in the render until ready" if waits else ""))
         vis = text_frames(tl, s, tones, fps, True)
         for (x, a0, a1), (y, b0, b1) in zip(vis, vis[1:]):
             empty = b0 - a1  # frames of bare field between the old text leaving and the new one entering
@@ -952,6 +970,15 @@ def tone_issues(s, doc, brolls, memes, scenes, only=False, spans=None):
     return out
 
 
+def decimals_of(v):
+    """The digits after the point a counter is drawn with: value.decimals, else as many as its numbers have (the kit's own
+    default is none, and an approved 3.5 % came out as 4 %)."""
+    if v.get("decimals") is not None:
+        return v["decimals"]
+    nums = [x for x in (v.get("from"), v.get("to")) if isinstance(x, float) and math.isfinite(x)]
+    return max([len(f"{x:.4f}".rstrip("0").split(".")[1]) for x in nums] or [0])
+
+
 def scene_text(i):
     """The scene text on one line, for md, in full (the person approves every word on screen; T6 cut list items off
     at 70 characters) and with its caps label."""
@@ -963,7 +990,10 @@ def scene_text(i):
     # person approved did not have (review 2026-12-19)
     if (i.get("type") == "stat" or i.get("variant") == "counter") and isinstance(i.get("value"), dict):
         v = i["value"]
-        t = f"{v.get('prefix') or ''}{v.get('to')}{v.get('suffix') or ''} " + t
+        n, d = v.get("to"), decimals_of(v)
+        if isinstance(n, (int, float)) and isinstance(d, int):
+            n = f"{n:.{max(0, d)}f}"
+        t = f"{v.get('prefix') or ''}{n}{v.get('suffix') or ''} " + t
     act = str((i.get("interaction") or {}).get("text") or "").strip()
     if act and act.lower() not in t.lower():
         t = (t + " → " if t else "") + act
@@ -991,10 +1021,12 @@ def roi_face(e, sc):
     return None
 
 
-def scene_face(e, sc):
+def scene_face(e, sc, plan=None):
     """What a layout scene frames over the scene's interval: the subject of a photo with an ROI (the editor's choice
     wins over a measured face), else the speaker's face from faces.json (the 1080x1920 rough cut): the median of the
-    largest face in each sample. No measurement -> None (the kit uses its default face)."""
+    largest face in each sample, where camera.json puts it (the kit moves the video inside the window by the same camera:
+    cropped around the face as filmed, a push-in took the speaker out of the window). No measurement -> None (the kit uses
+    its default face)."""
     roi = roi_face(e, sc)
     if roi is not None:
         return roi
@@ -1004,18 +1036,22 @@ def scene_face(e, sc):
         return None
     st = data.get("step", 0.25)
     t0, t1 = sc["start"], sc["start"] + sc["dur"]
-    boxes = [max((f[:4] for f in smp["faces"]), key=lambda b: b[2] * b[3]) for smp in data["samples"]
-             if t0 - st <= smp["t"] <= t1 + st and smp.get("faces")]
+    shots = plan_camera(e, plan) if plan and sc.get("mode") != "split" else []
+    end = plan_duration(e, plan) or shots[-1]["t"] + 1.0 if shots else 0
+    boxes = [max((fc.cam_box(f[:4], camera_at(shots, smp["t"], end)) if shots else f[:4] for f in smp["faces"]), key=lambda b: b[2] * b[3])
+             for smp in data["samples"] if t0 - st <= smp["t"] <= t1 + st and smp.get("faces")]
     if not boxes:
         return None
     med = lambda k: sorted(b[k] for b in boxes)[len(boxes) // 2]
     return [int(med(0)), int(med(1)), int(med(2)), int(med(3))]
 
 
-def public_copy(src, pub, taken, id_):
+def public_copy(e, src, pub, taken, id_):
     """An insert's or a scene's file into public/<id>/inserts -> its name there. Two files with one name from two folders
     (0/screen.png, 1/screen.png) keep both: the second gets the insert's id in front (it replaced the first, and both
-    scenes showed it: review 2026-12-19). taken: {name there: source} of this stage."""
+    scenes showed it: review 2026-12-19). taken: {name there: source} of this stage. Only a file of this video: a plan
+    that came from somewhere else could name any file of the computer, and public/ is what gets published."""
+    inside(e, src, f"{id_}: the file")
     name = src.name
     if taken.setdefault(name.lower(), src.resolve()) != src.resolve():
         name = f"{id_}-{src.name}"
@@ -1030,6 +1066,8 @@ def scene_export(i, e, pub, name, plan, cap, s, taken=None):
     sp = {k: i.get(k) for k in ("id", "type", "mode", "variant", "start", "dur", "value", "box", "side", "source",
                                 "transition_in", "transition_out", "sound")}
     sp["tone"] = scene_tone(i, s)
+    if sp.get("value") and decimals_of(sp["value"]):
+        sp["value"] = {**sp["value"], "decimals": decimals_of(sp["value"])}
     t = i.get("text") or {}
     sp["text"] = {k: v for k, v in {"lines": t.get("lines") or [], "accent": t.get("accent"), "label": t.get("label")}.items()
                   if v is not None}
@@ -1042,7 +1080,7 @@ def scene_export(i, e, pub, name, plan, cap, s, taken=None):
                 x["t"] = round(tt, 3)
             sp["items"].append(x)
     if i.get("face") or i.get("mode") in ("panel", "window"):  # framing the speaker in the window: by the measurement, not by an "average" face
-        sp["face"] = i.get("face") or scene_face(e, i)
+        sp["face"] = i.get("face") or scene_face(e, i, plan)
     if i.get("type") == "cover" and i.get("frame_at") is not None:
         sp["frameAt"] = i["frame_at"]
     if i.get("interaction"):
@@ -1054,7 +1092,7 @@ def scene_export(i, e, pub, name, plan, cap, s, taken=None):
     m = i.get("media") or {}
     if m.get("file"):
         src = e / m["file"]
-        there = public_copy(src, pub, {} if taken is None else taken, i["id"])
+        there = public_copy(e, src, pub, {} if taken is None else taken, i["id"])
         sp["media"] = {"file": f"{name}/inserts/{there}", "kind": m.get("kind") or
                        ("video" if media_kind(src) == "video" else "image")}
         info = probe(src)  # the file's aspect ratio: without it the kit takes a screenshot for a 9:16 phone screen and the cursor misses

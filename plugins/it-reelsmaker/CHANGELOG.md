@@ -2,6 +2,32 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.44.0
+
+The second half of the whole-plugin review. Nothing needs a change in your files.
+
+- **People who may not be shown.** A mistyped `strangers` mark (from after to, `false`, an empty text) was read as “nobody
+  there”; now it is an error. The cover is checked too: it is the rough cut's own frame, without the scene that hides them.
+- **Series of clips.** Two cards or two series whose names join into one folder name no longer replace each other's
+  footage. An excluded name of a fraction of a second stops the card. Clips made from subtitles keep who speaks, and a
+  changed `--model` or `--language` is followed. `project.md` follows a changed card, your decisions in it stay.
+- **Your files stay.** `src/gen/mascots.ts` is edited line by line, what you wrote there is kept. A master that failed its
+  checks goes beside as `<name>-rejected.mp4`, the good one stays. A spot fix, a figure cut-out or a cover that stopped
+  half way leaves the one before. A new outline deletes only its own parts.
+- **Only this video's files go into the Remotion project.** An insert or a brand picture named by a path outside the video's
+  or the brand's folder is refused.
+- **Rights.** Rights taken back in a meme's note are taken back in the index, a ban in a library's catalog is not lifted by
+  an edit, and a meme the brand said no to is not prepared.
+- **Camera.** Memes and the speaker's window take the face where the camera puts it, not where it was filmed.
+- **What you approved is what is shown.** A counter of 3.5 % no longer ends on 4 %. The second on the cover sheet is the
+  second of that frame. Scenes still waiting for a file do not count as filling the video. A no-speech reel is not staged
+  without its text. A short call to action is held for the last two seconds.
+- **Brand.** Two logo files of one name are both kept, a style's own local fonts reach the video, a redrawn mascot with the
+  same layout is staged again, a mascot taken off leaves no import behind. A wide meme stays under the brand's size.
+- **Settings.** `tone_override` works for one video only, not as a default. A brand called `123` or a label “2026” stays text.
+- **Other.** `status` names renders and clips that are gone; `kit.py check` and `doctor.py` name missing kit files; a starter
+  project that stopped half way is finished by the same command; `callouts` keep off the series label.
+
 ## 1.43.0
 
 The plugin now knows what each file of a video was made from, and says so before you spend time on an old one. Nothing

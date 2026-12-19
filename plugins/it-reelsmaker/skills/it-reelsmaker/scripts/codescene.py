@@ -15,7 +15,7 @@ handled by the online-sources add-on `it-reelsmaker-online`; without it they sta
 Brief fields (insert.gen in visual_plan.json):
   engine (code|model), subject, action, camera, composition, lighting, mood, start, end, [setting], [style], [seconds], [use_from]
 """
-import argparse, math, os, re, subprocess, sys
+import argparse, hashlib, math, os, re, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -68,7 +68,8 @@ def put(e, i, keys=INS_KEYS):
 
 
 def gen_inserts(plan):
-    return [i for i in plan["inserts"] if i["kind"] == "broll" and i.get("source") == "generated"]
+    """The generated B-roll of the plan; a declined (skipped) one is not made, picked up or paid for."""
+    return [i for i in plan["inserts"] if i["kind"] == "broll" and i.get("source") == "generated" and i.get("status") != "skipped"]
 
 
 def engine_of(i, eff):
@@ -173,7 +174,7 @@ def cmd_manifest(a):
             item["note"] = note
             md += [note + ".", ""]
         else:
-            comp = comp_name(plan["id"], i["id"])
+            comp = comp_of(plan, i)
             item.update({"brief": scene_text(g, sec, CODE_STYLE) if not errs else None, "colors": colors,
                          "remotion": {"component": comp, "file": f"src/gen/{comp}.tsx"}})
             if item["brief"]:
@@ -224,7 +225,15 @@ def cmd_validate(a):
 
 
 def comp_name(pid, iid):
-    return "Gen" + re.sub(r"[^A-Za-z0-9]", "", pid.title()) + iid
+    """The scene's component name. Videos whose ids differ in a dash, an underscore or a capital (ad-1, ad_1) must not share
+    one scene: such an id adds its own mark."""
+    mark = "" if re.fullmatch(r"[a-z0-9]+", pid) else "x" + hashlib.sha1(pid.encode()).hexdigest()[:4]
+    return "Gen" + re.sub(r"[^A-Za-z0-9]", "", pid.title()) + mark + iid
+
+
+def comp_of(plan, i):
+    """The insert's component: the one its scene was written under, else a new name."""
+    return ((i.get("gen") or {}).get("remotion") or {}).get("component") or comp_name(plan["id"], i["id"])
 
 
 SCENE_TMPL = '''import React from "react";
@@ -303,7 +312,7 @@ def cmd_scaffold(a):
     g = i.setdefault("gen", {})
     g["engine"] = "code"
     sec = math.ceil(num(g.get("seconds"), 6) or 6)
-    comp = comp_name(plan["id"], i["id"])
+    comp = comp_of(plan, i)
     f = rem / "src" / "gen" / f"{comp}.tsx"
     if f.exists() and not a.force:
         print(f"{f} already exists; write the scene in it (--force overwrites it with the stub)")
@@ -367,7 +376,7 @@ def cmd_render(a):
     rem = Path(a.remotion).resolve()
     if not (rem / "package.json").is_file():
         sys.exit(f"not a Remotion project (no package.json): {rem}")
-    comp = (i.get("gen") or {}).get("remotion", {}).get("component") or comp_name(plan["id"], i["id"])
+    comp = comp_of(plan, i)
     raw = e / "generated" / f"{i['id']}.mp4"
     raw.parent.mkdir(parents=True, exist_ok=True)
     npx = "npx.cmd" if sys.platform == "win32" else "npx"
@@ -401,9 +410,14 @@ def cmd_ingest(a):
         if not cands:
             left += 1
             continue
+        job = (i.get("gen") or {}).get("job") or {}
+        if job and job.get("status") != "DONE":
+            # paid for and not fetched yet: a clip that lies here is of an earlier version, and taking it closed the job
+            left += 1
+            print(f"{i['id']}: {cands[0].name} is not taken: a paid job of the online-sources add-on is open for this insert "
+                  f"(python scripts/addon.py gen run {a.edit} fetches it). Your own clip instead: delete gen.job in the plan")
+            continue
         info = safe_ingest(e, i, cands[0])
-        if info and (i.get("gen") or {}).get("job"):  # a job of the online-sources add-on: done, never resumed
-            i["gen"]["job"]["status"] = "DONE"
         put(e, i)
         if not info:
             left += 1

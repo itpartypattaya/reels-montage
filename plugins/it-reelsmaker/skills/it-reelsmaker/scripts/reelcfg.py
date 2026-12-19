@@ -236,6 +236,8 @@ def cmd_preset(a):
           + f"; {finish_line(doc.get('finish'))}")
     if changed:
         print("  changed this video's own choices: " + ", ".join(changed))
+    for m in framed_issues(load_json(e / "reel.json", {}) or {}):  # the window is each video's own and is not in a preset
+        warn(f"{m}. Set this video's window: reelcfg.py save edit/{e.name} --set window=[x,y,w,h]")
     slug = settings.get("brand")
     if slug and find_brand(slug, project_root())[1] is None:
         warn(f"the preset's brand {slug} is not in this project (brand.py list)")
@@ -336,6 +338,9 @@ def cmd_defaults(a):
                  f"folder or set project_root in it-reelsmaker.json")
     over = parse_sets(a.set or [])
     bad_workflow(over)
+    if over.get("tone_override"):
+        sys.exit("not saved: tone_override is for one video, on the person's request: reelcfg.py save edit/<id> --set "
+                 "tone_override=true; a louder brand: brand.py tone")
     known = KNOWN | set(addon_keys("SETTING_KEYS_BOOL")) | set(addon_keys("SETTING_KEYS"))
     unset = [RENAMED.get(k, k) for k in (a.unset or [])]
     for k in list(over) + unset:

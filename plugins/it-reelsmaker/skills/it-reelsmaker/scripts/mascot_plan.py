@@ -10,7 +10,7 @@ The plan's field (mascot.py plan writes it):
                "speaks": null}                        # [[a, b), ...] where the mouth moves; null: the whole narration
 Everything is resolved here, in Python, at stage (props.mascot.frames); the kit only plays it.
 """
-import hashlib, math, re
+import filecmp, hashlib, math, re
 from pathlib import Path
 
 import passport
@@ -587,6 +587,11 @@ def atlas_rig(brand, bdir, staged_mascot, rem):
     if src != staged:
         return None, (f"the brand's atlas changed since brand.py stage (rig.json differs from the copy in public/): "
                       f"run brand.py stage {brand.get('slug')} --remotion {rem}")
+    ours = brand_file(m.get("rig"), bdir).parent / str(src.get("atlas") or "atlas.png")
+    there = Path(rem) / "public" / str(staged_mascot.get("atlas") or "")
+    if not ours.is_file() or not there.is_file() or not filecmp.cmp(ours, there, shallow=False):  # redrawn in the same places
+        return None, (f"the brand's atlas image changed since brand.py stage (or one of the two is missing): run brand.py stage "
+                      f"{brand.get('slug')} --remotion {rem}")
     return staged, None
 
 
@@ -606,7 +611,7 @@ def props_of(e, plan, s, doc, brand, bdir, staged, fps=30, rem=None):
         if rig is None:
             return None, why
     mouth, problem = load_mouth(e, fps)
-    vend = voice_end(e, plan, mouth)
+    vend = voice_end(e, plan, None if problem else mouth)  # a stale mouth is as long as the voice before
     sp = speaking(m, plan, vend)
     if sp and (problem or not mouth):
         return None, f"{problem or 'no mouth.json'}: run mascot.py mouth edit/{Path(e).name} first"

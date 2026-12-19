@@ -15,7 +15,7 @@ import argparse, importlib.util, json, os, platform, re, shutil, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kit import KIT, STARTER, kit_version, newer, remotion_fix, remotion_version, script_cmd
+from kit import KIT, STARTER, diff, gen_missing, kit_version, newer, remotion_fix, remotion_version, script_cmd
 from reels_common import (SETTINGS_FILE, editing_json, is_project, load_json, online, project_root, project_settings,
                           remotion_leftovers, utf8_stdio)
 
@@ -118,7 +118,7 @@ def check_node(remotion):
         "no remotion in package.json; a new project: " + INSTALL["remotion"])
     if not ver:
         return
-    odd = {k: v for k, v in deps.items() if k.startswith("@remotion/") and v.lstrip("^~") != ver.lstrip("^~")}
+    odd = {k: v for k, v in deps.items() if k.startswith("@remotion/") and v != ver}  # "^4.0" installs another one tomorrow
     add("@remotion packages = remotion version", "recommended", not odd and not ver.startswith(("^", "~")),
         ", ".join(f"{k} {v}" for k, v in odd.items()) or ver,
         f"set every @remotion package to exactly {ver.lstrip('^~')}: npm install --save-exact remotion@{ver.lstrip('^~')} "
@@ -132,7 +132,9 @@ def check_node(remotion):
     have, ship = kit_version(Path(remotion) / "src"), kit_version(KIT)
     # a kit newer than the plugin's: kit.py update refuses to roll it back, so the advice is the plugin's update
     # (review 2026-11-17 #35: doctor sent the person to the command that says no)
-    add("ReelKit in the project", "recommended", have == ship, f"kit {have or 'not found'}, plugin {ship}",
+    lost = [f"src/{p.as_posix()}" for p in diff(Path(remotion))[0]] + [f"src/gen/{n}" for n in gen_missing(remotion)] if have == ship else []
+    add("ReelKit in the project", "recommended", have == ship and not lost, f"kit {have or 'not found'}, plugin {ship}"
+        + (f"; missing: {', '.join(lost)}" if lost else ""),
         "update the it-reelsmaker plugin: the project's kit is newer than the plugin's, kit.py update would roll it back"
         if have and newer(have, ship) else
         f"{script_cmd('kit.py')} update --remotion \"{Path(remotion).resolve()}\" (replaced files are backed up first)")

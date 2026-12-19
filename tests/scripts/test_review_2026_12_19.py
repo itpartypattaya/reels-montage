@@ -332,10 +332,10 @@ def test_files_with_one_name_stay_two_files(tmp_path):
     for k in "01":
         (tmp_path / k).mkdir()
         (tmp_path / k / "screen.png").write_text(k)
-    a, b = (public_copy(tmp_path / k / "screen.png", pub, taken, f"s{k}") for k in "01")
+    a, b = (public_copy(tmp_path, tmp_path / k / "screen.png", pub, taken, f"s{k}") for k in "01")
     assert (a, b) == ("screen.png", "s1-screen.png")
     assert (pub / a).read_text() == "0" and (pub / b).read_text() == "1"
-    assert public_copy(tmp_path / "0" / "screen.png", pub, taken, "s2") == "screen.png"  # the same file again
+    assert public_copy(tmp_path, tmp_path / "0" / "screen.png", pub, taken, "s2") == "screen.png"  # the same file again
 
 
 def test_a_framed_layout_set_for_the_project_reaches_the_video(project):

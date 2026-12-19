@@ -655,7 +655,7 @@ def test_poster_pick_on_a_render_without_sound(project):
     write_json(e / "visual_plan.json", {"id": "promo1", "format": "scenes-only", "duration": 6.0, "segments": [],
                                         "inserts": [hook]})
     r = run_script("poster.py", "pick", "edit/promo1", "--render", project / "r.mp4", "-o", project / "c.jpg", cwd=project)
-    assert "cover: frame at 1.40 s" in r.stdout and "no sound track" in r.stdout, r.stdout
+    assert "cover: frame at 1.400 s" in r.stdout and "no sound track" in r.stdout, r.stdout
     assert (project / "c.jpg").is_file()
     r = run_script("poster.py", "pick", "edit/promo1", "--render", project / "r.mp4", "--sheet", project / "s.jpg",
                    cwd=project)

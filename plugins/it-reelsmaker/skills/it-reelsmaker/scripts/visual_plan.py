@@ -95,7 +95,7 @@ from vp_core import (ABSTRACT_RE, AND_RE, CTA_RE, EMO_RE, END_CARD_S, FILLER_RE,
                      end_tail, ensure_plan, enumeration, find_spoken, finish_of, fmt_t, format_label, is_inside,
                      item_time, jround, load_plan, near_match, no_footage, norm_words, overlap, phrases, plan_duration,
                      plan_path, read_need, refresh_plan, pin_span, resolve_at, scene_hints, snapshot, srgb_lum, NO_FOOTAGE,
-                     VOICE_MAX_S)  # noqa: F401
+                     SHAPES, VOICE_MAX_S, shape_error)  # noqa: F401
 from vp_camera import (camera_at, camera_off_on_moves, camera_shots, camera_view, chin_on_screen, plan_camera,
                        same_source, source_files, src_to_out, subtitle_top, subtitles_in)  # noqa: F401
 from vp_scenes import (CHAT_FROM, COVER_MODES, EXPERIMENTAL_MODES, EXPERIMENTAL_SCENES, INTERACTIONS, JOIN_EMPTY_MAX,
@@ -103,9 +103,10 @@ from vp_scenes import (CHAT_FROM, COVER_MODES, EXPERIMENTAL_MODES, EXPERIMENTAL_
                        WINDOW_SCENE_BOX, add_scene, subtitle_band_off_camera, voice_stage, check_scenes, comment_word, default_box, experimental, faces_seen,
                        hidden_windows, hides_subtitles, layout_frames, overlay_slots, public_copy, scene_box_issues, scene_export,
                        roi_face, scene_face, scene_keep_entries, scene_text, scene_timeline, scene_tone, scenes_only_cover, span_frames,
-                       text_frames, text_full_on, text_zone, tone_issues, window_issues, with_zones, without_own, word_times)  # noqa: F401
+                       text_frames, text_full_on, text_zone, tone_issues, window_issues, with_zones, without_own, word_times,
+                       decimals_of, rubric_span)  # noqa: F401
 from vp_defects import (COVER_PAD, INSERT_IN, cmd_accept, defect_issues, hidden_span, hides_face, load_defects,
-                        same_defect, stranger_issues)  # noqa: F401
+                        same_defect, stranger_issues, COVER_AT, cover_on_strangers, stranger_marks, stranger_spans)  # noqa: F401
 from vp_callouts import (CALLOUT, CALLOUT_AT_ONCE, CALLOUT_GAP_S, CALLOUT_INK, CALLOUT_MAX_W, CALLOUT_MOVES,
                          CALLOUT_PEOPLE, CALLOUT_RING, CALLOUT_SEEN, CALLOUT_STILL, CALLOUT_TIMES, CALLOUT_VARIANTS,
                          DRIFT, HOOK_BOX, PERSON_DOWN, PERSON_SIDE, _WIDE, _frames, _patch, _point, _screen_box,
@@ -116,7 +117,7 @@ from vp_callouts import (CALLOUT, CALLOUT_AT_ONCE, CALLOUT_GAP_S, CALLOUT_INK, C
                          path_issue, person_path, picture_motion, screen_to_frame, track_key, zoom_at)  # noqa: F401
 from vp_validate import (cmd_validate, follow_clock, follow_rough_cut, profile_issues, refresh_clock, silent_issues, stays_in_seconds,
                          voice_issues)  # noqa: F401
-from vp_stage import (cmd_export, copy_voice, series_marks, with_tone)  # noqa: F401
+from vp_stage import (cmd_export, copy_voice, refresh, series_marks, with_tone)  # noqa: F401
 from vp_shade import (SHADE_LINES, SHADE_TARGET, SHADE_X, cmd_shade)  # noqa: F401
 from vp_script import (BPM_RANGE, ENDING_ROLES, SCRIPT_FPS, MAX_BLOCK_S, ROLES, ROLE_TYPE, TEXT_TYPES, beats_file, beats_issues,
                        block_type, clock_id, cmd_script, default_mode, load_script, read_frames, scene_of, script_id, script_issues, script_path,

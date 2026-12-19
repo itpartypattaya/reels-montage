@@ -4,28 +4,40 @@ import filecmp, shutil, sys
 from pathlib import Path
 
 from reels_common import (CORNER_BOX, FRAMED_RADIUS, FRAMED_SUB_GAP, SUB_BLOCK_H, UI_SAFE, edit_dir, framed_at,
-                          framed_source, framed_sub_area, inside, load_json, project_root, safe_slug, save_json, ui_safe, voice_mode, warn)
-from vp_core import (END_CARD_S, editing_plan, finish_of, jround, load_plan, no_footage)
+                          framed_source, framed_sub_area, inside, load_json, project_root, put_in_place, safe_slug, save_json, ui_safe, voice_mode, warn)
+from vp_core import (END_CARD_S, editing_plan, finish_of, jround, load_plan, no_footage, plan_path)
 from vp_camera import (camera_shots, subtitle_top, subtitles_in)
-from vp_scenes import (hidden_windows, public_copy, scene_export, scene_keep_entries, span_frames)
+from vp_scenes import (hidden_windows, public_copy, rubric_span, scene_export, scene_keep_entries, span_frames)
 from vp_callouts import (callout_context, callout_keep_entries, callout_path, callout_width)
 from vp_validate import (cmd_validate)
 from passport import brand_id, media_note, reel_mode, staged_parts
 
 
+def refresh(src, dst):
+    """A copy of src at dst, in one step, when it is not there or differs -> None: it was the same; else what to print.
+    By content: a cut made again to the same length may have the same size, and a copied project the same times."""
+    there = dst.exists()
+    if there and dst.stat().st_size == src.stat().st_size and filecmp.cmp(src, dst, shallow=False):
+        return None
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f"{dst.stem}.new{dst.suffix}")
+    try:
+        shutil.copy2(src, tmp)
+        put_in_place(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return " (updated)" if there else ""
+
+
 def copy_voice(e, rem, name):
-    """The narration of a "scenes + voice" video -> public/<name>/voice.wav, where props.voice points (refreshed when
-    cut.py rebuilt it: another size or modification time)."""
+    """The narration of a "scenes + voice" video -> public/<name>/voice.wav, where props.voice points."""
     src = e / "voice.wav"
     if not src.is_file():
         sys.exit(f"no {src}: cut the narration first (cut.py edit/{e.name})")
     dst = inside(rem / "public", rem / "public" / name / "voice.wav", "voice copy")
-    dt = dst.exists()
-    # by content (Codex review): a narration cut again to the same length has the same size, maybe the same second
-    if not dt or not filecmp.cmp(src, dst, shallow=False):
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        print(f"voice: {src} -> public/{name}/voice.wav" + (" (updated)" if dt else ""))
+    new = refresh(src, dst)
+    if new is not None:
+        print(f"voice: {src} -> public/{name}/voice.wav{new}")
 
 
 def with_tone(brand, s):
@@ -44,11 +56,8 @@ def series_marks(props, s, plan):
     rough cut; {text, from, to}: those seconds) and the corner logo for the last N seconds (corner_last_s)."""
     r = s.get("rubric")
     D = float(plan["duration"])
-    if isinstance(r, str) and r.strip():
-        props["rubric"] = {"text": r.strip(), "from": 0.0, "to": D}
-    elif isinstance(r, dict) and str(r.get("text") or "").strip():
-        props["rubric"] = {"text": str(r["text"]).strip(), "from": float(r.get("from") or 0.0),
-                           "to": float(r["to"]) if r.get("to") is not None else D}
+    if span := rubric_span(s, D):
+        props["rubric"] = {"text": str(r["text"] if isinstance(r, dict) else r).strip(), "from": span[0], "to": span[1]}
     n = s.get("corner_last_s")
     if props.get("corner") and isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0:
         props["cornerFrom"] = round(max(0.0, D - float(n)), 3)
@@ -64,6 +73,8 @@ def cmd_export(a):
     other = reel_mode(e).conflict
     if other:  # not for --force: the props would take the sound or the picture of another cut
         sys.exit(f"nothing staged: {other}")
+    if a.props and (load_json(plan_path(e)) or {}).get("format") != "scenes-only" and not load_json(e / "captions.json"):
+        sys.exit(f"nothing staged: no {e / 'captions.json'}, and the render takes the video's length and words from it: run cut.py")
     plan = load_plan(e)  # after validate the settings snapshot is current
     fin, notes, kept = finish_of(a, plan)  # hook, corner logo, end: this run's flags, else the last stage's choice
     if notes:  # reviews 2026-10-18: a warning and a dropped card made the video 2.6 s shorter, and the next stage was silent
@@ -85,7 +96,7 @@ def cmd_export(a):
             skipped.append(f"{i['id']} ({i['status']}) -> {i.get('fallback') or 'main footage'}")
             continue
         src = e / i["file"]
-        there = public_copy(src, pub, taken, i["id"])
+        there = public_copy(e, src, pub, taken, i["id"])
         out.append({"id": i["id"], "kind": i["kind"], "mode": i["mode"], "file": f"{name}/inserts/{there}",
                     "media": "image" if src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else "video",
                     "start": i["start"], "dur": i["dur"], "src_in": i.get("src_in", 0.0),
@@ -133,11 +144,9 @@ def cmd_export(a):
         if not m_src.exists():
             warn(f"keep_clear '{k.get('what')}': no {m_src} (matte.py cut): the presenter has no figure to show")
             continue
-        md = m_dst.stat() if m_dst.exists() else None
-        if not md or md.st_size != m_src.stat().st_size or abs(md.st_mtime - m_src.stat().st_mtime) > 1:
-            m_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(m_src, m_dst)
-            print(f"matte: {m_src.name} -> public/{name}/{m_src.name}" + (" (updated)" if md else ""))
+        new = refresh(m_src, m_dst)
+        if new is not None:
+            print(f"matte: {m_src.name} -> public/{name}/{m_src.name}{new}")
     # the plan's keep_clear: overlay/split/window scenes (a box on screen); validate (memes, windows) and faces.py audit see them
     # and the labels of ready callouts, per 0.25 s on screen
     entries = scene_keep_entries(plan) + callout_keep_entries(e, plan)
@@ -175,14 +184,17 @@ def cmd_export(a):
         vid, src_v = rem / "public" / name / "video.mp4", e / "final.mp4"
         if not only and not src_v.exists():
             sys.exit(f"no {src_v}: the rough cut is not built")
-        # the rough cut copy is refreshed if final.mp4 was re-cut (a different size or modification time)
         if not only and media_note(e):  # validate ran quietly
             warn(media_note(e))
-        st, dt = (src_v.stat() if not only else None), (vid.stat() if vid.exists() else None)
-        if not only and (a.copy_video or not dt or dt.st_size != st.st_size or abs(dt.st_mtime - st.st_mtime) > 1):
-            vid.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_v, vid)
-            print(f"video: {src_v} -> public/{name}/video.mp4" + (" (updated)" if dt else ""))
+        if not only and not cover:
+            from vp_defects import COVER_AT, cover_on_strangers, stranger_spans
+            x = cover_on_strangers(stranger_spans(e, cap, s)[0], COVER_AT)
+            if x:
+                warn(f"a cover drawn by ReelCover takes the rough cut's frame at {COVER_AT:g} s, where {x[0]} shows people who "
+                     f"may not be shown: take the cover from the render (poster.py pick), or give ReelCover a frameAt")
+        new = None if only else refresh(src_v, vid)
+        if new is not None:
+            print(f"video: {src_v} -> public/{name}/video.mp4{new}")
         if voice:
             copy_voice(e, rem, name)
         lang = plan["settings"].get("subtitles_lang")

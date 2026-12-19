@@ -196,6 +196,18 @@ def load_defaults(project=None):
     doc = {}
     for _, layer in defaults_layers(project):
         doc = _merge(doc, layer)
+    return at_kit_fps(doc)
+
+
+KIT_FPS = 30  # the kit's compositions (ReelKit.tsx KIT_FPS): a frame number means this everywhere
+
+
+def at_kit_fps(doc):
+    """The defaults with scenes.fps as the kit renders: with 60 in a project's file the mascot's gestures came twice too late."""
+    sc = doc.get("scenes")
+    if isinstance(sc, dict) and sc.get("fps", KIT_FPS) != KIT_FPS:
+        warn_once(f"reel-defaults.json: scenes.fps {sc['fps']} is not used: the kit renders {KIT_FPS} frames a second")
+        sc["fps"] = KIT_FPS
     return doc
 
 
@@ -423,7 +435,7 @@ def list_brands(project=None):
 
 
 def find_brand(slug, project=None):
-    safe_slug(slug, "brand slug")
+    slug = safe_slug(slug, "brand slug")  # as text: a reel.json written by hand may have "brand": 123
     for root in brand_roots(project):
         f = inside(root, root / slug / "brand.json", "brand profile")
         if f.is_file():
@@ -449,6 +461,7 @@ def brand_file(value, brand_dir, project=None):
 
 SETTING_KEYS_BOOL = ["use_broll", "use_project_footage", "use_local_footage", "use_code_scenes",
                      "use_scenes", "use_memes", "use_local_memes"]
+SETTING_KEYS_TEXT = ("brand", "style", "label", "rubric", "profile", "content_format")  # text that may read as a number
 # Renamed settings, old -> new (references/migrations.md): the old name is still read in every layer, and the new
 # one wins when a layer has both. 1.15: the setting turns on code scenes drawn in Remotion, which the old name
 # use_generated_footage did not say (review 2026-10-17).
@@ -511,8 +524,11 @@ def parse_sets(items):
         if k in RENAMED:
             warn(f"{k} is now {RENAMED[k]} (1.15): set as {RENAMED[k]}")
             k = RENAMED[k]
-        out[k] = parse_value(v, flag=k in SETTING_KEYS_BOOL + ["tone_override"]
-                             + list(getattr(online(), "SETTING_KEYS_BOOL", None) or ()))
+        # an add-on's switches by their names too: without it "off" was saved as a word, and a word is "on" once it is back
+        out[k] = parse_value(v, flag=k in SETTING_KEYS_BOOL + ["tone_override"] or k.startswith("use_") or k.endswith("_now")
+                             or k in (getattr(online(), "SETTING_KEYS_BOOL", None) or ()))
+        if k in SETTING_KEYS_TEXT and isinstance(out[k], (int, float)) and not isinstance(out[k], bool):
+            out[k] = v.strip()  # a brand called 123, a label "2026"
     return out
 
 
@@ -993,7 +1009,11 @@ def load_config(edit=None, overrides=None, project=None):
         doc = _merge(doc, layer)
         for k in (layer.get("settings") or {}):
             prov[k] = label
+    doc = at_kit_fps(doc)
     settings = dict(doc.get("settings", {}))
+    if settings.pop("tone_override", None):  # going past the brand's tone is a decision about one video, never a default
+        prov.pop("tone_override", None)
+        warn_once("tone_override in the defaults is not used: it is for one video (reelcfg.py save edit/<id> --set tone_override=true)")
     reel = renamed(load_json(Path(edit) / "reel.json", {}) if edit else {})
     overrides = renamed(overrides or {})
     slug = overrides.get("brand") or reel.get("brand") or settings.get("brand")
@@ -1486,7 +1506,7 @@ def forbidden_hits(brand, text):
         def near(t):
             for t2 in tt:
                 k = len(os.path.commonprefix([t, t2]))
-                if abs(len(t) - len(t2)) <= 3 and k >= max(4, min(len(t), len(t2)) - 2):
+                if t == t2 or abs(len(t) - len(t2)) <= 3 and k >= max(4, min(len(t), len(t2)) - 2):
                     return True
             return False
         if ft and all(near(t) for t in ft):

@@ -35,12 +35,21 @@ def cmd_shade(a):
     plan = load_json(plan_path(e)) or {}
     cap = load_json(e / "captions.json") or {}
     s, _, _, _, brand = load_config(e)
-    color = a.color or ((brand or {}).get("colors") or {}).get("text_on_primary") or "#FFFFFF"
-    try:
-        tr, tg, tb = (int(color.lstrip("#")[k:k + 2], 16) / 255 for k in (0, 2, 4))
-    except ValueError:
-        sys.exit(f"--color {color!r}: a hex color like #FFFFFF")
-    lt = srgb_lum(tr, tg, tb)
+    colors = (brand or {}).get("colors") or {}
+
+    def lum(c):
+        try:
+            return srgb_lum(*(int(c.lstrip("#")[k:k + 2], 16) / 255 for k in (0, 2, 4)))
+        except ValueError:
+            sys.exit(f"--color {c!r}: a hex color like #FFFFFF")
+    white = colors.get("text_on_primary") or "#FFFFFF"
+    inks = [a.color or white]
+    if not (a.color or a.zone or a.scene):  # the subtitles: each speaker's color, as the kit takes it (Subtitles.tsx voiceColor)
+        own = [c for c in colors.get("speakers") or [] if c]
+        inks = [own[k % len(own)] if own else white if k % 2 == 0 else colors.get("accent") or white
+                for k in range(max(1, len(cap.get("speakers") or [])))]
+    color = min(inks, key=lum)  # the darkest text has the least contrast over the darkened picture
+    lt = lum(color)
     if lt < 0.4:
         sys.exit(f"the text color {color} is dark: a darkening lowers its contrast; use a light backing instead")
     shots = plan_camera(e, plan)

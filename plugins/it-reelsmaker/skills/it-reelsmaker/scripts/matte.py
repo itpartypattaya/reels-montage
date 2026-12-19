@@ -31,12 +31,12 @@ file edit/.matte.lock); memory is checked again under the lock. --wait: minutes 
 A computer with little memory: the online-sources add-on it-reelsmaker-online can run the same cut-out on your own
 server (python scripts/addon.py matte cut ...).
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, json, math, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import picture_of
-from reels_common import local_media_args, inside, safe_slug, edit_dir, load_json, locked, probe, project_settings, run, save_json, ui_safe, utf8_stdio, warn
+from reels_common import local_media_args, inside, safe_slug, edit_dir, load_json, locked, probe, project_settings, put_in_place, run, save_json, ui_safe, utf8_stdio, warn
 
 W, H = 1080, 1920
 SEC_PER_MPX = 0.5     # about 1 s per 1080x1920 frame (2.07 Mpx) on a CPU at low priority
@@ -333,17 +333,26 @@ def cmd_cut(a, engine=None):
         # 1. JPG frames (a 1080x1920 PNG is many times larger: slower to move and to read)
         src = tmp / "in"
         src.mkdir()
-        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{a.start:.3f}", "-to", f"{a.end:.3f}", "-i", video,
+        # from the frame the kit puts the layer on (its start rounded to a frame); 2 ms before it, or a rounded second takes
+        # the next one
+        ss = max(0.0, math.floor(a.start * fps + 0.5) / fps - 0.002)
+        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.4f}", "-t", f"{n / fps + 0.5:.4f}", "-i", video,
              "-vf", f"fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}",
-             "-q:v", "2", src / "%05d.jpg"])
+             "-frames:v", n, "-q:v", "2", src / "%05d.jpg"])
         frames = sorted(src.glob("*.jpg"))
         if not frames:
             raise Fail("ffmpeg produced no frames for the span")
         # 2. rembg + packaging with edge cleanup, one at a time; memory checked again under the lock
         limit = max(300, est * 3)
-        info = eng.run(src, fps, limit, a.wait * 60, dst)
+        new = tmp / dst.name  # in place only when it is whole: a stopped run left a new figure with the old one's measurements
+        info = eng.run(src, fps, limit, a.wait * 60, new)
         if not info["frames"]:
             raise Fail("rembg produced no frames")
+        if not info["bbox"]:
+            raise Fail("no figure was found in any frame: check the span, or take the window layout without a cut-out")
+        part = out / f".{a.name}.new.webm"
+        shutil.copyfile(new, part)
+        put_in_place(part, dst)
     except (Fail, RuntimeError, json.JSONDecodeError, subprocess.TimeoutExpired) as ex:
         sys.exit(f"no cut-out: {ex}")
     finally:
@@ -355,7 +364,7 @@ def cmd_cut(a, engine=None):
     meta = {"from": a.start, "to": a.end, "fps": fps, "frames": info["frames"], "width": width, "model": a.model,
             "video": str(video), "webm": str(dst), "empty_frames": info["empty"],
             "bbox": bbox, "head_top": round(info["head_top_min"] * k) if info["head_top_min"] is not None else None,
-            "seconds": round(time.time() - t0), "touch": touch}
+            "seconds": round(time.time() - t0), "touch": touch, "size": dst.stat().st_size}
     save_json(out / f"{a.name}.json", meta)
     al = run(["ffprobe", "-v", "error", "-show_entries", "stream_tags=alpha_mode", "-of", "csv=p=0", dst], check=False).stdout.strip()
     print(f"{dst}: {info['frames']} frames in {meta['seconds']} s, alpha: {'yes' if al == '1' else 'NO'}; "
@@ -428,6 +437,10 @@ def cmd_place(a):
     meta = load_json(e / "matte" / f"{a.name}.json")
     if not meta:
         sys.exit(f"no {e / 'matte' / (a.name + '.json')}: run matte.py cut first")
+    webm = e / "matte" / f"{a.name}.webm"
+    if meta.get("size") and (not webm.is_file() or webm.stat().st_size != meta["size"]):
+        sys.exit(f"{webm} is not the cut-out {a.name}.json was measured on (a cut that stopped, or a file put in by hand): run "
+                 f"matte.py cut again")
     L = LAYOUTS[a.layout]
     # faces in the cut-out's coordinates: cut crops the video as a centered 9:16 cover, so a measurement in source
     # geometry (a horizontal "framed" video) is mapped into a full-frame window, not into the framed window
