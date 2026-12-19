@@ -50,7 +50,7 @@ import argparse, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import local_media_args
+from reels_common import load_json, local_media_args
 
 TARGET, TP = -14.0, -1.0
 TP_PROC = -1.5   # loudnorm target with headroom for AAC: the encoder adds ~0.2 dB or more to the true peak
@@ -201,6 +201,8 @@ def main():
     ap.add_argument("--no-loudness", action="store_true", help="with --check: no −14 LUFS requirement (scene sounds over "
                                                                "silence, a master made before the tag); the peak still counts")
     ap.add_argument("--no-denoise", action="store_true")
+    ap.add_argument("--voice-removed", action="store_true", help="the render has no voice on purpose (subtitles over music), "
+                                                                 "though the cut has spoken words")
     ap.add_argument("--sfx", help="edit/<id>/sfx.json: scene sound accents mixed in before mastering (default: the "
                                   "sfx.json of the video's folder, the one of --cover or --edit)")
     ap.add_argument("--no-sfx", action="store_true", help="master without the scene sounds even when sfx.json is there")
@@ -234,7 +236,7 @@ def main():
     auto_sfx(a)
     if a.cover and not Path(a.cover).is_file():
         sys.exit(f"cover not found: {a.cover} (poster.py pick edit/<id> --render <render> -o edit/<id>/cover.jpg)")
-    if a.cover and Path(a.output).resolve() == Path(a.input).resolve():
+    if Path(a.output).resolve() == Path(a.input).resolve():
         sys.exit("-o must differ from the input")
     if not a.cover:
         print("⚠ no cover (--cover): a file manager picks a random frame as the thumbnail and there is no cover picture "
@@ -418,30 +420,34 @@ def master_no_voice(a, tmp, D, why):
     return code
 
 
+def project_doc(p):
+    """A file of the video's folder as an object ({} when there is none). One that is there and cannot be read stops the
+    master: read as "no settings", a reel.json saved with a BOM switched off the checks for the missing voice and music
+    (review 2026-12-19)."""
+    try:
+        doc = load_json(p, {})
+    except (OSError, ValueError) as x:
+        sys.exit(f"{p} cannot be read ({x}): repair it first, the master checks the voice and the music by it. Nothing is written")
+    return doc if isinstance(doc, dict) else {}
+
+
+def video_dirs(a):
+    """The video's folder candidates: --edit, then the folder of --cover."""
+    return ([Path(a.edit)] if getattr(a, "edit", None) else []) + ([Path(a.cover).parent] if getattr(a, "cover", None) else [])
+
+
 def no_speech_dir(a):
     """The video's folder (--edit, else the folder of --cover) when it is a no-speech reel (reel.json -> voice: none,
     or its plan's format silent), else None."""
-    for d in ([Path(a.edit)] if getattr(a, "edit", None) else []) + ([Path(a.cover).parent] if getattr(a, "cover", None) else []):
-        try:
-            reel = json.load(open(d / "reel.json", encoding="utf-8"))
-        except (OSError, ValueError):
-            reel = {}
-        try:
-            plan = json.load(open(d / "visual_plan.json", encoding="utf-8"))
-        except (OSError, ValueError):
-            plan = {}
-        if (isinstance(reel, dict) and reel.get("voice") == "none") or (isinstance(plan, dict)
-                                                                         and plan.get("format") == "silent"):
+    for d in video_dirs(a):
+        if project_doc(d / "reel.json").get("voice") == "none" or project_doc(d / "visual_plan.json").get("format") == "silent":
             return d
     return None
 
 
 def reel_music(d):
     """reel.json -> music of a video folder ({} when absent)."""
-    try:
-        m = json.load(open(Path(d) / "reel.json", encoding="utf-8")).get("music")
-    except (OSError, ValueError, AttributeError):
-        m = None
+    m = project_doc(Path(d) / "reel.json").get("music")
     return m if isinstance(m, dict) else {}
 
 
@@ -450,11 +456,8 @@ def beats_for(a):
     -> (path, document) or (None, None) for a track that has none (a licensed track)."""
     m = Path(a.music)
     for f in (m.with_suffix(".beats.json"), m.parent / "beats.json"):
-        try:
-            doc = json.load(open(f, encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(doc, dict) and str(doc.get("wav") or "") == m.name:
+        doc = project_doc(f)
+        if str(doc.get("wav") or "") == m.name:
             return f, doc
     return None, None
 
@@ -515,6 +518,11 @@ def no_speech_music(a, D):
                       f"cut file: music.py --edit {d.as_posix()} again. Nothing is written")
                 return False
         return True
+    if src == "code":
+        print(f"the brief chose music made in code, but {Path(a.music).name} has no beats.json next to it that names it: it "
+              f"would be mastered as a licensed track, with fades over its own opening and ending. music.py --edit "
+              f"{d.as_posix()} again (or set reel.json -> music.source own for a track of your own). Nothing is written")
+        return False
     start = music_start(a)
     mlen = max(0.0, (dur(a.music, "a") or 0.0) - start)
     if mlen < D - 0.05:
@@ -583,7 +591,10 @@ def mix_sfx(a, tmp, D, base=None, ref=None, below=None):
     voice = ref if ref is not None else peak_db(src)
     if below is None:
         below = float((doc.get("below_voice_db") if isinstance(doc, dict) else None) or 15)
-    base = [Path.cwd(), Path(a.sfx).resolve().parent]
+    # the project folder too (edit/<id>/sfx.json -> the folder that holds edit/): the plan writes "sfx/pop.wav" from it,
+    # and the master is often run from the Remotion folder (review 2026-12-19)
+    here = Path(a.sfx).resolve().parent
+    base = [Path.cwd(), here] + ([here.parent.parent] if here.parent.name == "edit" else [])
     ins, chains = ["-i", src], []
     for k, s in enumerate(sounds, 1):
         f = next((b / s["file"] for b in base if (b / s["file"]).is_file()), Path(s["file"]))
@@ -610,24 +621,30 @@ def mix_sfx(a, tmp, D, base=None, ref=None, below=None):
 
 
 def narration_of(a):
-    """The video's folder (--edit, else the folder of --cover) when its plan is a "scenes + voice" video, else None."""
-    for d in ([Path(a.edit)] if getattr(a, "edit", None) else []) + ([Path(a.cover).parent] if getattr(a, "cover", None) else []):
-        try:
-            plan = json.load(open(d / "visual_plan.json", encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(plan, dict) and plan.get("format") == "scenes-voice":
+    """The video's folder (--edit, else the folder of --cover) when somebody speaks in it: a "scenes + voice" plan, or a
+    cut with spoken words (a talking head, a voice over your shots), else None (no-speech and "scenes only" videos)."""
+    if no_speech_dir(a) is not None:
+        return None
+    for d in video_dirs(a):
+        fmt = project_doc(d / "visual_plan.json").get("format")
+        if fmt == "scenes-voice" or (fmt != "scenes-only" and project_doc(d / "captions.json").get("words")):
             return d
     return None
 
 
 def no_narration(a, why):
-    """A "scenes + voice" render without its voice: refused, never mastered as a silent promo."""
+    """A render without the voice its video has: refused, never mastered as a silent promo. Only "scenes + voice" was
+    checked: a talking head that lost its sound got a silent master and exit code 0 (review 2026-12-19)."""
     d = narration_of(a)
-    if d is None:
+    if d is None or getattr(a, "voice_removed", False):
         return None
-    print(f"{why}, but {d} is a 'scenes + voice' video: its narration did not reach the render. Nothing is written: "
-          f"check props.voice and public/<id>/voice.wav (visual_plan.py stage --props), render again, then master")
+    if project_doc(d / "visual_plan.json").get("format") == "scenes-voice":
+        print(f"{why}, but {d} is a 'scenes + voice' video: its narration did not reach the render. Nothing is written: "
+              f"check props.voice and public/<id>/voice.wav (visual_plan.py stage --props), render again, then master")
+    else:
+        print(f"{why}, but somebody speaks in {d} (the words of captions.json): the voice did not reach the render. Nothing "
+              f"is written: check the sound of {(d / 'final.mp4').as_posix()} and public/<id>/video.mp4 (visual_plan.py "
+              f"stage --props), render again, then master. The voice was taken out on purpose: --voice-removed")
     return 1
 
 

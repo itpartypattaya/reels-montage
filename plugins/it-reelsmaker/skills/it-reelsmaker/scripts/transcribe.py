@@ -55,7 +55,7 @@ Needs faster-whisper (`pip install faster-whisper`). The model is not downloaded
 computer yet, the script prints the one command that downloads it. Defaults: medium, int8, CPU (~2.5 min per 96 s of
 audio on a laptop); small is faster and less accurate; large does not fit a laptop with 8 GB.
 """
-import argparse, json, os, re, sys, uuid, wave
+import argparse, json, math, os, re, sys, uuid, wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -114,13 +114,37 @@ def resolve_src(arg, project, e):
     sys.exit(f"no source file {arg} (looked in the current folder, {project} and {e})")
 
 
+def other_source(identity, src):
+    """The path of ANOTHER recording that this transcript or WAV was made from (two cameras, IMG_0001.MOV in two
+    folders), or None: the same file, a newer version of it, a copy of it, or the other one is no longer there."""
+    p = identity.get("path") if isinstance(identity, dict) else None
+    if not p or not Path(p).is_file() or os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(src)):
+        return None
+    a, b = Path(p).stat(), Path(src).stat()
+    return None if (a.st_size, a.st_mtime_ns) == (b.st_size, b.st_mtime_ns) else str(p)
+
+
+def own_name(e, src, force):
+    """Stops when edit/<id> holds the transcript or the analysis WAV of another recording with this file name: they were
+    written over without a word, the corrected words with them, and the cut showed one camera's words over the other
+    (review 2026-12-19). --force: this file takes the name."""
+    for f, key in ((e / "transcripts" / f"{src.stem}.json", "source_identity"), (e / f"audio16k-{src.stem}.json", None)):
+        doc = load_json(f) if f.is_file() else None
+        other = other_source((doc.get(key) if key else doc) if isinstance(doc, dict) else None, src)
+        if other and not force:
+            sys.exit(f"{f.relative_to(e).as_posix()} in {e.name} belongs to another recording with the same file name: {other}. "
+                     f"Copy this one under a name of its own ({src.stem}-2{src.suffix}) and use that copy here and in "
+                     f"cut.json, or --force to replace the other one's transcript")
+
+
 def extract_audio(src, out, start=None, end=None):
     """16 kHz mono WAV on the video timeline (second t of the WAV = second t of the video, which cut.py cuts by),
-    optionally a piece [start, end) of the source. A seek before -i already aligns the streams; the whole track goes
-    through ANALYSIS_AF (a phone MOV's audio can start ~0.1 s after the video)."""
+    optionally a piece [start, end) of the source. Both go through ANALYSIS_AF (a phone MOV's audio can start ~0.1 s
+    after the video): after a seek, second 0 is the piece's start, and a piece from before the first sound began with
+    that sound, its words early by the gap (review 2026-12-19)."""
     out.parent.mkdir(parents=True, exist_ok=True)
     cut = (["-ss", f"{start:.3f}", "-to", f"{end:.3f}"] if start is not None else [])
-    af = [] if start is not None else ["-af", ANALYSIS_AF]
+    af = ["-af", ANALYSIS_AF]
     tmp = out.with_name(f".{out.stem}.{os.getpid()}.{uuid.uuid4().hex}.wav")
     try:
         run(["ffmpeg", "-v", "error", "-y", *cut, "-i", src, "-vn", "-ac", "1", "-ar", "16000", *af, "-c:a", "pcm_s16le", tmp])
@@ -202,6 +226,7 @@ def check_doc(doc):
     if not isinstance(doc, dict) or not isinstance(doc.get("words"), list):
         return ['no "words" list']
     out, prev = [], -1.0
+    out += [f"words[{k}] is not an object: {w!r}" for k, w in enumerate(doc["words"]) if not isinstance(w, dict)]
     words = [w for w in doc["words"] if isinstance(w, dict) and w.get("type", "word") == "word"]
     if not words:
         out.append("no words")
@@ -209,7 +234,8 @@ def check_doc(doc):
         if not str(w.get("text", "")).strip():
             out.append(f"word {k}: empty text")
         # numbers, not "1.2" in quotes: float() took the text, and cut.py then failed on it (review 2026-11-17 #20)
-        if not all(isinstance(w.get(x), (int, float)) and not isinstance(w.get(x), bool) for x in ("start", "end")):
+        if not all(isinstance(w.get(x), (int, float)) and not isinstance(w.get(x), bool) and math.isfinite(w[x])
+                   for x in ("start", "end")):
             out.append(f"word {k}: start/end missing or not numbers")
             continue
         s, e = float(w["start"]), float(w["end"])
@@ -246,6 +272,7 @@ def cmd_audio(a):
     project = project_root()
     e = edit_dir(a.edit, project, create=True)
     src = resolve_src(a.source, project, e)
+    own_name(e, src, a.force)
     with locked(e / f"audio16k-{src.stem}.wav", stale=86400):
         wav, _, off = source_wav(e, src, a.force)
     (e / "transcripts").mkdir(exist_ok=True)  # the folder the transcript is saved into
@@ -258,6 +285,8 @@ def cmd_full(a):
     project = project_root()
     e = edit_dir(a.edit, project, create=True)
     src = resolve_src(a.source, project, e)
+    own_name(e, src, a.force)
+    a.language = whisper_language(a.language) or a.language  # "ru-RU", "rus", "RU" -> "ru", as cmd_snip does
     out = e / "transcripts" / f"{src.stem}.json"
     identity = {"path": str(src.resolve()), "size": src.stat().st_size, "mtime_ns": src.stat().st_mtime_ns}
     wav = e / f"audio16k-{src.stem}.wav"
@@ -406,6 +435,10 @@ def cmd_splice(a):
             sys.exit(f"{t0:.2f}-{t1:.2f} s: no words in the window, neither in {f.name} nor in the snip: nothing to do")
         new = {**doc, "words": words, "splices": (doc.get("splices") or []) + [
             {"snip": sp.name, "from": round(t0, 3), "to": round(t1, 3), "removed": len(removed), "added": len(added)}]}
+        if words == (doc.get("words") or []):  # the same splice again: no second record and no second backup
+            print(f"{f}: {t0:.2f}-{t1:.2f} s already has these words: nothing to do")
+            return
+        new["text"] = " ".join(str(w.get("text", "")) for w in words if isinstance(w, dict) and w.get("type", "word") == "word")
         problems = [p for p in check_doc(new) if not p.startswith("note:")]
         if problems:
             sys.exit(f"the spliced transcript fails the check, nothing saved: {'; '.join(problems)}")

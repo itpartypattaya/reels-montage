@@ -196,7 +196,7 @@ def load_verdicts(path):
     if not path or not Path(path).is_file():
         return None
     try:
-        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        doc = json.loads(Path(path).read_text(encoding="utf-8-sig"))  # Notepad's BOM
     except ValueError as ex:
         sys.exit(f"the verdicts file {path} is not valid JSON: {ex}")
     if not isinstance(doc, dict):

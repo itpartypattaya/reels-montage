@@ -304,7 +304,9 @@ def cmd_save(a):
             warn("window, label and subtitles_at are options of format framed: without format=framed the kit ignores them")
     with editing_json(e / "reel.json", {}) as reel:
         reel.update(over)
-        to_new_names(reel)
+        for k in [k for k, v in over.items() if v is None and k not in ("profile", "content_format")]:
+            reel.pop(k, None)  # null clears the field: kept as null it hid the project's and the brand's value (2026-12-19);
+        to_new_names(reel)     # a profile's null stays: "no profile for this video", whatever the project's default is
     print(f"{e / 'reel.json'}: " + ", ".join(f"{k}={v}" for k, v in over.items()))
     if "style" in over:  # the brand's allowed styles are its rule (references/brands.md): saved, but said aloud
         _, _, _, _, brand = load_config(e)

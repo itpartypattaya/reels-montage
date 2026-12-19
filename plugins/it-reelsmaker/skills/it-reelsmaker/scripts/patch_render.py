@@ -39,7 +39,7 @@ import argparse, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import local_media_args, remotion_tmp
+from reels_common import load_json, local_media_args, remotion_tmp, save_json
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -213,6 +213,16 @@ def props_arg(v):
     if not p.is_file():
         sys.exit(f"--props {v}: no such file (a relative path is read from the current folder, {Path.cwd()})")
     return str(p.resolve())
+
+
+def recorded(props, old, new):
+    """The fixed file becomes the video's last render (render.json next to the props), so the cover and the audit that
+    follow take it and not the one with the mistake (review 2026-12-19)."""
+    f = Path(props).resolve().parent / "render.json" if props and Path(str(props)).is_file() else None
+    rec = load_json(f) if f else None
+    if isinstance(rec, dict) and rec.get("out") and Path(rec["out"]).resolve() == Path(old).resolve():
+        save_json(f, {**rec, "out": str(new), "patched_from": str(old)})
+        print(f"render.json: the last render is {Path(new).name} now")
 
 
 def main():
@@ -394,7 +404,8 @@ def main():
         print(f"done ({used}, {time.time() - t0:.0f} s): {final}")
         if sheet:
             print(f"joins (frames {', '.join(str(p) for p in points if 0 <= p < n_old)}): {sheet}")
-        print("next: master_audio.py -> -master, faces.py audit")
+        recorded(a.props, old, final)
+        print(f"next: check.py edit/<id> --render {final}, then the cover and master_audio.py from this file")
     finally:
         if a.keep_temp:
             print(f"temporary files: {work}")

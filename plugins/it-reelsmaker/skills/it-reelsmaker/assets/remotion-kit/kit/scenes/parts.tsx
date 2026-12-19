@@ -113,9 +113,15 @@ export { useFontsLoaded };
 // left of a slot sized for “14”). A suffix word (“ minutes”, “ days”) is 0.42 of the font size on the baseline; a sign
 // (“+”, “%”) uses the same size as the digits.
 const sufWord = (s: string) => s.trim().length > 2;
-const measureNum = (v: SceneValue, size: number, font: string) => {
+/** The longer of the count's two ends, as text: counting down from 1 000 000 to 1 needs the room of its start (it ran out
+ *  of the frame on the left: review 2026-12-19). The same length: the final number. */
+const widest = (v: SceneValue): string => {
   const d = v.decimals ?? 0;
-  const digits = `${v.prefix ?? ""}${fmtNumber(v.to, d)}`;
+  const [a, b] = [fmtNumber(v.from ?? 0, d), fmtNumber(v.to, d)];
+  return `${v.prefix ?? ""}${a.length > b.length ? a : b}`;
+};
+const measureNum = (v: SceneValue, size: number, font: string) => {
+  const digits = widest(v);
   const suf = v.suffix ?? "";
   const word = sufWord(suf);
   const w = (t: string, s: number, wt: number) => (t ? measureText({ text: t, fontFamily: font, fontSize: s, fontWeight: wt, letterSpacing: "-0.02em",
@@ -135,7 +141,7 @@ export const BigNumber: React.FC<{ v: SceneValue; p: number; size: number; font:
   const from = v.from ?? 0;
   const val = from + (v.to - from) * p;
   const pre = v.prefix ?? "";
-  const fin = `${pre}${fmtNumber(v.to, d)}`;
+  const room = widest(v);
   const now = `${pre}${fmtNumber(d ? val : Math.round(val), d)}`;
   const suf = v.suffix ?? "";
   const word = sufWord(suf);
@@ -144,7 +150,7 @@ export const BigNumber: React.FC<{ v: SceneValue; p: number; size: number; font:
   return (
     <span style={{ display: "inline-flex", alignItems: "baseline" }}>
       <span style={{ ...num, position: "relative", display: "inline-block" }}>
-        <span style={{ visibility: "hidden" }}>{fin}</span>
+        <span style={{ visibility: "hidden" }}>{room}</span>
         <span style={{ position: "absolute", right: 0, top: 0 }}>{now}</span>
       </span>
       {suf ? (

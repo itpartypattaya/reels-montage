@@ -137,7 +137,7 @@ def test_picture_defects_are_sorted_by_the_picture_source(project, monkeypatch):
     monkeypatch.setattr(defects, "scan", lambda video, step: {"step": step, "samples": []})
     monkeypatch.setattr(fc, "model_path", lambda: Path("yunet.onnx"))
 
-    def spy(data, segs, words=(), turn=None, blur=None):
+    def spy(data, segs, words=(), turn=None, blur=None, off=()):
         seen["segs"] = segs
         return [], {"on_camera": False, "with_face": 0, "samples": 0}
     monkeypatch.setattr(defects, "find", spy)

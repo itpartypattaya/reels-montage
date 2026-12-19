@@ -39,6 +39,14 @@ def tone(path, spans, dur, rate=16000, stereo=False, amp=0.3, extra=""):
     return path
 
 
+def rough_cut(e, spans, dur=30.0):
+    """A speaker's rough cut: a still picture with the tone spans as its sound."""
+    wav = tone(e / "spans.wav", spans, dur)
+    ffmpeg("-f", "lavfi", "-i", f"color=gray:s=54x96:r=30:d={dur}", "-i", wav, "-shortest", "-pix_fmt", "yuv420p", "-ar", "48000",
+           "-c:a", "aac", e / "final.mp4")
+    wav.unlink()
+
+
 def mouth(project, e, *extra):
     run_script("mascot.py", "mouth", f"edit/{e.name}", *extra, cwd=project)
     return json.loads((e / "mouth.json").read_text(encoding="utf-8"))
@@ -105,7 +113,7 @@ def test_the_frame_count_follows_the_kits_rounding(project, rate, stereo):
 # ── the plan's mascot ──
 
 def mascot_project(project, reel=None, tone_preset="expert"):
-    """A 30 s edit with captions, a narration track matching its lines, a brand with a drawn mascot."""
+    """A 30 s edit with captions, a voice track matching its lines, a brand with a drawn mascot."""
     e = plan_project(project, reel)
     b = json.loads((project / "brands" / "acme" / "brand.json").read_text(encoding="utf-8"))
     b["tone"] = {"preset": tone_preset, "overrides": {}}
@@ -119,7 +127,10 @@ def mascot_project(project, reel=None, tone_preset="expert"):
     spans = []
     for line, start in LINES:
         spans.append((start, round(start + 0.4 * len(line.split()), 2)))
-    tone(e / "voice.wav", spans, 30.0)
+    if (reel or {}).get("voice") == "off_camera":  # a narration cut: voice.wav and no picture
+        tone(e / "voice.wav", spans, 30.0)
+    else:
+        rough_cut(e, spans)
     return e, rem
 
 
@@ -133,12 +144,11 @@ def test_a_same_length_recut_makes_the_mouth_stale(project):
     run_script("mascot.py", "plan", "edit/4821", "--pose", "word:resume#1=point_left", cwd=project)
     run_script("mascot.py", "mouth", "edit/4821", cwd=project)
     run_script("brand.py", "stage", "acme", "--remotion", rem, cwd=project)
-    (e / "final.mp4").write_bytes(b"a rough cut")
     run_script("visual_plan.py", "stage", "edit/4821", "--remotion", rem, "--props", rem / "props.json", cwd=project)
     props = json.loads((rem / "props.json").read_text(encoding="utf-8"))
     assert props["mascot"]["kind"] == "drawn" and props["mascot"]["module"] == "acme"
     # the narration re-cut: the same length, the phrases elsewhere
-    tone(e / "voice.wav", [(1.0, 4.0), (9.0, 15.0)], 30.0)
+    rough_cut(e, [(1.0, 4.0), (9.0, 15.0)])
     r = run_script("visual_plan.py", "stage", "edit/4821", "--remotion", rem, "--props", rem / "props.json",
                    cwd=project, check=False)
     assert r.returncode != 0 and "mascot.py mouth" in (r.stdout + r.stderr), r.stdout + r.stderr
@@ -151,7 +161,6 @@ def test_the_staged_mascot_is_closed_in_pauses_and_after_the_narration(project):
                cwd=project)
     m = mouth(project, e)
     run_script("brand.py", "stage", "acme", "--remotion", rem, cwd=project)
-    (e / "final.mp4").write_bytes(b"a rough cut")
     run_script("visual_plan.py", "stage", "edit/4821", "--remotion", rem, "--props", rem / "props.json", cwd=project)
     mp = json.loads((rem / "props.json").read_text(encoding="utf-8"))["mascot"]
     fr = mp["frames"]
@@ -354,7 +363,6 @@ def test_an_atlas_mascot_reaches_the_kit_with_its_rig(project):
     run_script("mascot.py", "plan", "edit/4821", "--pose", "word:resume#1=palm", cwd=project)
     run_script("mascot.py", "mouth", "edit/4821", cwd=project)
     run_script("brand.py", "stage", "acme", "--remotion", rem, cwd=project)
-    (e / "final.mp4").write_bytes(b"a rough cut")
     run_script("visual_plan.py", "stage", "edit/4821", "--remotion", rem, "--props", rem / "props.json", cwd=project)
     mp = json.loads((rem / "props.json").read_text(encoding="utf-8"))["mascot"]
     assert mp["kind"] == "atlas" and mp["atlas"] == "brands/acme/mascot/atlas.png"
@@ -390,7 +398,6 @@ def test_an_atlas_rebuilt_after_brand_stage_is_refused(project):
     run_script("mascot.py", "plan", "edit/4821", "--pose", "word:resume#1=palm", cwd=project)
     run_script("mascot.py", "mouth", "edit/4821", cwd=project)
     run_script("brand.py", "stage", "acme", "--remotion", rem, cwd=project)
-    (e / "final.mp4").write_bytes(b"a rough cut")
     rig["poses"]["palm"]["cell"] = [0, 520, 400, 520]  # cut again: the atlas grew a row
     rig["height"] = 1040
     write_json(d / "rig.json", rig)

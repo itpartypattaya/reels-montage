@@ -11,7 +11,8 @@ OFF = {"REELS_OFFLINE": "1"}
 
 
 def env(tmp_path, **extra):
-    return {**OFF, "REELS_KEYS_FILE": str(tmp_path / "no-keys.env"), **extra}
+    home = str(tmp_path / "home")  # link records the folder in the person's home: never the real one in a test
+    return {**OFF, "REELS_KEYS_FILE": str(tmp_path / "no-keys.env"), "HOME": home, "USERPROFILE": home, **extra}
 
 
 def link(project, tmp_path):
@@ -119,6 +120,8 @@ def test_online_scripts_with_home_and_relative_paths(project, tmp_path, monkeypa
     (project / "local-addon" / "reels_online.py").write_text("DEFAULTS = {}\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    write_json(home / ".config" / "it-reelsmaker" / "addons.json",  # both folders were linked on this computer
+               {"linked": [str(home / "addon"), str(project / "local-addon")]})
     for value, where in (("~/addon", home / "addon"), ("local-addon", project / "local-addon")):
         write_json(project / "it-reelsmaker.json", {"online_scripts": value})
         monkeypatch.setattr(reels_common, "_ONLINE", None)

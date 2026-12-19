@@ -26,6 +26,8 @@ HERE = Path(__file__).resolve().parent
 SETTINGS_FILE = "it-reelsmaker.json"
 KEYS_FILE = Path(os.environ.get("REELS_KEYS_FILE", str(Path.home() / ".config" / "it-reelsmaker" / "keys.env")))
 CACHE = Path.home() / ".cache" / "it-reelsmaker"
+# the add-on folders linked on this computer; the core (1.41+) loads no other folder a project names (addon_known there)
+LINKED_ADDONS = Path.home() / ".config" / "it-reelsmaker" / "addons.json"
 MAX_DL_MB = 300
 
 
@@ -101,10 +103,30 @@ def _key_line(line):
 
 
 def _load_keys():
+    """{name: value} of the keys file. A file that can't be read is named once and counts as empty: the core asks for
+    keys on every command, and local editing goes on without them."""
     global _KEYS
     if _KEYS is None:
-        _KEYS = dict(kv for kv in map(_key_line, _keys_lines()) if kv)
+        try:
+            lines = _keys_lines()
+        except (OSError, UnicodeError) as ex:
+            print(f"warning: {_unreadable_keys(ex)}; online sources work without its keys", file=sys.stderr)
+            lines = []
+        _KEYS = dict(kv for kv in map(_key_line, lines) if kv)
     return _KEYS
+
+
+def _unreadable_keys(ex):
+    return (f"the keys file {KEYS_FILE} can't be read ({'not UTF-8 text' if isinstance(ex, UnicodeError) else type(ex).__name__}): "
+            f"save it as UTF-8, or delete it and add the keys again with keys set")
+
+
+def _keys_to_change():
+    """The lines of the keys file for set and remove: an unreadable file stops them, writing would erase its keys."""
+    try:
+        return _keys_lines()
+    except (OSError, UnicodeError) as ex:
+        sys.exit(_unreadable_keys(ex) + "; nothing was changed")
 
 
 KEY_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
@@ -167,10 +189,14 @@ def _key_name(name):
 def cmd_keys_list(a):
     file_keys = _load_keys()
     print(f"keys file: {KEYS_FILE}" + ("" if KEYS_FILE.is_file() else " (not created yet)"))
-    for n in sorted(set(known_keys()) | set(file_keys)):
+    for n in known_keys():
         env, fv = os.environ.get(n), file_keys.get(n)
         state = (_mask(env) + " (environment)") if env else (_mask(fv) + " (file)") if fv else "not set"
         print(f"  {n:24} {state}")
+    # a name the add-on does not know is not shown: a key pasted on a line of its own ("abc...==") reads as a name
+    other = len(set(file_keys) - set(known_keys()))
+    if other:
+        print(f"  {other} more line(s) in the file are not keys the add-on reads: check them in the file itself")
 
 
 def cmd_keys_set(a):
@@ -185,7 +211,7 @@ def cmd_keys_set(a):
     if any(c in value for c in "\r\n"):
         sys.exit("the key contains a line break: not saved")
     with file_lock(KEYS_FILE):
-        lines = [l for l in _keys_lines() if (_key_line(l) or ("",))[0] != name]
+        lines = [l for l in _keys_to_change() if (_key_line(l) or ("",))[0] != name]
         lines.append(f"{name}={value}")
         _write_keys(lines)
     global _KEYS
@@ -198,7 +224,7 @@ def cmd_keys_set(a):
 def cmd_keys_remove(a):
     name = _key_name(a.name)
     with file_lock(KEYS_FILE):
-        lines = _keys_lines()
+        lines = _keys_to_change()
         kept = [l for l in lines if (_key_line(l) or ("",))[0] != name]
         if len(kept) == len(lines):
             print(f"{name}: not in {KEYS_FILE}")
@@ -217,6 +243,12 @@ def api_key(name):
         if v:
             return v
     return None
+
+
+def standing_choice(prov, key):
+    """Did the person choose this setting for the project or the video (load_config's provenance)? Only that stands in
+    for a "yes" to a paid request that sends their content out; a value from a brand, a tone or a profile does not."""
+    return prov.get(key) in ("defaults", "project", "reel.json")  # defaults: their own copy's file, the plugin sets none
 
 
 def offline():
@@ -382,7 +414,10 @@ def read_json_response(response):
 def file_lock(path, timeout=30):
     """Standalone cross-process lock; abandoned locks require manual removal."""
     lock = Path(str(path) + ".lock")
+    created = not lock.parent.exists()
     lock.parent.mkdir(parents=True, exist_ok=True)
+    if created and os.name != "nt" and lock.parent == KEYS_FILE.parent:  # the lock comes first, so the private folder
+        os.chmod(lock.parent, 0o700)                                     # is made here and not in write_private
     started = time.monotonic()
     while True:
         try:
@@ -515,7 +550,7 @@ def color_name(h):
 
 def _read_json(f):
     try:
-        return json.loads(Path(f).read_text(encoding="utf-8"))
+        return json.loads(Path(f).read_text(encoding="utf-8-sig"))  # Notepad's BOM, as in the core
     except ValueError as ex:
         sys.exit(f"{f}: not valid JSON ({ex}); fix it by hand first")
 
@@ -561,8 +596,19 @@ def _settings(a):
     return f, doc
 
 
+def _remember_link():
+    """Record this folder as the add-on linked on this computer (LINKED_ADDONS); folders that are gone are dropped."""
+    with file_lock(LINKED_ADDONS):
+        doc = _read_json(LINKED_ADDONS) if LINKED_ADDONS.is_file() else {}
+        old = doc.get("linked") if isinstance(doc, dict) else None
+        keep = [x for x in (old if isinstance(old, list) else []) if isinstance(x, str) and x != str(HERE)
+                and Path(x, "reels_online.py").is_file()]
+        _write_json(LINKED_ADDONS, {"linked": keep + [str(HERE)]})
+
+
 def cmd_link(a):
     f, _ = _settings(a)
+    _remember_link()
     with file_lock(f):
         doc = _read_json(f) if f.exists() else {}
         doc["online_scripts"] = str(HERE)

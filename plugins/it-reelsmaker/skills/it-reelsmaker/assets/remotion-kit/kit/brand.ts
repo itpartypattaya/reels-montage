@@ -99,11 +99,14 @@ export const localFace = (file: string): { weight: string; style: "normal" | "it
 
 const loadLocal = (f: BrandFont): string => {
   const family = `${f.family}-local`;
-  if (loaded.has(family)) return family;
-  loaded.set(family, family);
+  // by file, not by family: headings and body may name different files of one family (Bold for the headings, Regular for
+  // the body), and the second role's files were never loaded (review 2026-12-19)
+  const files = Array.from(new Set([...(f.files ?? []), ...(f.italic ?? [])])).filter((file) => !loaded.has(`${family}|${file}`));
+  if (!files.length) return family;
+  files.forEach((file) => loaded.set(`${family}|${file}`, family));
   const handle = delayRender(`font ${f.family}`);
   Promise.all(
-    Array.from(new Set([...(f.files ?? []), ...(f.italic ?? [])])).map((file) => {
+    files.map((file) => {
       const { weight, style } = localFace(file);
       const face = new FontFace(family, `url(${staticFile(file)})`, { weight, style });
       // FontFaceSet is set-like in browsers, but TypeScript's DOM types omit add(): typed as a Set here

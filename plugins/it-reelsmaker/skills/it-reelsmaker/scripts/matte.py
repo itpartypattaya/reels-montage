@@ -274,8 +274,11 @@ class Local:
                 raise Fail(f"rembg did not finish in {round(limit)} s: a shorter span or --width 720")
             if r.returncode != 0:
                 raise Fail(f"rembg failed (code {r.returncode}): {(r.stderr or r.stdout).strip()[-600:]}")
-            if not any(res.glob("*.png")):
+            got, want = len(list(res.glob("*.png"))), len(list(src.glob("*.jpg")))
+            if not got:
                 raise Fail("rembg produced no frames")
+            if got != want:  # the packing stops at the first missing number: the rest of the cut-out would be lost
+                raise Fail(f"rembg lost frames ({got} of {want}): try again")
             run([*nice, *pack_cmd(fps, ["-i", res / "%05d.png"], dst)])
         r = subprocess.run(local_media_args([sys.executable, "-c", BBOX, str(res)]), capture_output=True, text=True)
         if r.returncode != 0:

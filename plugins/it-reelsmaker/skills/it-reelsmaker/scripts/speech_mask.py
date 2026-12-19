@@ -60,12 +60,14 @@ def load_envs(path):
 
 
 def _analysis_wav(path):
-    """Is the WAV already the analysis format (mono 16-bit)? A narration's voice.wav (48 kHz stereo, cut_voice.py) is not:
+    """Is the WAV already the analysis format (mono 16-bit, 16 kHz)? Another rate is converted: at 22050 Hz a 10 ms window
+    is not a whole number of samples and the times drifted (0.13 s a minute), and the high band is weighed for 16 kHz
+    (review 2026-12-19). A narration's voice.wav (48 kHz stereo, cut_voice.py) is not:
     it goes through the same conversion as a video's sound (Codex review of PR #43)."""
     import wave
     try:
         with wave.open(path, "rb") as w:
-            return w.getnchannels() == 1 and w.getsampwidth() == 2
+            return w.getnchannels() == 1 and w.getsampwidth() == 2 and w.getframerate() == 16000
     except (wave.Error, OSError, EOFError):
         return False
 
@@ -442,6 +444,7 @@ def main():
         return
 
     ranges, report, residual = [], [], 0.0
+    stop = t0 + len(mask) * HOP  # the sound ends here: the room after the last word must not run past the file (cut.py refuses it)
     for s0, e0 in spans:
         segs = segments(mask, int((s0 - t0) / HOP), min(len(mask), int((e0 - t0) / HOP) + 1), t0)
         if not segs:
@@ -471,7 +474,7 @@ def main():
                 residual = max(residual, g1 - g0)
         pieces.append((cur_s, segs[-1][1] + 0.030))
         for p0, p1 in pieces:
-            p0, p1 = snap(max(0, p0), a.fps), snap(p1, a.fps)
+            p0, p1 = snap(max(0, p0), a.fps), min(snap(p1, a.fps), floor(stop * a.fps + 1e-6) / a.fps)
             if p1 - p0 > 1 / a.fps:
                 ranges.append((round(p0, 3), round(p1, 3)))
         residual = max(residual, keep)

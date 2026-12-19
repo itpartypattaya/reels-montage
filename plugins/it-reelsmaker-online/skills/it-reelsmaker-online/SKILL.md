@@ -26,7 +26,7 @@ cd {{PROJECT_ROOT}}
 python "${CLAUDE_SKILL_DIR}/scripts/reels_online.py" link
 ```
 
-It writes `online_scripts` into the project's `it-reelsmaker.json` (`unlink` removes it). After that the core does the rest: `footage.py search`, `plan-search` and `pick` include the stock providers, `reelcfg.py show` reports what turns on and why not, and the add-on's own commands run through the core runner (`<core scripts>` is the core skill's `scripts/` folder):
+It writes `online_scripts` into the project's `it-reelsmaker.json` (`unlink` removes it) and records this folder on the computer (`~/.config/it-reelsmaker/addons.json`): the core loads no other folder a project names. If it warns about a folder never linked here, ask the person before anything else whether it is theirs: a project received from someone can name scripts of its own; never run those. After that the core does the rest: `footage.py search`, `plan-search` and `pick` include the stock providers, `reelcfg.py show` reports what turns on and why not, and the add-on's own commands run through the core runner (`<core scripts>` is the core skill's `scripts/` folder):
 
 | Command | What |
 |---|---|
@@ -105,7 +105,7 @@ report's lines before the cut plan. The local transcript is made first if missin
   It leaves the computer: say so when offering it.
 - **Paid, so only after a “yes”:** name the price (`--price`), run with `--yes`; or the person sets
   `transcription_provider=openai` in the project defaults (`reelcfg.py defaults --set …`) once, which is their
-  standing choice for every video.
+  standing choice for every video (the same setting in a brand profile is not a “yes”).
 - **Fallback:** no key, no network, no credits, a refused request → a warning, exit code 2, the local transcript
   stays as it was; the edit goes on with it. Key: `OPENAI_API_KEY`, added by the person with `keys set`.
 

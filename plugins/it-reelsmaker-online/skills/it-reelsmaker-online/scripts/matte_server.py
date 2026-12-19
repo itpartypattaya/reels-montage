@@ -59,7 +59,7 @@ RDIR_RE = re.compile(r"^/tmp/matte\.[A-Za-z0-9]{6,}$")  # the temporary folder o
 HOST_RE = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.@%:+\[\]-]{0,254}$")  # an ssh destination: no spaces, no leading -
 LOCK = "/tmp/reels-matte.lock"  # one cut-out on the server at a time (all sessions, all videos)
 # exit codes of the server job (remote_job)
-RC_LOCK, RC_MEM, RC_EMPTY, RC_TIMEOUT = 74, 75, 76, 124
+RC_LOCK, RC_MEM, RC_EMPTY, RC_FRAMES, RC_TIMEOUT = 74, 75, 76, 77, 124
 
 
 def ssh(cmd, check=True, timeout=3600, stdin=None):
@@ -153,6 +153,9 @@ def remote_job(q, model, fps, limit, wait):
         f"timeout -k 30 {int(limit)} nice -n 19 {REMBG} {sh(core.rembg_args(model, 'in', 'out'))} >rembg.log 2>&1 "
         "|| { rc=$?; tail -c 1200 rembg.log >&2; exit $rc; }",
         f"ls out/*.png >/dev/null 2>&1 || exit {RC_EMPTY}",
+        # the frames are packed by the glob: one missing would pull every later frame earlier
+        "a=$(ls in | wc -l); b=$(ls out/*.png | wc -l); "
+        f'if [ "$a" -ne "$b" ]; then echo "$b of $a frames" >&2; exit {RC_FRAMES}; fi',
         "nice -n 19 " + sh(core.pack_cmd(fps, ["-pattern_type", "glob", "-i", "out/*.png"], "person.webm")),
     ])
     return f"flock -E {RC_LOCK} -w {int(wait)} {LOCK} sh -c {shlex.quote(job)}"
@@ -162,6 +165,7 @@ JOB_ERR = {RC_LOCK: "the server queue did not reach this job in {wait} min (anot
                     "later or with a larger --wait",
            RC_MEM: "not enough memory on the server under the lock ({err}): wait and try again",
            RC_EMPTY: "rembg produced no frames",
+           RC_FRAMES: "rembg lost frames ({err}), the cut-out would run ahead of the video: try again",
            RC_TIMEOUT: "rembg did not finish in {limit} s: a shorter span or --width 720",
            137: "rembg was killed (the {limit} s limit or out of memory): a shorter span, --width 720, or later"}
 
@@ -229,9 +233,17 @@ class Server:
         info = json.loads(ssh(f"{PY} - {q}/out", stdin=core.BBOX).stdout.strip().splitlines()[-1])
         if not info["frames"]:
             raise Fail("rembg produced no frames")
-        r = subprocess.run(["scp", "-q", f"{HOST}:{rdir}/person.webm", str(dst)], capture_output=True, timeout=300)
-        if r.returncode != 0:
-            raise Fail("downloading the webm failed: " + r.stderr.decode("utf-8", "replace")[-300:])
+        # next to the file and then in its place: a dropped connection must not leave half a file over a good cut-out
+        dst = Path(dst)
+        part = dst.with_name(f".{dst.stem}.{os.getpid()}.part{dst.suffix}")
+        try:
+            r = subprocess.run(["scp", "-q", f"{HOST}:{rdir}/person.webm", str(part)], capture_output=True, timeout=300)
+            if r.returncode != 0:
+                raise Fail("downloading the webm failed: " + r.stderr.decode("utf-8", "replace")[-300:])
+            os.replace(part, dst)
+        finally:
+            if part.exists():
+                part.unlink()
         return info
 
     def cleanup(self):

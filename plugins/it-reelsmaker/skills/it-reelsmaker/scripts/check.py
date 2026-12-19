@@ -17,7 +17,7 @@ import argparse, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import edit_dir, project_root, utf8_stdio
+from reels_common import edit_dir, load_json, project_root, utf8_stdio
 
 HERE = Path(__file__).resolve().parent
 SHEET_FRAMES = 12  # 6 x 2, as the contact sheet of SKILL.md step 9
@@ -63,6 +63,20 @@ def contact_sheet(render, out):
     return "contact sheet", "ok" if r.returncode == 0 and out.is_file() else "FAIL"
 
 
+def staged(e, given):
+    """The props the board, the text check and the render read against the files they were staged from."""
+    from vp_core import load_plan, staged_key
+    props = load_json(Path(given) if given else e / "reelkit-props.json")
+    if not isinstance(props, dict) or not props.get("staged"):  # no stage yet (the board says so), or an older one
+        return "staged props", "ok"
+    if props["staged"] == staged_key(e, load_plan(e)):
+        return "staged props", "ok"
+    print(f"\n=== staged props: the subtitles, the plan, the settings or the rough cut changed after the last stage: the render "
+          f"would show the old ones. Stage again: visual_plan.py stage edit/{e.name} --remotion <project> --props "
+          f"{(Path(given) if given else e / 'reelkit-props.json').as_posix()}", flush=True)
+    return "staged props", "FAIL"
+
+
 def main():
     utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -89,6 +103,7 @@ def main():
     else:
         opts = sum(([f"--{k}", v] for k, v in (("props", a.props), ("remotion", a.remotion), ("comp", a.comp)) if v), [])
         results.append(step("plan check", [py, HERE / "visual_plan.py", "validate", e]))
+        results.append(staged(e, a.props))
         results.append(step("storyboard sheet", [py, HERE / "board.py", e, *opts]
                             + (["--shots"] if a.shots else []) + (["--transitions"] if a.transitions else []),
                             empty=NO_GRAPHICS))

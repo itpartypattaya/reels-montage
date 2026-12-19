@@ -207,7 +207,11 @@ def load_mask(wav, start=None, end=None):
     mask = sm.speech_mask(sdb, thr, vl=vl)
     quiet = [x < thr and not (mask[k] and vl and vl[k]) for k, x in enumerate(envelope)]
     pad = int(round(t0 / sm.HOP))
-    return [False] * pad + mask, [True] * pad + quiet, sm.HOP
+    # outside the stretch that was read nothing is known: it is not silence and not the file's end. A phrase running on
+    # past the read stretch got a "clean" end in the middle of a word (review 2026-12-19)
+    if end is not None and t0 + len(mask) * sm.HOP >= end - sm.HOP / 2:  # the read stopped at `end`, not at the file's end
+        mask, quiet = mask + [False], quiet + [False]
+    return [False] * pad + mask, [False] * pad + quiet, sm.HOP
 
 
 def clean_before(quiet, i, need):
@@ -663,8 +667,10 @@ def transcript_of(e, given=None, source=None):
                  + "; ".join(f"{k} ({p.relative_to(e).as_posix() if p.is_relative_to(e) else p}"
                              f"{'' if p.exists() else ', not transcribed yet'})" for k, p in srcs.items())
                  + ". Two cameras: run it per source, or on the main angle")
-    skip = (".local.json", ".raw.json", ".prev.json")
-    cands = sorted(f for f in (e / "transcripts").glob("*.json") if not f.name.endswith(skip)) \
+    # the copies other steps leave next to a transcript: <stem>.presplice-2.json (transcribe.py splice), .prev-2.json,
+    # .local.json, .raw.json and .check.json (the add-on). One splice, and this read as a second camera (2026-12-19)
+    skip = re.compile(r"\.(local|raw|check|prev(-\d+)?|presplice(-\d+)?)\.json$")
+    cands = sorted(f for f in (e / "transcripts").glob("*.json") if not skip.search(f.name)) \
         if (e / "transcripts").is_dir() else []
     if len(cands) > 1:
         sys.exit(f"{len(cands)} transcripts in {e / 'transcripts'}: name one with --transcript F: "
@@ -684,7 +690,7 @@ def cmd_suggest(a):
                                           and str(w.get("text", "")).strip()]))
     if not words:
         sys.exit(f"{tp}: no words")
-    stem = Path(str(doc.get("source") or tp.stem)).stem
+    stem = Path(str(doc["source"])).stem if doc.get("source") else tp.stem  # "interview.v2" has no extension to drop
     wav = Path(a.audio) if a.audio else next((p for p in (e / f"audio16k-{stem}.wav", e / "audio16k.wav") if p.exists()), None)
     win = None
     if a.start is not None or a.end is not None:

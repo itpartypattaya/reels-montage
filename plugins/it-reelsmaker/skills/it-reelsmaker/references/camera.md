@@ -6,9 +6,9 @@ The two helpers that keep a Remotion edit stable when the cut changes. The rules
 
 The camera is `{ z, cx, cy }`: the scale and the frame point that ends up in the center. Shots are listed in **source time** and converted with `at(src)`, so a speed change in `cut.py` breaks nothing:
 ```ts
-// file: source file (multicamera: the segment has a src field); seg: segment number, if that second appears in the video twice
+// file: the source's key in cut.json (multicamera: the segment's source field); seg: segment number, if that second appears in the video twice
 const at = (src: number, file?: string, seg?: number) => {
-  const pool = SEGS.filter((g) => (file === undefined || g.src === file) && (seg === undefined || g.i === seg));
+  const pool = SEGS.filter((g) => (file === undefined || g.source === file) && (seg === undefined || g.i === seg));
   const hit = pool.filter((g) => src >= g.src_start - 0.001 && src <= g.src_end + 0.001);
   if (hit.length === 0) throw new Error(`at(${src}): this second was cut out, or wrong source file`);
   if (hit.length > 1) throw new Error(`at(${src}): this second is in several segments — pass seg`);

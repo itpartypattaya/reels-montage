@@ -163,7 +163,7 @@ def scan(dirs, depth=3):
             ext, name = p.suffix.lower(), p.name
             if ext in (".ttf", ".otf", ".woff", ".woff2"):
                 found["fonts"].append(p)
-            elif ext == ".cube" or (ext == ".png" and re.search(r"hald|lut", name, re.I)):
+            elif ext == ".cube" or (ext == ".png" and re.search(r"(?<![a-z])(hald|lut)(?![a-z])", name, re.I)):
                 found["lut"].append(p)
             elif ext in (".png", ".svg", ".webp", ".jpg", ".jpeg") and (LOGO_RE.search(name) or d.name.endswith("-brand")):
                 found["logos"].append(p)
@@ -237,7 +237,7 @@ def cmd_show(a):
     for name, k, need, ok in color_checks(c):
         print(f"  contrast {name}: {k} {'ok' if ok else f'< {need}: POOR readability'}")
     f = b.get("fonts", {})
-    print("  fonts: " + ", ".join(f"{r} {v.get('family')} ({v.get('source')})" for r, v in f.items()))
+    print("  fonts: " + ", ".join(f"{r} {v.get('family')} ({v.get('source')})" for r, v in f.items() if isinstance(v, dict)))
     for k, v in (b.get("logos") or {}).items():
         p = brand_file(v, d)
         print(f"  logo {k}: {v} {'✓' if p else '✗ NOT FOUND'}")
@@ -414,7 +414,10 @@ def logo_role(p, taken=None, role=None):
                 mark = 0.75 <= w / h <= 1.33
             except Exception:
                 pass
-        role = ("mark_" if mark else "") + (tone or "file")
+        if not tone:  # an SVG, or no Pillow: "file" was a role the kit does not draw, the logo was silently left out
+            warn(f"{Path(p).name}: cannot tell a light logo from a dark one; taken as on_dark (over video and dark fields). "
+                 f"A dark logo: brand.py logo ... --role on_light")
+        role = ("mark_" if mark else "") + (tone or "on_dark")
     if taken is not None and role in taken:
         role = f"{role}_{len(taken)}"
     return role
@@ -719,6 +722,8 @@ def cmd_stage(a):
         logos[k] = f"brands/{a.slug}/{p.name}"
     fonts = {}
     for role, f in (b.get("fonts") or {}).items():
+        if not isinstance(f, dict):  # "serif": null, as in the template: the kit takes the heading font
+            continue
         f = dict(f)
         if f.get("source") == "local":
             for key in ("files", "italic"):  # italic: italic files, the font loader registers them as style: italic
@@ -843,7 +848,7 @@ def stage_mascot(slug, d, b, rem, pub):
 
 
 def cmd_mascot(a):
-    """brand.json -> mascot: a drawn module in the Remotion project, a PNG atlas (mascot.py atlas), or none."""
+    """brand.json -> mascot: a drawn module in the Remotion project, a PNG atlas (mascot_atlas.py atlas), or none."""
     if a.off:
         with editing_brand(a.slug) as (d, b):
             b.pop("mascot", None)
@@ -878,7 +883,7 @@ def cmd_mascot(a):
         r = json.loads(rig.read_text(encoding="utf-8"))
         r["box"], r["anchor"], r["poses"]["neutral"]  # noqa: B018 - the contract's required fields
     except (ValueError, KeyError, TypeError):
-        sys.exit(f"{rig}: not a mascot rig (box, anchor, poses.neutral; mascot.py atlas writes it)")
+        sys.exit(f"{rig}: not a mascot rig (box, anchor, poses.neutral; mascot_atlas.py atlas writes it)")
     try:
         value = rig.resolve().relative_to(d.resolve()).as_posix()
     except ValueError:
@@ -930,7 +935,7 @@ def main():
     p.add_argument("slug")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--drawn", metavar="COMPONENT", help="its .tsx in the Remotion project, e.g. src/mascot/Sprout.tsx")
-    g.add_argument("--atlas", metavar="RIG", help="rig.json in the brand folder (mascot.py atlas writes it)")
+    g.add_argument("--atlas", metavar="RIG", help="rig.json in the brand folder (mascot_atlas.py atlas writes it)")
     g.add_argument("--off", action="store_true", help="no mascot")
     p.add_argument("--remotion", help="the Remotion project (default: it-reelsmaker.json -> remotion_dir)")
     p.add_argument("--symmetric", action="store_true", help="the figure mirrors well (point_right drawn as point_left mirrored)")

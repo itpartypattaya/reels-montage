@@ -89,7 +89,10 @@ def cmd_index(a):
                     if isinstance(side.get(k), str):
                         side[k] = [x.strip() for x in side[k].split(",") if x.strip()]
             elif p.with_suffix(".txt").exists():
-                side = {"description": p.with_suffix(".txt").read_text(encoding="utf-8").strip()}
+                try:
+                    side = {"description": p.with_suffix(".txt").read_text(encoding="utf-8-sig").strip()}
+                except UnicodeDecodeError:  # an old Notepad's encoding: one note must not stop the whole index
+                    warn(f"{p.with_suffix('.txt').name}: not UTF-8 text, the description is skipped; save it as UTF-8")
             scanned.append((p, kind, info, w, h, alpha, side))
     # 2) the merge into the index runs under the lock, on the fresh file (memes.py change edits from another run are kept)
     with editing_json(index_path(project), {}) as idx:

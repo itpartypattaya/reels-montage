@@ -73,7 +73,7 @@ def geometry(brand, bdir):
         p = brand_file(m.get("rig"), bdir) if m.get("rig") and bdir else None
         src = load_json(p, None) if p else None
         if not isinstance(src, dict):
-            return None, f"the brand's mascot atlas {m.get('rig')} is not readable (mascot.py atlas writes it)"
+            return None, f"the brand's mascot atlas {m.get('rig')} is not readable (mascot_atlas.py atlas writes it)"
         src = {"box": src.get("box"), "anchor": src.get("anchor"), "poses": list((src.get("poses") or {}).keys()),
                "symmetric": src.get("symmetric")}
     try:
@@ -107,8 +107,10 @@ def substitute(pose, geo):
 
 def voice_track(e):
     """The track the viewer hears, on the edit's timeline: voice.wav (scenes over a recorded narration), else the rough
-    cut's own audio (final.mp4, which stage copies to public/<id>/video.mp4)."""
-    for name in ("voice.wav", "final.mp4"):
+    cut's own audio (final.mp4, which stage copies to public/<id>/video.mp4). When an earlier cut left the other one
+    here, captions.json tells which is the current one: only a narration cut writes "voice" into it."""
+    cap = load_json(Path(e) / "captions.json") or {}
+    for name in ("final.mp4", "voice.wav") if cap.get("words") and not cap.get("voice") else ("voice.wav", "final.mp4"):
         if (Path(e) / name).is_file():
             return Path(e) / name
     return None
@@ -189,6 +191,12 @@ def full_scenes(plan, t0, t1):
             and i.get("type") != "cover" and i.get("mode") == "full" and i["start"] < t1 and i["start"] + i["dur"] > t0]
 
 
+def facing_of(m, geo):
+    """1 or -1. A picture that is not symmetric is never mirrored by the kit (AtlasMascot turns it back), so -1 only moved
+    the box the plan checks away from the figure (review 2026-12-19)."""
+    return -1 if m.get("facing") == -1 and (geo.get("kind") != "atlas" or geo.get("symmetric")) else 1
+
+
 def placement(m, geo, band, safe, under_full=False):
     """-> (x, y, scale) of the anchor: the plan's own, else the lower left above the subtitle band (or above the UI
     zone with no subtitles), as tall as the room allows up to DEFAULT_H. under_full: full scenes share the frame with
@@ -204,7 +212,7 @@ def placement(m, geo, band, safe, under_full=False):
             room = min(room, bottom - (FULL_TEXT_TOP + FULL_TEXT_MIN + SCENE_GAP) - 2)
         sc = max(0.1, min(room / bh, (W / 2 - left) / bw))
         sc = math.floor(sc * 1000) / 1000 if under_full else round(sc, 3)
-    x = m.get("x") if m.get("x") is not None else math.ceil(left + (ax if m.get("facing", 1) == 1 else bw - ax) * sc)
+    x = m.get("x") if m.get("x") is not None else math.ceil(left + (ax if facing_of(m, geo) == 1 else bw - ax) * sc)
     y = m.get("y") if m.get("y") is not None else math.floor(bottom - (bh - ay) * sc)
     return x, y, float(sc)
 
@@ -371,7 +379,7 @@ def frames_of(m, plan, s, geo, opens, fps, speaks=None, wides=None):
     t0, t1 = span(m, plan)
     f0, f1 = jround(t0 * fps), jround(t1 * fps)
     ch = changes(m, geo)
-    facing = -1 if m.get("facing") == -1 else 1
+    facing = facing_of(m, geo)
     sp = speaks if speaks is not None else speaking(m, plan, len(opens) / float(fps))
     start, _ = substitute("neutral", geo)
     seen, last_pic = [], (start, False)
@@ -516,7 +524,7 @@ def issues(e, plan, s, doc, brand, bdir, fps=30):
     safe = ui_safe_of(s, doc)
     fulls = full_scenes(plan, t0, t1)
     x, y, sc = placement(m, geo, band, safe, bool(fulls))
-    facing = -1 if m.get("facing") == -1 else 1
+    facing = facing_of(m, geo)
     r = union([rect(x, y, sc, geo, facing)] + ([rect(x, y, sc, geo, -facing)] if any(c[3] for c in ch) else []))
     # r is rounded outward to whole pixels: a pixel of rounding is not a collision
     sides = [n for n, bad in (("left", r[0] + 1 < safe["left"]), ("top", r[1] + 1 < safe["top"]),
@@ -607,7 +615,7 @@ def props_of(e, plan, s, doc, brand, bdir, staged, fps=30, rem=None):
     band = subtitle_band(plan, s, doc)
     t0, t1 = span(m, plan)
     x, y, sc = placement(m, geo, band, ui_safe_of(s, doc), bool(full_scenes(plan, t0, t1)))
-    facing = -1 if m.get("facing") == -1 else 1
+    facing = facing_of(m, geo)
     out = {"kind": sm["kind"], "module": sm.get("module") or plan.get("brand"),
            **{k: sm[k] for k in ("rig", "atlas") if sm.get(k)},
            **({"rig": rig} if rig is not None else {}),

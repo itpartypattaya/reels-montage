@@ -2,6 +2,46 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.41.0
+
+A review of the whole plugin. Nothing here needs a change in your files; two things look different, they come first.
+
+- **The strength of a LUT is what the number says.** `lut_mix: 0.3` now means 30 % of the LUT; it used to give 70 %, and
+  0.99 gave almost none. A video with a LUT changes its color when you cut it again, also when you never set a
+  strength (the usual 0.6 looked like 40 % and is 60 % now). To keep the old look, set the rest of 1 (`0.4` for the
+  usual one). A LUT at full strength stays as it was.
+- **An add-on from a project you received is not run by itself.** A project's settings name the folder of the online
+  add-on, and the plugin ran whatever was there. Now it loads only an add-on installed beside it or linked on this
+  computer, and says so otherwise.
+- **Your recordings are not written over.** A voice recording that lay in the video's folder as `voice.wav`, a cutaway
+  named like the finished cut or like a source, a narration made twice: the cut now stops and names the file. Two
+  cameras with files of one name no longer share a transcript.
+- **A video that lost its voice does not get mastered.** When the render has no sound but the cut has speech, the master
+  stops (`--voice-removed` if you took the voice out on purpose).
+- **Series.** A replaced recording no longer leaves clips cut from the old one, corrections in a clip's transcript
+  survive a repeat of `extract`, and a sound-only recording is refused at the start, not after the transcript.
+- **Trial frames stay apart.** `kit.py render --frames` writes its own file instead of replacing the finished video.
+- **Sound stays on the picture.** Recordings whose sound starts later than the picture, WAV files at 22.05 kHz and
+  cuts at another speed no longer drift; a music pause and a “button” next to each other no longer leave a sound in the
+  silence.
+- **The plan follows a new cut.** Inserts placed by a phrase or by the beat of the music move with it; what stays at its
+  old second (hidden subtitles, zones, camera) is named. The check sees an outdated assembly before the render, designed
+  scenes left in the plan after you turned them off, a counter without a number, text under the subtitles, lists longer
+  than the card.
+- **Faces.** A face was noted up to 0.1 s before the frame it was on, so a change of angle could get the next person's
+  zone. After a new cut the plugin now says that the faces have to be measured again. A check of a moment without a
+  measurement is no longer “ok”, and a video without subtitles is not faulted for a chin in their place.
+- **Footage.** A damaged clip no longer hangs `picture.py scan`, and the part that did not decode is named. A search that
+  finds nothing no longer leaves the previous clip to pick; a pick that fails keeps the clip that was ready; picking
+  again with another `--start` keeps the chosen clip. Files with non-Latin names can be told apart on the contact sheet
+  (a list lies next to it). `describe` keeps an earlier `--exclude` (`--include` takes it back).
+- **Pointers.** A tracked label starts on its exact frame and is gone by the next shot when the object was lost before
+  it; a rough cut that is not 30 fps is refused with the way to fix it.
+- **Subtitles.** A translation stays with its speaker after a new cut; SRT files in Chinese, Japanese and Thai are split
+  into lines.
+- **Brand.** A logo without a raster picture is no longer taken for nothing, a file is taken for a LUT only by the whole
+  word in its name, `meme_size` of the brand works, and `--set field=null` really clears the field.
+
 ## 1.40.2
 
 - **Speech rate next to a price.** The measured pace of a segment with a number in digits came out a little slow:

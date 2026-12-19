@@ -43,13 +43,13 @@ window, centered; the camera works relative to the window center ((540, 960) for
 past the video's edge (reels_common.cam_fit, as the kit draws it). zones/check clip faces to the window (beyond its
 edge a face is not visible); --frame sets another window. audit checks a face cut by the window's sides.
 """
-import argparse, importlib.util, json, os, shutil, subprocess, sys, tempfile
+import argparse, hashlib, importlib.util, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (CHECK_MARGIN, FACE_MARGIN, READ_FRAME, SUB_BAND, SUB_MAX_TOP, edit_dir, framed_at, framed_view,
-                          load_json, probe, project_root, project_settings, run, save_json, ui_safe, utf8_stdio, warn)
-from pic_track import pic_shots, shot_at, source_changes  # noqa: E402
+from reels_common import (cam_fit, CHECK_MARGIN, FACE_MARGIN, READ_FRAME, SUB_BAND, SUB_MAX_TOP, edit_dir, framed_at, framed_view,
+                          load_json, probe, project_root, project_settings, run, save_json, ui_safe, utf8_stdio, warn, warn_once)
+from pic_track import pic_shots, picture_id, shot_at, source_changes  # noqa: E402
 
 W, H = 1080, 1920
 MODEL = None         # --model; otherwise it-reelsmaker.json -> face_model (model_path())
@@ -156,11 +156,12 @@ def grab_all(video, step, outdir, width=540, size=None):
     """Frames of the whole video every `step` seconds in one ffmpeg run (fast). size=(w, h): the source geometry
     without a crop (horizontal "framed"), otherwise a 9:16 vertical cover `width` wide."""
     outdir.mkdir(parents=True, exist_ok=True)
+    # round=up: sample k is the frame at k*step; rounded to the nearest it was one up to half a step later, across a cut
     if size:
-        vf = f"fps=1/{step},scale={size[0]}:{size[1]}"
+        vf = f"fps=1/{step}:round=up,scale={size[0]}:{size[1]}"
     else:
         h = round(width * 16 / 9)
-        vf = f"fps=1/{step},scale={width}:{h}:force_original_aspect_ratio=increase,crop={width}:{h}"
+        vf = f"fps=1/{step}:round=up,scale={width}:{h}:force_original_aspect_ratio=increase,crop={width}:{h}"
     run(["ffmpeg", "-v", "error", "-y", "-i", video, "-vf", vf, outdir / "%05d.png"])
     return sorted(outdir.glob("*.png"))
 
@@ -309,6 +310,16 @@ def to_screen(data, frame):
     return data
 
 
+def cut_mark(edit):
+    """Which picture the faces were measured on: the rough cut's pieces and picture shots, not its words or its sound
+    (a corrected subtitle or a levelled voice moves no face). None: no captions.json."""
+    cap = load_json(Path(edit) / "captions.json") or {}
+    if not cap.get("segments"):
+        return None
+    segs = [tuple(g.get(k) for k in ("source", "src_start", "src_end", "out_start", "out_dur")) for g in cap["segments"]]
+    return hashlib.sha1(repr((segs, picture_id(cap))).encode()).hexdigest()[:12]
+
+
 def load(edit, raw=False, frame=None):
     """The rough cut's faces.json in 1080x1920 screen coordinates; false faces discarded (an older file without the
     filter is filtered on reading). A measurement in source geometry is mapped into the window: frame (x, y, w, h)
@@ -316,6 +327,9 @@ def load(edit, raw=False, frame=None):
     data = load_json(Path(edit) / "faces.json")
     if not data or "samples" not in data:
         return data
+    if data.get("cut") and data["cut"] != cut_mark(edit):
+        warn_once(f"faces.json was measured on an earlier rough cut, its faces are at other seconds now: run "
+                  f"faces.py scan {Path(edit).name} again")
     if raw:
         unfilter(data)
     elif data.get("filter", {}).get("v") != FILTER_V:
@@ -461,6 +475,8 @@ def cmd_scan(a):
     if data is None:
         print("faces not measured (no model or OpenCV): check faces on frames by eye")
         return
+    if not a.video and cut_mark(e):
+        data["cut"] = cut_mark(e)
     save_json(e / "faces.json", data)
     n = sum(1 for s in data["samples"] if s["faces"])
     many = sum(1 for s in data["samples"] if len(s["faces"]) > 1)
@@ -526,6 +542,7 @@ def cmd_zones(a):
         sys.exit(f"no {e / 'faces.json'}; first run faces.py scan {a.edit}")
     sub = sub_band(e, a.sub)
     cam = parse_cam(a.cam)
+    cam = cam and list(cam_fit(*cam, view(data, frame)))  # as the kit clamps it: past the video's edge it never looks
     fr = window(data, frame)
     if fr:
         print(f"\"framed\" window {fr}: faces are clipped to the window, the camera is relative to its center")
@@ -580,7 +597,12 @@ def cmd_check(a):
         sys.exit(f"no {e / 'faces.json'}; first run faces.py scan {a.edit}")
     box = parse_box(a.box)
     cam = parse_cam(a.cam)
+    cam = cam and list(cam_fit(*cam, view(data, frame)))
     fr = window(data, frame)
+    if not any(a.start - 1e-6 <= s["t"] <= a.end + 1e-6 for s in data["samples"]):
+        print(f"✗ not checked: no face sample in {a.start:.2f}-{a.end:.2f} s (one every {data.get('step', 0.25):g} s): "
+              f"faces.py scan {a.edit} --step 0.1")
+        sys.exit(1)
     hits = [s["t"] for s in data["samples"] if a.start - 1e-6 <= s["t"] <= a.end + 1e-6
             for f in screen_faces(s["faces"], cam, fr) if inter(box, grow(f, MARGIN))]
     if hits:
@@ -684,6 +706,7 @@ def cmd_audit(a):
     sub = sub_band(e, a.sub, rendered=True)
     cap = load_json(e / "captions.json", {})
     plan = load_json(e / "visual_plan.json", {}) or {}
+    no_subs = a.no_subs or bool(plan.get("subtitles_off"))  # staged with --subtitles none: nothing to cover a face
     spoken = [(w["start"], w["end"]) for w in cap.get("words", [])]
     keep, hidden = audit_zones(plan)
     memes = [i for i in plan.get("inserts", []) if i.get("kind") == "meme" and i.get("box") and i.get("status") == "ready"]
@@ -702,7 +725,7 @@ def cmd_audit(a):
             fb = f[:4]
             talking = any(a0 - 0.1 <= t <= a1 + 0.3 for a0, a1 in spoken)
             subs_on = not any(h0 <= t < h1 for h0, h1 in hidden)  # a scene hid the subtitles (split/full/slogan)
-            if talking and subs_on and not a.no_subs and inter(fb, [0, sub[0], W, sub[1] - sub[0]]):
+            if talking and subs_on and not no_subs and inter(fb, [0, sub[0], W, sub[1] - sub[0]]):
                 add("face in the subtitle band (chin below their top)", t)
             for k in keep:
                 if k["start"] <= t <= k["end"] and inter(k["box"], grow(fb, CHECK_MARGIN)) and not own_face(k, fb):

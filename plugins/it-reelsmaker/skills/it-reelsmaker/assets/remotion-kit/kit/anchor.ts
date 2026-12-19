@@ -58,6 +58,9 @@ export const onGraphic = (shots: PictureShot[], t: number): boolean => picShotAt
 export const WHIP = 7; // frames
 export const WHIP_BLUR = 6; // px on screen at the whip's peak (camera.md), whatever the zoom
 export const DRIFT = 0.05; // the template's slow push-in per span when there is no camera
+// Python writes seconds rounded to a millisecond: a join on frame 32 (1.066667 s) is 1.067 there. Compared as is, the
+// camera of the shot before stayed on the new shot's first frame (review 2026-12-19)
+const MS = 6e-4;
 const FULL: Box = { x: 0, y: 0, w: 1080, h: 1920 };
 
 const unit = (t: number, a: number, b: number) => Math.min(1, Math.max(0, (t - a) / (b - a)));
@@ -81,7 +84,7 @@ const shotAt = (s: Shot, next: Shot | undefined, t: number, end: number, view?: 
 };
 export const cameraAt = (shots: Shot[], t: number, end: number, fps: number, view?: CamView): Cam => {
   let i = -1;
-  shots.forEach((s, k) => { if (s.t <= t + 1e-6) i = k; });
+  shots.forEach((s, k) => { if (s.t <= t + MS) i = k; });
   const win = view?.win ?? FULL;
   if (i < 0) return fitCamera(1, win.x + win.w / 2, win.y + win.h / 2, view);
   const cam = shotAt(shots[i], shots[i + 1], t, end, view);
@@ -96,7 +99,7 @@ export const cameraAt = (shots: Shot[], t: number, end: number, fps: number, vie
 /** The template's drift at second t (no camera): each span of the rough cut scales around the frame's center,
  *  1 → 1.05 on even spans and back on odd ones; past the last span, the last one. */
 export const driftZoom = (segments: DriftSegment[], t: number): number => {
-  const seg = segments.find((g) => t >= g.out_start && t < g.out_start + g.out_dur) ?? segments[segments.length - 1];
+  const seg = segments.find((g) => t >= g.out_start - MS && t < g.out_start + g.out_dur - MS) ?? segments[segments.length - 1];
   if (!seg || ownMotion(seg)) return 1; // a shot with its own move: one motion layer, no drift on it
   const k = unit(t, seg.out_start, seg.out_start + Math.max(1e-6, seg.out_dur));
   return seg.i % 2 === 0 ? 1 + DRIFT * k : 1 + DRIFT - DRIFT * k;

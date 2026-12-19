@@ -32,7 +32,7 @@ import argparse, fnmatch, json, os, re, shlex, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (REMOTION_LEFTOVERS, SETTINGS_FILE, SKILL, edit_dir, editing_json, is_project, probe,
+from reels_common import (REMOTION_LEFTOVERS, SETTINGS_FILE, SKILL, edit_dir, editing_json, is_project, load_json, probe,
                           project_root, remotion_leftovers, remotion_tmp, remove_tree, save_json, sweep_tmp, tmp_root,
                           utf8_stdio)
 
@@ -350,7 +350,15 @@ def cmd_render(a, still=False):
         out = Path(a.out).resolve() if a.out else e / "verify" / f"still-{a.comp}-{a.frame}.png"
         cmd = [npx(), "--no", "remotion", "still", a.comp, str(out), f"--props={props}", f"--frame={a.frame}"]
     else:
-        out = Path(a.out).resolve() if a.out else rem / "out" / f"{e.name}.mp4"
+        # a piece to look at (--frames, or the same in --extra) is not the video: its own file, and no render.json (it
+        # took the full render's name and place, and the cover and the master were made from one second: review 2026-12-19)
+        part = a.frames or next((m.group(1) for m in [re.search(r"--frames[= ](\S+)", a.extra or "")] if m), None)
+        full = rem / "out" / f"{e.name}.mp4"
+        out = Path(a.out).resolve() if a.out else \
+            full.with_name(f"{e.name}-frames-{re.sub(r'[^0-9]+', '-', part).strip('-')}.mp4") if part else full
+        rec = load_json(e / "render.json") or {}
+        if part and rec.get("ok") and rec.get("out") and Path(rec["out"]) == out:
+            sys.exit(f"--frames {part} would replace the full render {out}: give the piece another --out")
         cmd = [npx(), "--no", "remotion", "render", a.comp, str(out), f"--props={props}"]
         if a.concurrency:
             cmd.append(f"--concurrency={a.concurrency}")
@@ -384,6 +392,11 @@ def cmd_render(a, still=False):
         print(f"still: {out} (frame {a.frame}, {took:.0f} s)")
         return 0
     dur = probe(out).get("dur") if fresh else None
+    if part:
+        if code != 0 or not fresh or not dur:
+            sys.exit(f"the render of frames {part} failed (code {code}). Log {log}:\n{log_tail(log)}")
+        print(f"frames {part}: {out} — {dur:.2f} s, to look at; the full render and render.json are as they were")
+        return 0
     save_json(e / "render.json", {"out": str(out), "comp": a.comp, "props": str(props), "ok": bool(code == 0 and dur),
                                   "code": code, "seconds": round(took, 1), "duration": dur, "attempts": attempts,
                                   "at": time.strftime("%Y-%m-%d %H:%M:%S")})

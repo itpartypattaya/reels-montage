@@ -115,6 +115,9 @@ def load_plan(e):
     p = load_json(plan_path(e))
     if p is None:
         sys.exit(f"no plan: {plan_path(e)}; run visual_plan.py validate (a plain edit) or init (with inserts) first")
+    for i in p.get("inserts") or []:  # an id names files (inserts/<id>.mp4): "../final" would write over the rough cut
+        if not re.fullmatch(r"\w[\w.-]{0,63}", str(i.get("id") or "")) or ".." in str(i["id"]):
+            sys.exit(f"{plan_path(e)}: insert id {i.get('id')!r}: letters, digits, - and _ only")
     return p
 
 
@@ -135,6 +138,22 @@ def no_footage(plan):
 
 def format_label(plan):
     return {"scenes-voice": "'scenes + voice'", "silent": "'no speech'"}.get((plan or {}).get("format"), "'scenes only'")
+
+
+def staged_key(e, plan):
+    """What a stage was made from: the plan's inserts, the subtitles, the settings, the camera and the rough cut. Kept in
+    the props ("staged"); check.py compares it with the files as they are now: a word corrected after the stage passed the
+    preflight and the render still showed the old one (review 2026-12-19)."""
+    import hashlib
+    h = hashlib.sha1(repr((plan.get("format"), plan.get("inserts"), plan.get("mascot"))).encode("utf-8"))
+    lang = (plan.get("settings") or {}).get("subtitles_lang")
+    for name in ("captions.json", f"captions-{lang}.json" if lang else None, "reel.json", "camera.json"):
+        f = Path(e) / name if name else None
+        h.update(f.read_bytes() if f and f.is_file() else b"-")
+    for name in ("final.mp4", "voice.wav"):
+        f = Path(e) / name
+        h.update(str(f.stat().st_size if f.is_file() else None).encode())
+    return h.hexdigest()[:12]
 
 
 def ensure_plan(e):
@@ -361,6 +380,21 @@ def scene_hints(n, total, text, start, end, cuts, long_cuts):
     return out
 
 
+def pin_span(at, plan, cap):
+    """The first word of a span anchor (--at s04) as a word anchor, or None. Span numbers are positions: after a re-cut
+    s04 is another phrase, and the insert went with the number, not with its words (review 2026-12-19)."""
+    if not re.fullmatch(r"s\d+", str(at or "")):
+        return None
+    t0 = resolve_at(at, plan, cap)
+    words = [w for w in (cap or {}).get("words", []) if str(w.get("text", "")).strip()]
+    k = next((k for k, w in enumerate(words) if abs(float(w["start"]) - t0) < 0.011), None)
+    if k is None:
+        return None
+    plain = lambda t: re.sub(r"[^\w-]", "", unicodedata.normalize("NFKC", str(t)).lower().replace(_YO, _YE))  # noqa: E731
+    word = plain(words[k]["text"])
+    return f"word:{word}#{sum(1 for w in words[:k + 1] if plain(w['text']) == word)}" if word else None
+
+
 def resolve_at(at, plan, cap):
     if re.fullmatch(r"s\d+", at):
         seg = next((g for g in plan["segments"] if g["id"] == at), None)
@@ -424,6 +458,19 @@ def find_spoken(text, cap, near=None, window=None):
             t0, t1 = words[toks[i][1]]["start"], words[toks[i + n - 1][1]]["end"]
             if window is None or window[0] - 1e-6 <= t0 <= window[1] + 1e-6:
                 hits.append((t0, t1))
+    if q and not hits and any(w.get("glue") for w in words):
+        # a translation in a script without spaces: its words are marked with | and shown glued, so the quote reads as one
+        # long word and matched nothing (review 2026-12-19). Compared as characters, from a word's start to a word's end
+        line, at = "".join(seq), [0]
+        for t in seq:
+            at.append(at[-1] + len(t))
+        want, i = "".join(q), -1
+        while (i := line.find(want, i + 1)) >= 0:
+            if i in at and i + len(want) in at:
+                t0, t1 = words[toks[at.index(i)][1]]["start"], words[toks[at.index(i + len(want)) - 1][1]]["end"]
+                best = len(q)
+                if window is None or window[0] - 1e-6 <= t0 <= window[1] + 1e-6:
+                    hits.append((t0, t1))
     if near is not None:
         hits.sort(key=lambda h: abs(h[0] - near))
     return hits, best

@@ -8,7 +8,7 @@ exit code 0: the edit continues with what there is.
 
     python scripts/footage.py providers [--edit edit/<id>]           # which sources are available, and why not
     python scripts/footage.py index [--dir footage ...]              # index of the project's videos + contact sheets for descriptions
-    python scripts/footage.py describe IMG_4821.MOV "wide shot, a person at a desk" [--tags office,desk] [--exclude]
+    python scripts/footage.py describe IMG_4821.MOV "wide shot, a person at a desk" [--tags office,desk] [--exclude | --include]
     python scripts/footage.py search "pool view balcony" [--edit edit/<id>] [--providers project,local] [--limit 6]
     python scripts/footage.py plan-search edit/<id> [--retry] [--insert b01 --query "pool view"]   # candidates for every B-roll insert, by source priority
     python scripts/footage.py pick edit/<id> b01 [--candidate 0] [--in 2.0] [--lut brand] [--no-look] [--yes]   # fetch/take + prepare -> ready
@@ -43,7 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reels_common import (IMAGE_EXT, PHOTO_EXT, VIDEO_EXT, UnreadablePhoto, brand_file, edit_dir, editing_json, effective, library_dirs, load_config,
-                          load_json, online, photo_input, probe, project_root, rel, run, save_json, score,
+                          load_json, online, photo_input, probe, project_root, rel, run, save_json, save_text, score,
                           photo_file, upright_image, upright_size, utf8_stdio, warn)
 from cut import extract_path, load_cut, look_chain, lut_inputs
 from pic_track import MOVES  # a picture shot's own motion (cut.json picture)
@@ -150,10 +150,11 @@ class ProjectProvider(Provider):
         main = set()
         edl = load_json(o["edit"] / "edl.json", {}) if o.get("edit") else {}
         for v in list((edl.get("sources") or {}).values()) + list((edl.get("picture_sources") or {}).values()):
-            main.add(Path(v).name.lower())
+            # by the path: another camera's 001.mp4 is not this one; by the name only when the recorded path is gone (moved)
+            main.add(_key(root / v) if (root / v).exists() else Path(v).name.lower())
         # finished renders (<brand>-<slug>-YYYY-MM-DD[-master].mp4) are not sources
         render = re.compile(r"\d{4}-\d{2}-\d{2}(-master)?\.mp4$", re.I)
-        keep = [p for p in out if p.name.lower() not in main and not render.search(p.name)]
+        keep = [p for p in out if _key(p) not in main and p.name.lower() not in main and not render.search(p.name)]
         seen = {_key(p) for p in keep}
         return keep + [p for k, (p, _) in extras.items() if k not in seen]
 
@@ -298,6 +299,10 @@ def safe_search(name, query, o):
         # --min-dur for every source: the online ones ask the service, the project and the libraries returned videos
         # shorter than asked, and the insert failed later (review 2026-11-17 #23); a photo holds any length
         need = o.get("min_dur") or 0
+        if need:  # a library without a catalog and a file not in the index have no length yet
+            for c in res:
+                if not c.get("dur") and c.get("path") and Path(c["path"]).suffix.lower() in VIDEO_EXT:
+                    c["dur"] = probe(c["path"]).get("dur")
         res = [c for c in res if not (need and c.get("dur") and c["dur"] < need
                                       and not (c.get("path") and Path(c["path"]).suffix.lower() in PHOTO_EXT))]
         return sorted(res, key=lambda c: -c["score"])
@@ -367,7 +372,8 @@ def cmd_index(a):
     o = context(None)
     files = ProjectProvider().files({**o, "edit": None})
     if a.dir:
-        files = [p for d in a.dir for p in (project / d).rglob("*") if p.suffix.lower() in VIDEO_EXT | PHOTO_EXT]
+        files = [p for d in a.dir for p in (project / d).rglob("*") if p.suffix.lower() in VIDEO_EXT | PHOTO_EXT
+                 and "_footage_index" not in p.parts]  # the contact sheets of the run before are not footage
     idxf = project / "footage_index.json"
     sheet_dir = project / "_footage_index"
     sheet_dir.mkdir(exist_ok=True)
@@ -393,7 +399,10 @@ def cmd_index(a):
                 strip.paste(im, (k * T, 0))
             except Exception:
                 pass
-        d.text((4, strip.height - 16), f"{n}: {r} {info.get('w')}x{info.get('h')} {meta['dur']}s", fill=(255, 255, 0))
+        # the default font has Latin letters only: another name is an error in an old Pillow and empty boxes in a new one,
+        # so the sheet shows the number and sheet-NN.txt names the file
+        label = re.sub(r"[^\x20-\x7e]+", "?", f"{n}: {r} {info.get('w')}x{info.get('h')} {meta['dur']}s")
+        d.text((4, strip.height - 16), label, fill=(255, 255, 0))
         rows.append(strip)
     tmp.unlink(missing_ok=True)
     with editing_json(idxf, {}) as idx:  # descriptions written by a parallel describe are not lost
@@ -404,7 +413,7 @@ def cmd_index(a):
             cur.setdefault("tags", [])
             cur.setdefault("exclude", False)
     # 13 files made 3 sheets, 5 make 1: the 2 left over showed files no longer there (review 2026-11-17 #26)
-    for old in sheet_dir.glob(f"{prefix}sheet-*.jpg"):
+    for old in [*sheet_dir.glob(f"{prefix}sheet-*.jpg"), *sheet_dir.glob(f"{prefix}sheet-*.txt")]:
         old.unlink()
     for page in range(0, len(rows), 6):
         chunk = rows[page:page + 6]
@@ -412,8 +421,11 @@ def cmd_index(a):
         for k, im in enumerate(chunk):
             sheet.paste(im, ((k % 2) * im.width, (k // 2) * im.height))
         sheet.save(sheet_dir / f"{prefix}sheet-{page // 6:02d}.jpg", quality=80)
-    print(f"{idxf}: {len(files)} files; contact sheets: {sheet_dir}/{prefix}sheet-*.jpg. Look at them and describe: "
-          f"footage.py describe <path> \"what is in the frame\" [--tags ...] [--exclude]")
+        save_text(sheet_dir / f"{prefix}sheet-{page // 6:02d}.txt",
+                  "".join(f"{k}\t{r}\n" for k, r in list(enumerate(facts))[page:page + 6]))
+    print(f"{idxf}: {len(files)} files; contact sheets: {sheet_dir}/{prefix}sheet-*.jpg (the names by number: "
+          f"the .txt next to each). Look at them and describe: "
+          f"footage.py describe <path> \"what is in the frame\" [--tags ...] [--exclude | --include]")
 
 
 def cmd_describe(a):
@@ -431,7 +443,8 @@ def cmd_describe(a):
         idx[ref_id]["description"] = a.text
         if a.tags:
             idx[ref_id]["tags"] = [t.strip() for t in a.tags.split(",") if t.strip()]
-        idx[ref_id]["exclude"] = bool(a.exclude)
+        if a.exclude or a.include:  # a better description alone does not bring an excluded file back
+            idx[ref_id]["exclude"] = bool(a.exclude)
     print(f"{ref_id}: {a.text}")
 
 
@@ -440,14 +453,17 @@ def cmd_search(a):
     o["min_dur"] = a.min_dur
     names = a.providers.split(",") if a.providers else order(o)
     if not names:
-        print("B-roll is off or there is no source: no insert needed, keep the main footage")
+        print("B-roll is off or there is no source: no insert needed, keep the main footage", file=sys.stderr if a.json else sys.stdout)
+        if a.json:
+            print("[]")
         return
     allc = []
     for n in names:
         res = safe_search(n, a.query, o)
         allc += res[:a.limit]
-        print(f"{n}: {len(res)}")
-        show(res, a.limit)
+        if not a.json:  # with --json the output is the JSON alone
+            print(f"{n}: {len(res)}")
+            show(res, a.limit)
     if a.json:
         print(json.dumps(allc, ensure_ascii=False, indent=1))
 
@@ -482,8 +498,9 @@ def cmd_plan_search(a):
         was = i["status"]
         if a.query:
             i["query"] = a.query
-        src = i["source"]
-        want = [src] if src in ("project", "local") else \
+        src = "auto" if i["source"] == i.get("auto_source") else i["source"]  # found by an earlier automatic search
+        on = {"project": o["eff"].get("project_footage"), "local": o["eff"].get("local_footage")}
+        want = ([src] if on[src] else []) if src in on else \
             [n for n in names if n not in ("project", "local")] if src == "online" else \
             [] if src == "generated" else names
         # the same scoring as `search`: the share of the QUERY's words found (T5: the long "what" + "query" diluted the
@@ -501,9 +518,13 @@ def cmd_plan_search(a):
                     break
             if found:
                 break
+        i.pop("candidates", None)  # what an earlier search found is not what is asked for now: pick must not take it
+        i.pop("candidate", None)
         if found:
             i["candidates"], i["candidate"] = found, found[0]
             i["source"] = "online" if used not in ("project", "local") else used
+            if src == "auto":
+                i["auto_source"] = i["source"]
             i["status"], i["fallback"] = "planned", i.get("fallback") if was == "planned" else "main footage"
             print(f"{i['id']}: {used}: {len(found)} candidates, best: {found[0]['title'][:60]} ({found[0]['score']})")
         elif src in ("auto", "generated") and (o["eff"].get("generated_code") or o["eff"].get("generated_prompts")):
@@ -521,7 +542,7 @@ def cmd_plan_search(a):
             print(f"  to try again: describe the footage (footage.py describe <file> \"...\", or \"what\" in a cut.json "
                   f"extract), then footage.py plan-search {a.edit} --retry; other words: footage.py plan-search "
                   f"{a.edit} --insert {i['id']} --query \"...\"")
-        put_insert(e, i, ("candidates", "candidate", "source", "status", "gen", "fallback", "query"),
+        put_insert(e, i, ("candidates", "candidate", "source", "status", "gen", "fallback", "query", "auto_source"),
                    when=lambda cur, was=was: cur.get("status") == was and not cur.get("file"))
 
 
@@ -529,7 +550,7 @@ def lut_chain(lut, strength):
     if not lut:
         return None
     s = max(0.0, min(1.0, strength))
-    return f"split[a][b];[b][1:v]haldclut[l];[a][l]blend=all_mode=normal:all_opacity={s:.2f}" if s < 0.999 else "[0:v][1:v]haldclut"
+    return f"split[a][b];[b][1:v]haldclut[l];[l][a]blend=all_mode=normal:all_opacity={s:.2f}" if s < 0.999 else "[0:v][1:v]haldclut"
 
 
 class ShortSource(ValueError):
@@ -569,8 +590,11 @@ def prepare(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=1.0, 
     photo_move.plan(). A photo is always taken upright by its EXIF tag (reels_common.photo_input)."""
     if strict:
         return prepare_shot(src, out, dur, start, fit, focus, speed, look, size, fps, move or "none", roi)
-    src, out = Path(src), Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    src, dest = Path(src), Path(out)
+    if not speed > 0:
+        raise ValueError(f"speed {speed:g}: it must be above 0")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    out = dest.with_name(f".{dest.stem}.{os.getpid()}.tmp{dest.suffix}")  # the clip already there stays until this one is whole
     src = readable_photo(src)
     is_img = src.suffix.lower() in IMAGE_EXT
     fx, fy = (max(0.0, min(1.0, float(v))) for v in focus)
@@ -596,6 +620,7 @@ def prepare(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=1.0, 
             if start >= src_dur - 0.05:
                 raise ShortSource(f"{src.name}: --in {start:.2f} s is past the end of the file ({src_dur:.2f} s)")
             avail = (src_dur - start) / speed
+            pad = 0.1 if avail < dur + 0.1 else 0.0  # a frame lost at the end is repeated, or the insert ends a frame early
             if avail + 1 / 30 < dur:
                 short = dur - avail
                 if short > MAX_PAD_S:
@@ -624,14 +649,17 @@ def prepare(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=1.0, 
         inputs += ["-i", lut]
     else:
         filt = head + ",setsar=1[v0];[v0]format=yuv420p[v]"
-    run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", filt, "-map", "[v]", "-an",
-         "-frames:v", str(n), "-r", "30", "-c:v", "libx264", "-preset", "medium", "-crf", "17",
-         "-movflags", "+faststart", out])
-    info = probe(out)
-    if not info.get("dur") or info["dur"] + 0.05 < dur:
+    try:
+        run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", filt, "-map", "[v]", "-an",
+             "-frames:v", str(n), "-r", "30", "-c:v", "libx264", "-preset", "medium", "-crf", "17",
+             "-movflags", "+faststart", out])
+        info = probe(out)
+        if not info.get("dur") or info["dur"] + 0.5 / 30 < n / 30:
+            raise ShortSource(f"{dest.name}: {info.get('dur') or 0:.2f} s after preparing instead of {dur} s: "
+                              f"take other footage or a smaller --in")
+        os.replace(out, dest)
+    finally:
         out.unlink(missing_ok=True)
-        raise ShortSource(f"{out.name}: {info.get('dur') or 0:.2f} s after preparing instead of {dur} s: "
-                          f"take other footage or a smaller --in")
     return info
 
 
@@ -690,7 +718,8 @@ def prepare_shot(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=
                               f"has {have:.2f} s usable (it is {src_dur:.2f} s long): take a shorter shot, an earlier "
                               f"start or another clip (no freeze frame and no repeat is added)")
         pre = f"setpts=(PTS-STARTPTS)/{speed}," if speed != 1.0 else ""
-        body = framing(f"[0:v]{pre}fps={fps},")
+        # start_time=0: a start between two source frames would leave the first slot empty and the clip a frame short (cut.py)
+        body = framing(f"[0:v]{pre}fps={fps}:start_time=0,")
         if zp:
             body += "," + zp.replace("zoompan=", "zoompan=d=1:", 1)
         inputs = ["-ss", f"{start:.3f}", "-t", f"{dur * speed + 0.5:.3f}", "-i", src]
@@ -844,9 +873,20 @@ def cmd_pick(a):
     cands = i.get("candidates") or ([i["candidate"]] if i.get("candidate") else [])
     if not cands:
         sys.exit(f"{a.insert}: no candidates (footage.py plan-search)")
-    if not 0 <= a.candidate < len(cands):
+    if a.candidate is not None and not 0 <= a.candidate < len(cands):
         sys.exit(f"{a.insert}: no candidate [{a.candidate}] (there are 0-{len(cands) - 1})")
-    c = cands[a.candidate]
+    # without --candidate: the one picked before (a repeat with another --start), else the best one
+    c = cands[a.candidate] if a.candidate is not None else i.get("candidate") or cands[0]
+
+    def give_up(status, why):
+        """The insert goes without this clip; one that was ready keeps the clip it has."""
+        if i["status"] == "ready" and i.get("file") and (e / i["file"]).is_file():
+            warn(f"{a.insert}: {why}; the clip picked before stays")
+            return
+        i["status"], i["fallback"] = status, f"{why}: main footage"
+        i.pop("file", None)
+        put_insert(e, i, ("status", "fallback", "file"))
+        warn(f"{a.insert}: {i['fallback']}")
     p = PROVIDERS.get(c.get("provider"))
     if not p:
         sys.exit(f"{a.insert}: unknown source {c.get('provider')} (an online source needs the online add-on linked to "
@@ -854,20 +894,14 @@ def cmd_pick(a):
     if p.online:
         ok, why = p.available()  # offline mode and access are checked right before the network, not only at search time
         if not ok:
-            i["status"], i["fallback"] = "skipped", f"cannot download now ({why}): main footage"
-            put_insert(e, i, ("status", "fallback"))
-            warn(f"{a.insert}: {i['fallback']}")
-            return
+            return give_up("skipped", f"cannot download now ({why})")
         if not a.yes:
             sys.exit(f"{a.insert}: download {c['provider']} {c['id']} ({c.get('size_mb') or '?'} MB, {c.get('page_url')}): "
                      f"only after the person approves the visual plan; repeat with --yes")
     try:
         raw = p.fetch(c, e / "inserts" / "raw")
     except Exception as ex:
-        i["status"], i["fallback"] = "skipped", f"download failed ({err_text(ex, 120)}): main footage"
-        put_insert(e, i, ("status", "fallback"))
-        warn(f"{a.insert}: {i['fallback']}")
-        return
+        return give_up("skipped", f"download failed ({err_text(ex, 120)})")
     # the project's own video = the same shoot: the rough cut's look (balance, LUT, grade), as cut.py applies it -
     # once: a cut.py extract already has it (T5: applied again, a white wall came out pink)
     look, graded = None, False
@@ -885,11 +919,7 @@ def cmd_pick(a):
     try:
         prepare(raw, out, i["dur"], a.start, a.fit, focus, a.speed, lut, a.lut_strength, look=look)
     except ShortSource as ex:
-        i["status"], i["fallback"] = "skipped", f"{ex}; main footage for now"
-        i.pop("file", None)
-        put_insert(e, i, ("status", "fallback", "file"))
-        warn(f"{a.insert}: {i['fallback']}")
-        return
+        return give_up("skipped", str(ex))
     i.update({"candidate": c, "file": rel(out, e), "src_in": 0.0, "status": "ready",
               "credit": {"provider": c["provider"], "id": c["id"], "author": c.get("author"), "page_url": c.get("page_url"),
                          "license": c.get("license")}})
@@ -905,7 +935,10 @@ def main():
     p = sub.add_parser("providers"); p.add_argument("--edit"); p.set_defaults(fn=cmd_providers)
     p = sub.add_parser("index"); p.add_argument("--dir", nargs="*"); p.set_defaults(fn=cmd_index)
     p = sub.add_parser("describe"); p.add_argument("path"); p.add_argument("text"); p.add_argument("--tags")
-    p.add_argument("--exclude", action="store_true"); p.set_defaults(fn=cmd_describe)
+    x = p.add_mutually_exclusive_group()
+    x.add_argument("--exclude", action="store_true", help="never offer this file as B-roll")
+    x.add_argument("--include", action="store_true", help="take the exclusion back")
+    p.set_defaults(fn=cmd_describe)
     p = sub.add_parser("search"); p.add_argument("query"); p.add_argument("--edit"); p.add_argument("--providers")
     p.add_argument("--limit", type=int, default=6); p.add_argument("--min-dur", type=float, default=0)
     p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_search)
@@ -915,7 +948,7 @@ def main():
     p.add_argument("--insert", nargs="+", metavar="ID", help="only these inserts (a skipped one is searched again)")
     p.add_argument("--query", help="with one --insert: new search words, saved to the insert")
     p.set_defaults(fn=cmd_plan_search)
-    p = sub.add_parser("pick"); p.add_argument("edit"); p.add_argument("insert"); p.add_argument("--candidate", type=int, default=0)
+    p = sub.add_parser("pick"); p.add_argument("edit"); p.add_argument("insert"); p.add_argument("--candidate", type=int, help="its number in the list (default: the one picked before, else 0)")
     p.add_argument("--start", "--in", dest="start", type=float, default=0.0); p.add_argument("--fit", default="cover", choices=["cover", "contain"])
     p.add_argument("--focus", default="0.5,0.5"); p.add_argument("--speed", type=float, default=1.0)
     p.add_argument("--lut"); p.add_argument("--lut-strength", type=float, default=0.7); p.add_argument("--yes", action="store_true")

@@ -113,7 +113,7 @@ def test_min_dur_holds_for_the_project_and_the_libraries(project):
     run_script("footage.py", "index", cwd=project)
     def found(prov, d):
         out = run_script("footage.py", "search", "pool", "--providers", prov, "--min-dur", d, "--json", cwd=project).stdout
-        return [c["id"] for c in json.loads(out[out.rindex("\n[") + 1:])]
+        return [c["id"] for c in json.loads(out)]
 
     assert "clips/pool_view.mp4" in found("local", "1") and "clips/pool_view.mp4" not in found("local", "3")
     assert "pool_party.mp4" in found("project", "1") and "pool_party.mp4" not in found("project", "3")

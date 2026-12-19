@@ -9,7 +9,7 @@ from reels_common import (FRAMED_HOOK_MIN, MEME_SIZES, SUB_BAND, SUB_BLOCK_H, SU
                           photo_file)
 from vp_core import (HEADROOM_BAND, HEADROOM_MIN, SCENE_MODES, STATUSES, TRANSITIONS, WINDOW_DEFAULT, WINDOW_SLOTS,
                      current_settings, editing_plan, find_spoken, fmt_t, format_label, is_inside, item_time, jround,
-                     near_match, no_footage, norm_words, overlap, plan_duration, read_need, resolve_at)
+                     near_match, no_footage, norm_words, overlap, pin_span, plan_duration, read_need, resolve_at)
 from vp_camera import (camera_at, camera_view, plan_camera)
 from pic_track import on_graphic, over_speaker, pic_shots, purposes
 from vp_script import ENDING_ROLES
@@ -119,13 +119,18 @@ def layout_frames(tr, T, way):
     return min(14, max(8, T.get("in", 14))) if way == "in" else min(10, max(6, T.get("out", 9)))
 
 
+def span_frames(start, dur, fps):
+    """Frames from start for dur seconds, up to the frame the end lands on: spanFrames in the kit (kit/series.ts)."""
+    return max(1, jround(round(start + dur, 3) * fps) - jround(start * fps))
+
+
 def scene_timeline(sc, T, mode, fps, words, only=False):
     """Frames of a scene from its start, as sceneTimeline in the scene kit (kit/scenes/tones.ts): a smooth transition
     over a pause becomes a cut ("over a pause, a hard cut"), lead/tail are 0.6 of the layout change (except overlay).
     only ("scenes only"): every smooth transition is a cut: there is no speaker to move and the field is the
     background, so the text enters from the scene's first frame and has left by its last (T6: 14-15 empty frames of
     bare field at every join, the old text's exit tail plus the new one's lead)."""
-    n = max(1, jround(sc["dur"] * fps))
+    n = span_frames(sc["start"], sc["dur"], fps)
     tin = sc.get("transition_in") or T.get("transition", "cut")
     tout = sc.get("transition_out") or T.get("transition", "cut")
     if only:
@@ -327,11 +332,22 @@ def overlay_slots(e, plan, sc):
     return WINDOW_SLOTS[:2] + sorted(bands, key=lambda b: -b[3]) + WINDOW_SLOTS[2:]
 
 
-def scene_keep_entries(plan):
+def with_zones(e, plan):
+    """The plan with the zones of its scenes and callouts as they are NOW (a copy: nothing is saved). Stage writes them
+    into keep_clear for faces.py audit; read back after a re-cut or init --force they were zones of scenes that had moved
+    or were gone, and validate refused a good plan (review 2026-12-19). A scene not checked yet counts too, so validate
+    says the same before the first stage and after it."""
+    from vp_callouts import callout_keep_entries
+    own = [k for k in plan.get("keep_clear", []) if not k.get("scene") and not k.get("callout")]
+    view = {**plan, "keep_clear": own}
+    return {**plan, "keep_clear": own + scene_keep_entries(plan, ("planned", "ready")) + callout_keep_entries(e, view)}
+
+
+def scene_keep_entries(plan, statuses=("ready",)):
     """keep_clear entries for ready overlay/split/window scenes: the box in screen coordinates (for faces.py audit)."""
     out = []
     for sc in plan.get("inserts", []):
-        if sc.get("kind") != "scene" or sc.get("status") != "ready" or sc.get("type") == "cover":
+        if sc.get("kind") != "scene" or sc.get("status") not in statuses or sc.get("type") == "cover":
             continue
         mode = sc.get("mode")
         if mode not in ("overlay", "split", "window") or no_footage(plan):
@@ -412,15 +428,20 @@ def add_scene(a):
                 if only and str(it["at"]).startswith("word:"):
                     sys.exit("'scenes only' format: an item's at is in seconds only")
                 it["t"] = round(item_time(it, plan, cap), 3)
+            if isinstance(it, dict) and (pin := pin_span(it.get("at"), plan, cap)):
+                it["at_word"] = pin
         if isinstance(inter, dict) and inter.get("t") is None and inter.get("at") is not None:
             inter["t"] = round(item_time(inter, plan, cap), 3)
+        if isinstance(inter, dict) and (pin := pin_span(inter.get("at"), plan, cap)):
+            inter["at_word"] = pin
         tone = a.tone or scene_tone({}, s)
         tr_default = ((doc.get("scene_tones") or {}).get(tone) or {}).get("transition", "cut")
         tr_in = a.transition or tr_default
         n = 1 + max([int(i["id"][1:]) for i in plan["inserts"] if i["id"].startswith("c") and i["id"][1:].isdigit()] or [0])
         seg = next((g for g in plan["segments"] if g["start"] <= start < g["end"]), None)
         sc = {"id": f"c{n:02d}", "kind": "scene", "type": a.type, "mode": mode, "variant": a.variant,
-              "segment": seg["id"] if seg else None, "start": start, "dur": a.dur, "at": a.at, **({"offset": a.offset} if a.offset else {}), "tone": a.tone,
+              "segment": seg["id"] if seg else None, "start": start, "dur": a.dur, "at": a.at, **({"at_word": pin} if (pin := pin_span(a.at, plan, cap)) else {}),
+              **({"offset": a.offset} if a.offset else {}), "tone": a.tone,
               "text": {"lines": a.lines or [], "accent": a.accent, "label": a.label},
               "items": items, "value": value, "media": media, "interaction": inter,
               "box": numbers(a.box, 4, "--box", int) if a.box else None, "side": a.side,
@@ -438,16 +459,19 @@ def add_scene(a):
         if not nofoot and mode in ("overlay", "split", "window") and sc["box"] is None:
             if mode == "overlay":  # the first free slot, as for a B-roll window, then a low band in the headroom
                 slots = overlay_slots(e, plan, sc)
-                sc["box"] = next((b for b in slots if not scene_box_issues(e, plan, sc, b)), None)
+                view, sub = with_zones(e, plan), plan.get("subtitles_band") or SUB_BAND
+                # a scene that keeps the subtitles on is not put on them: validate refused the box add had chosen
+                on_subs = lambda b: not hides_subtitles(sc, s) and b[1] < sub[1] and b[1] + b[3] > sub[0]  # noqa: E731
+                sc["box"] = next((b for b in slots if not on_subs(b) and not scene_box_issues(e, view, sc, b)), None)
                 if sc["box"] is None:  # 1789: WINDOW_DEFAULT was saved on the face and failed only at validate
-                    why = scene_box_issues(e, plan, sc, WINDOW_DEFAULT)
+                    why = scene_box_issues(e, view, sc, WINDOW_DEFAULT) + (["the free ones lie on the subtitle band"] if any(on_subs(b) for b in slots) else [])
                     sys.exit(f"scene {a.type} overlay at {fmt_t(start)}: no free box among {len(slots)} candidates "
                              f"(the default {WINDOW_DEFAULT}: {'; '.join(why)}). Set --box x,y,w,h (faces.py zones "
                              f"shows the free zones), another --mode, or move the scene")
             else:
                 sc["box"] = default_box(mode)
         if sc["box"] and not nofoot and mode in ("overlay", "split", "window"):
-            for m in scene_box_issues(e, plan, sc, sc["box"]):
+            for m in scene_box_issues(e, with_zones(e, plan), sc, sc["box"]):
                 warn(f"{sc['id']}: {m}: validate will refuse it; set --box or move the scene")
         plan["inserts"].append(sc)
         plan["inserts"].sort(key=lambda i: i["start"])
@@ -565,8 +589,11 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
             E(sc, "no source (source: speech|brief|brand|client|agent): where the text or number comes from")
         elif src.get("kind") and src["kind"] not in SCENE_SOURCES:
             E(sc, f"source {src['kind']} (allowed: {', '.join(SCENE_SOURCES)})")
-        if typ == "stat":
+        if typ == "stat" or sc.get("variant") == "counter" or sc.get("value") is not None:  # the kit counts all of them
             v = sc.get("value") or {}
+            if not isinstance(v, dict):
+                E(sc, "value: an object {from, to, prefix, suffix, decimals}")
+                v = {}
             num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
             if not num(v.get("to")) or (v.get("from") is not None and not num(v["from"])):
                 E(sc, "no number: value {from, to, prefix, suffix, decimals}, with to as a number")
@@ -602,7 +629,10 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
                 times.append(t)
             if typ == "chat" and it.get("from") not in CHAT_FROM:
                 E(sc, f"item {k + 1}: from {it.get('from')!r} (must be {', '.join(CHAT_FROM)})")
-        if typ == "list" and len(items) > 5:
+        most = {"list": 6}.get(typ, 5 if typ == "word" and sc.get("variant") == "timeline" else None)
+        if most and len(items) > most:  # the kit draws no more: the rest was approved in the plan and not in the video
+            E(sc, f"{len(items)} items: the kit draws at most {most} in this scene; cut the list or split it into two scenes")
+        elif typ == "list" and len(items) > 5:
             W(sc, f"{len(items)} items: 3-5 work better in a list")
         media = sc.get("media") or {}
         if "media" in spec["need"] and not media.get("file"):
@@ -679,9 +709,19 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
                 ti = None
             if ti is not None:  # typing: 1.5 frames per character (Ui in the kit), a tap or a cursor ~0.4 s
                 busy = len(str(inter.get("text") or "")) * 1.5 / fps if inter.get("kind") == "type" else 0.4
+                if typ == "ui":  # the kit does not act before the screen is in (Ui.tsx: lead + 8 frames)
+                    ti = max(ti, t0 + (tl["lead"] + 8) / fps) if ti >= t0 - 1e-6 else ti
                 if ti < t0 - 1e-6 or ti + busy > exit_t + 1e-6:
                     E(sc, f"interaction at {fmt_t(ti)} (+{busy:.1f} s) is outside the scene {fmt_t(t0)}-{fmt_t(exit_t)}: "
                           f"it won't appear or will be cut off")
+        elif inter and typ == "ui":  # no time of its own: the kit starts it lead + entrance + 12 frames in
+            busy = len(str(inter.get("text") or "")) * 1.5 if inter.get("kind") == "type" else 12
+            need_f = tl["lead"] + tl["inF"] + 12 + busy
+            if need_f > tl["settle_to"]:
+                (E if inter.get("kind") == "type" else W)(
+                    sc, f"interaction: it starts {(tl['lead'] + tl['inF'] + 12) / fps:.1f} s into the scene and takes "
+                        f"{busy / fps:.1f} s, the scene leaves at {tl['settle_to'] / fps:.1f} s: it will be cut off; a longer "
+                        f"scene, a shorter text or an earlier time (interaction.at)")
         if times:
             gap = R.get("item_gap_s", 0.6)
             for k in range(1, len(times)):
@@ -919,10 +959,15 @@ def scene_text(i):
     label = str((i.get("text") or {}).get("label") or "").strip()
     if i.get("items"):
         t = (t + ": " if t else "") + "; ".join(str(x.get("text", "")) for x in i["items"] if isinstance(x, dict))
-    if i.get("type") == "stat" and i.get("value"):
+    # every word and number the viewer will see: a counter hook showed "50%" and a button "JOIN" that the plan the
+    # person approved did not have (review 2026-12-19)
+    if (i.get("type") == "stat" or i.get("variant") == "counter") and isinstance(i.get("value"), dict):
         v = i["value"]
-        t = f"{v.get('prefix', '')}{v.get('to')}{v.get('suffix', '')} " + t
-    t = t or (i.get("interaction") or {}).get("text") or i.get("what", "")
+        t = f"{v.get('prefix') or ''}{v.get('to')}{v.get('suffix') or ''} " + t
+    act = str((i.get("interaction") or {}).get("text") or "").strip()
+    if act and act.lower() not in t.lower():
+        t = (t + " → " if t else "") + act
+    t = t or i.get("what", "")
     return (f"[{label}] " if label else "") + f"'{t}'"
 
 
@@ -967,7 +1012,20 @@ def scene_face(e, sc):
     return [int(med(0)), int(med(1)), int(med(2)), int(med(3))]
 
 
-def scene_export(i, e, pub, name, plan, cap, s):
+def public_copy(src, pub, taken, id_):
+    """An insert's or a scene's file into public/<id>/inserts -> its name there. Two files with one name from two folders
+    (0/screen.png, 1/screen.png) keep both: the second gets the insert's id in front (it replaced the first, and both
+    scenes showed it: review 2026-12-19). taken: {name there: source} of this stage."""
+    name = src.name
+    if taken.setdefault(name.lower(), src.resolve()) != src.resolve():
+        name = f"{id_}-{src.name}"
+        taken[name.lower()] = src.resolve()
+    pub.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, pub / name)
+    return name
+
+
+def scene_export(i, e, pub, name, plan, cap, s, taken=None):
     """A scene -> SceneSpec for the scene kit (resolved time, tone and files; the planning fields are left out)."""
     sp = {k: i.get(k) for k in ("id", "type", "mode", "variant", "start", "dur", "value", "box", "side", "source",
                                 "transition_in", "transition_out", "sound")}
@@ -978,7 +1036,7 @@ def scene_export(i, e, pub, name, plan, cap, s):
     if i.get("items"):
         sp["items"] = []
         for it in i["items"]:
-            x = {k: v for k, v in it.items() if k not in ("at", "t")}
+            x = {k: v for k, v in it.items() if k not in ("at", "t", "at_word")}
             tt = item_time(it, plan, cap)
             if tt is not None:  # without a time the kit spreads the items evenly
                 x["t"] = round(tt, 3)
@@ -988,7 +1046,7 @@ def scene_export(i, e, pub, name, plan, cap, s):
     if i.get("type") == "cover" and i.get("frame_at") is not None:
         sp["frameAt"] = i["frame_at"]
     if i.get("interaction"):
-        x = {k: v for k, v in i["interaction"].items() if k != "at"}
+        x = {k: v for k, v in i["interaction"].items() if k not in ("at", "at_word")}
         tt = item_time(i["interaction"], plan, cap)
         if tt is not None:  # without a time the kit taps after the screen is in: the scene's start put the tap on its
             x["t"] = round(tt, 3)  # 8th frame, while the screen still slid in (review 2026-11-17 #37)
@@ -996,9 +1054,8 @@ def scene_export(i, e, pub, name, plan, cap, s):
     m = i.get("media") or {}
     if m.get("file"):
         src = e / m["file"]
-        pub.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, pub / src.name)
-        sp["media"] = {"file": f"{name}/inserts/{src.name}", "kind": m.get("kind") or
+        there = public_copy(src, pub, {} if taken is None else taken, i["id"])
+        sp["media"] = {"file": f"{name}/inserts/{there}", "kind": m.get("kind") or
                        ("video" if media_kind(src) == "video" else "image")}
         info = probe(src)  # the file's aspect ratio: without it the kit takes a screenshot for a 9:16 phone screen and the cursor misses
         if m.get("aspect") or (info.get("w") and info.get("h")):

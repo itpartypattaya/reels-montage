@@ -645,7 +645,8 @@ def test_check_writes_its_own_transcript_and_keeps_the_main_one(voice, project, 
 
 
 def test_runner_knows_the_voice_command(project, tmp_path):
-    env = {"REELS_OFFLINE": "1", "REELS_KEYS_FILE": str(tmp_path / "k.env")}
+    env = {"REELS_OFFLINE": "1", "REELS_KEYS_FILE": str(tmp_path / "k.env"),
+           "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}  # link writes to the home folder
     run_script("reels_online.py", "link", "--project", project, cwd=project, env=env, scripts=ADDON)
     assert "voice" in run_script("addon.py", cwd=project, env=env).stdout
     r = run_script("addon.py", "voice", "list", cwd=project, env=env, check=False)

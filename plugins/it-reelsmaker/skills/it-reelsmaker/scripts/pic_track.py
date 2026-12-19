@@ -74,8 +74,8 @@ def picture_id(cap):
     so a copy changes nothing for the plans made before the picture track."""
     if follows_sound(cap):
         return None
-    shots = [tuple(g.get(k) for k in SHOT_KEYS) + ((("roi_path", repr(g["roi_path"])),) if g.get("roi_path")
-                                                   else ()) for g in pic_shots(cap)]
+    shots = [tuple(g.get(k) for k in SHOT_KEYS) + tuple((k, repr(g[k])) for k in ("roi_path", "framing") if g.get(k))
+             for g in pic_shots(cap)]
     return hashlib.sha1(repr(((cap or {}).get("duration"), shots)).encode()).hexdigest()[:12]
 
 

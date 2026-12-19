@@ -304,12 +304,28 @@ def rel(p, base):
 # --- The online add-on -------------------------------------------------------------------------------------
 
 _ONLINE = None
+# folders the add-on's link command was run from on this computer: outside every project, so a project can't add itself
+LINKED_ADDONS = (".config", "it-reelsmaker", "addons.json")
+
+
+def addon_known(d):
+    """Is the add-on folder d this computer's own? Project settings travel with the project: a folder received from
+    someone else could name scripts of its own in online_scripts, and they would run with the person's rights on the
+    first command. Known are the folders installed beside this plugin (the same plugins folder), inside this skill
+    (a personal copy), and the ones the add-on's link command was run from (LINKED_ADDONS)."""
+    d = Path(d).resolve()
+    own = [SKILL.resolve()] + [p for p in SKILL.resolve().parents if p.name == "plugins"][:1]
+    if any(d.is_relative_to(p) for p in own):
+        return True
+    doc = load_json(Path.home().joinpath(*LINKED_ADDONS), {})
+    linked = doc.get("linked") if isinstance(doc, dict) else None
+    return any(isinstance(x, str) and Path(x).resolve() == d for x in (linked if isinstance(linked, list) else []))
 
 
 def online():
     """The it-reelsmaker-online add-on module (reels_online), or None when it is not installed. Its scripts folder
-    comes from it-reelsmaker.json -> online_scripts, which the add-on's link command writes. Without it, online sources
-    and generation are simply off."""
+    comes from it-reelsmaker.json -> online_scripts, which the add-on's link command writes; a folder this computer
+    doesn't know is not loaded (addon_known). Without it, online sources and generation are simply off."""
     global _ONLINE
     if _ONLINE is None:
         _ONLINE = False
@@ -325,6 +341,11 @@ def online():
         if d and not Path(d, "reels_online.py").is_file():
             warn(f"the online add-on is not found in {d} (it was updated or removed); to use it again, run its "
                  f"link command in this project: python <add-on scripts>/reels_online.py link")
+        elif d and not addon_known(d):
+            warn(f"this project names an online add-on in {d}, a folder never linked on this computer: not loaded, its "
+                 f"scripts would run with your rights. If the person did not put it there, remove online_scripts from "
+                 f"{SETTINGS_FILE}; if it is their own it-reelsmaker-online, run the link command of the installed "
+                 f"add-on (an add-on older than 1.8.0: update it first)")
         elif d:
             sys.path.insert(0, str(Path(d)))
             try:
@@ -562,8 +583,10 @@ def framed_of(s):
 
 
 def framed_at(e):
-    """The "framed" layout of edit/<id> from its reel.json (the only source of a video's settings), or None."""
-    return framed_of(load_json(Path(e) / "reel.json", {}) or {})
+    """The "framed" layout of edit/<id> from its settings (reel.json over the project's and the brand's, as reelcfg.py show
+    prints them), or None. reel.json alone was read: a format or a window set in the project's defaults was shown as on
+    and never reached the render (review 2026-12-19)."""
+    return framed_of(load_config(e)[0])
 
 
 def framed_issues(s):
@@ -935,8 +958,8 @@ def load_config(edit=None, overrides=None, project=None):
     slug = overrides.get("brand") or reel.get("brand") or settings.get("brand")
     bdir, brand = find_brand(slug, project) if slug else (None, None)
     if slug and brand is None:
-        warn(f"brand '{slug}' not found in {', '.join(str(r) for r in brand_roots(project))}; "
-             f"create it: brand.py new --name ... --colors ...")
+        warn_once(f"brand '{slug}' not found in {', '.join(str(r) for r in brand_roots(project))}; "
+                  f"create it: brand.py new --name ... --colors ...")
     # the video's profile (references/profiles.md) is known before the tone: a brand may keep its own tone for it
     asked = {**settings, **reel, **overrides}
     prof = profile_rules(asked, doc)
@@ -955,6 +978,11 @@ def load_config(edit=None, overrides=None, project=None):
         prof["notes"] = notes
     for k, v in renamed((brand or {}).get("inserts") or {}).items():
         settings[k], prov[k] = v, f"brand:{slug}"
+    size = (brand or {}).get("meme_size")  # a field of its own in the profile (references/brands.md), no larger than the tone's
+    if size in MEME_SIZES:
+        cap = settings.get("meme_size") if str(prov.get("meme_size", "")).startswith("tone:") else None
+        if cap not in MEME_SIZES or MEME_SIZES.index(size) <= MEME_SIZES.index(cap):
+            settings["meme_size"], prov["meme_size"] = size, f"brand:{slug}"
     for k, v in reel.items():
         if k in ("brand_snapshot", "notes"):
             continue
@@ -1544,11 +1572,21 @@ def dir_size(p):
     return n
 
 
+def _writable_then_remove(remove, path, _err):
+    """A read-only file (a logo from a read-only share, copied with its attribute) cannot be deleted on Windows: every run
+    waited 15 s and left its folder behind for good (review 2026-12-19)."""
+    try:
+        os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
+        remove(path)
+    except OSError:
+        pass
+
+
 def remove_tree(p, wait=TMP_WAIT_S):
     """Remove a folder, retrying while another process still holds its files. -> True when it is gone."""
     t0 = time.time()
     while True:
-        shutil.rmtree(p, ignore_errors=True)
+        shutil.rmtree(p, onerror=_writable_then_remove)
         if not os.path.exists(p):
             return True
         if time.time() - t0 >= wait:

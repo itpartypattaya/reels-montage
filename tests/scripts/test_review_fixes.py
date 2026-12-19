@@ -385,6 +385,7 @@ def test_new_job_does_not_reuse_old_raw(generation, tmp_path, monkeypatch):
     monkeypatch.setattr(generation, "fal_wait", lambda *a: "https://test/new")
     monkeypatch.setattr(generation, "download", lambda url, p: (p.write_bytes(b"new"), downloaded.append(p)))
     monkeypatch.setattr(generation, "safe_ingest", lambda e, i, p: p.read_bytes() == b"new")
+    monkeypatch.setattr(generation, "is_video", lambda p: True)  # bytes stand in for the clip; the check has its own test
     monkeypatch.setattr(generation, "put", lambda *a: None)
     generation.finish_job(tmp_path, i, "dummy")
     assert len(downloaded) == 1 and downloaded[0].name != "b01.mp4"

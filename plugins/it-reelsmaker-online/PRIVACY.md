@@ -32,7 +32,8 @@ them with no term stated for this use, and by its policy may use data for traini
 in your ElevenLabs account before uploading**. Zero retention is offered only on enterprise plans and not for cloning.
 
 On your computer: the voices and the consent are in `voices.json` next to the keys file (`~/.config/it-reelsmaker/`,
-with the same permissions as the keys file), never in the project, a brand or git; project files name the voice, not its id. The paid answers
+with the same permissions as the keys file), never in the project, a brand or git; next to them, the credits charged
+in the last minutes, so two runs do not spend the same ones; project files name the voice, not its id. The paid answers
 (audio and timings), the joined `generated/narration.wav` and its transcript are saved in the video's folder.
 
 `voice forget` removes the local record; `voice forget --remote` also deletes from ElevenLabs a voice the add-on itself

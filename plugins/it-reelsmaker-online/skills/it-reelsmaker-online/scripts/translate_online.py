@@ -30,7 +30,7 @@ try:  # the core's modules: subs.py came with the core 1.5.0; without it this wo
     import subs
 except ImportError as exc:
     sys.exit(f"subtitle translation needs it-reelsmaker >= 1.5.0 (update the core plugin): {exc}")
-from reels_online import api_key
+from reels_online import api_key, standing_choice
 from transcribe_online import NoService, post
 
 PROVIDERS = {
@@ -111,10 +111,19 @@ def parse(text, ids):
     m = re.search(r"\{.*\}", text or "", re.S)
     try:
         got = json.loads(m.group(0) if m else "")["phrases"]
-        out = {str(x["id"]): str(x["text"]).strip() for x in got}
+        rows = [(x["id"], x["text"]) for x in got]
     except Exception:
         return {}, ["the answer is not the expected JSON"]
-    probs = [f"no translation for {i}" for i in ids if not out.get(i)]
+    out, twice = {}, set()
+    for i, t in rows:
+        if not isinstance(i, str) or not isinstance(t, str):  # a null text is no translation, not the word None
+            continue
+        if i in out and out[i] != t.strip():
+            twice.add(i)
+        out[i] = t.strip()
+    for i in twice:  # two different translations of one phrase: which one is meant is a guess
+        out.pop(i)
+    probs = [f"two different translations for {i}" if i in twice else f"no translation for {i}" for i in ids if not out.get(i)]
     probs += [f"an unknown id {i}" for i in out if i not in ids]
     return {i: t for i, t in out.items() if i in ids and t}, probs
 
@@ -122,7 +131,7 @@ def parse(text, ids):
 def cmd_run(a):
     project = project_root()
     e = edit_dir(a.edit, project)
-    s, _, _, _, brand = load_config(e)
+    s, prov, _, _, brand = load_config(e)
     provider = a.provider or str(s.get("translation_provider") or "")
     if provider not in PROVIDERS:
         sys.exit(f"--provider is needed ({', '.join(PROVIDERS)}), or translation_provider in the settings")
@@ -147,7 +156,8 @@ def cmd_run(a):
           f"the model's rate on the provider's price page")
     if a.price:
         return 0
-    if not (a.yes or str(s.get("translation_provider") or "") == provider):
+    if not (a.yes or (str(s.get("translation_provider") or "") == provider
+                      and standing_choice(prov, "translation_provider"))):
         print(f"paid: run again with --yes after the person agrees, or set translation_provider={provider} in the "
               f"project defaults")
         return 0

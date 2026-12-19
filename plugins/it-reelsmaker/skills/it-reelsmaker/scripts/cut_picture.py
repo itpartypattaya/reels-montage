@@ -66,6 +66,10 @@ def blocks_of(raw, sources):
         for j, sh in enumerate(shots):
             if not isinstance(sh, dict):
                 raise PictureError(f"picture[{k}] shot {j}: a shot is an object")
+            for field in ("start", "dur", "speed"):  # a fill shot's too: a wrong dur stopped with a traceback
+                if field in sh and not (isinstance(sh[field], (int, float)) and not isinstance(sh[field], bool)
+                                        and math.isfinite(sh[field])):
+                    raise PictureError(f"picture[{k}] shot {j}: {field} must be a number")
             if sh.get("fill"):
                 continue
             name = sh.get("source")
@@ -91,10 +95,6 @@ def blocks_of(raw, sources):
             fo = sh.get("focus", [0.5, 0.5])
             if not (isinstance(fo, list) and len(fo) == 2 and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in fo)):
                 raise PictureError(f"picture[{k}] shot {j}: focus is [x, y], each 0..1")
-            for field in ("start", "dur", "speed"):
-                if field in sh and not (isinstance(sh[field], (int, float)) and not isinstance(sh[field], bool)
-                                        and math.isfinite(sh[field])):
-                    raise PictureError(f"picture[{k}] shot {j}: {field} must be a number")
             sp = float(sh.get("speed", 1.0))
             if not 0.5 <= sp <= 2.0:
                 raise PictureError(f"picture[{k}] shot {j}: speed {sp:g} is outside 0.5..2.0")
@@ -302,6 +302,12 @@ def block_shot(c, sh, n, label):
     d = round(n / F, 3)
     base = {"_fit": sh.get("fit") or "cover", "_focus": tuple(sh.get("focus") or (0.5, 0.5)), "_what": sh.get("what"),
             "_why": sh.get("why")}
+    # the framing asked for goes into the picture's fingerprint (pic_track.picture_id): another focus shows another
+    # person, and the faces and the camera were not measured again (review 2026-12-19). The defaults are left out, so
+    # the plans made on such a cut stay valid
+    framing = {k: v for k, v in (("fit", sh.get("fit")), ("focus", sh.get("focus"))) if v and v not in ("cover", [0.5, 0.5])}
+    if framing and not sh.get("fill"):
+        base["framing"] = framing
     if sh.get("fill"):
         return {"kind": "fill", "source": None, "src_start": 0.0, "src_end": d, "speed": 1.0, "move": "none",
                 "look": None, **base}
@@ -325,7 +331,7 @@ def block_shot(c, sh, n, label):
 def public(shots):
     """The shots as captions.json and edl.json keep them: the picture-track fields only (pic_track.SHOT_KEYS)."""
     from pic_track import SHOT_KEYS
-    return [{**{k: g.get(k) for k in SHOT_KEYS}, **({"roi_path": g["roi_path"]} if g.get("roi_path") else {})}
+    return [{**{k: g.get(k) for k in SHOT_KEYS}, **{k: g[k] for k in ("roi_path", "framing") if g.get(k)}}
             for g in shots]
 
 

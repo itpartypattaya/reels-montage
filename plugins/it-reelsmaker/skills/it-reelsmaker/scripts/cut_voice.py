@@ -80,6 +80,12 @@ def background_warnings(c):
                  f"record the narration in a quiet place without music; music goes in at mastering (master_audio.py --music)")
 
 
+# After the seek, second 0 is the piece's first second on the video's clock. A phone's sound can start later than its
+# picture: without first_pts=0 the piece began with the first sound there is, ahead of the picture and the subtitles,
+# and came out shorter (review 2026-12-19). reels_common.ANALYSIS_AF does the same for a whole track.
+SOUND_START = "aresample=48000:async=1:first_pts=0"
+
+
 def encode_piece(c, g, out):
     """One range of the source -> WAV on the edit timeline: speed (atempo, pitch kept), padded/trimmed to the planned
     frames, 30 ms fades at both ends (otherwise clicks), 48 kHz stereo."""
@@ -87,7 +93,7 @@ def encode_piece(c, g, out):
     s, t, n, speed = g["_s"], g["_e"], g["_n"], sv["speed"]
     d = n / c["fps"]
     fade = min(FADE, d / 4)
-    af = ("aformat=sample_rates=48000:channel_layouts=stereo," + (f"atempo={speed}," if speed != 1.0 else "")
+    af = (f"{SOUND_START},aformat=sample_rates=48000:channel_layouts=stereo," + (f"atempo={speed}," if speed != 1.0 else "")
           + f"apad,atrim=0:{d:.15g},afade=t=in:st=0:d={fade:.15g},afade=t=out:st={d - fade:.15g}:d={fade:.15g}")
     run(["ffmpeg", "-v", "error", "-y", "-ss", f"{s:.15g}", "-t", f"{t - s + 0.2:.15g}", "-i", sv["path"], "-vn",
          "-af", af, "-c:a", "pcm_s16le", "-ar", str(RATE), "-ac", "2", out])

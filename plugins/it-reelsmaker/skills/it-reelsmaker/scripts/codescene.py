@@ -310,9 +310,12 @@ def cmd_scaffold(a):
     else:
         f.parent.mkdir(parents=True, exist_ok=True)
         fields = "; ".join(f"{k}: {g.get(k)}" for k in FIELDS if g.get(k))
+        # the texts stand in comments: a line break or */ in one would end the comment and break the scene
+        note = lambda x: re.sub(r"\s+", " ", str(x)).replace("*/", "* /").strip()  # noqa: E731
         f.write_text(SCENE_TMPL.format(brand=plan["brand"], pid=plan["id"], iid=i["id"], dur=i["dur"], sec=sec,
-                                       what=i["what"], why=i["why"], fields=fields or "(fill in gen in the plan)",
-                                       frames=sec * 30, comp=comp, what_short=i["what"][:60]), encoding="utf-8")
+                                       what=note(i["what"]), why=note(i["why"]),
+                                       fields=note(fields) or "(fill in gen in the plan)", frames=sec * 30, comp=comp,
+                                       what_short=note(i["what"])[:60]), encoding="utf-8")
     reg = rem / "src" / "gen" / "registry.ts"
     with locked(reg):
         ensure_registry(rem)
