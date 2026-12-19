@@ -2,6 +2,15 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.42.0
+
+- **Moving a project keeps your work.** After the project folder was renamed or copied to another computer, the plugin
+  took every recording for a new one: the transcript was made again over the words you had corrected, the clips of a series
+  were cut again, and an online transcription was paid twice. Now a recording is recognized by its size and time, not by its
+  folder.
+- **A transcript is never replaced without a copy.** When a new transcription has other words (another recording, another
+  model, `--force`), the one before stays beside it as `<name>.prev.json`.
+
 ## 1.41.0
 
 A review of the whole plugin. Nothing here needs a change in your files; two things look different, they come first.

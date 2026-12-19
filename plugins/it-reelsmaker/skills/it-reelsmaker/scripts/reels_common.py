@@ -5,7 +5,7 @@ Imported by the other scripts (brand.py, reelcfg.py, visual_plan.py, footage.py,
 only, no network access: online sources live in the it-reelsmaker-online add-on, which this module loads only when it
 is installed (see online()).
 """
-import contextlib, importlib, json, math, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, uuid
+import contextlib, filecmp, importlib, json, math, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, uuid
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent
@@ -292,6 +292,35 @@ def edit_dir(arg, project=None, create=False):
         print(f"created the video folder: {q}")
         return q.resolve()
     sys.exit(f"no video folder: {arg}")
+
+
+MOVED_MTIME_S = 2  # memory cards and archives keep a file's time to 2 s
+
+
+def file_identity(p):
+    """What a source file is recognized by later: {"path", "size", "mtime_ns"}, kept in the files made from it."""
+    p = Path(p).resolve()
+    st = p.stat()
+    return {"path": str(p), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+def same_file(identity, p):
+    """Is p the file this identity was taken from? The same size, and the same time, or (a copy or an archive can lose the
+    time) nothing left at the old path, or the same bytes as the original still there. The path alone decides nothing: a
+    project folder that was renamed counted as new recordings, and their corrected transcripts were made anew (2026-12-19)."""
+    if not isinstance(identity, dict) or not Path(p).is_file():
+        return False
+    st = Path(p).stat()
+    if identity.get("size") != st.st_size:
+        return False
+    same_time = lambda x: isinstance(identity.get("mtime_ns"), int) and abs(identity["mtime_ns"] - x.st_mtime_ns) <= MOVED_MTIME_S * 1e9  # noqa: E731
+    if same_time(st):
+        return True
+    old = Path(str(identity.get("path") or ""))
+    if not identity.get("path") or not old.is_file():
+        return bool(identity.get("path"))
+    was = old.stat()
+    return was.st_size == st.st_size and same_time(was) and not os.path.samefile(old, p) and filecmp.cmp(old, p, shallow=False)
 
 
 def rel(p, base):

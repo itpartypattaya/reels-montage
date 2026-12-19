@@ -8,7 +8,9 @@
     python scripts/transcribe.py audio edit/4821 IMG_4821.MOV                               # only the aligned WAV, for your own transcriber
     python scripts/transcribe.py rate edit/4821 [--source front]                            # speech rate of the rough cut
 
-The transcript is cached: a second run with the same source prints "cached" and does nothing (--force redoes it).
+The transcript is cached: a second run with the same source prints "cached" and does nothing (--force redoes it). A
+project folder that was renamed or copied to another computer keeps its transcripts. One that other words replace stays
+beside them as <source stem>.prev.json (-2, -3, ...).
 The audio goes into edit/<id>/audio16k-<source stem>.wav (16 kHz mono; speech_mask.py reads the same file). Everything runs on this
 computer: the audio never leaves it.
 
@@ -59,7 +61,8 @@ import argparse, json, math, os, re, sys, uuid, wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import ANALYSIS_AF, audio_offset, edit_dir, load_json, locked, probe, project_root, run, save_json, utf8_stdio, warn
+from reels_common import (ANALYSIS_AF, audio_offset, edit_dir, file_identity, load_json, locked, probe, project_root, run,
+                          same_file, save_json, utf8_stdio, warn)
 
 SNIP_MAX = 5.0
 # a sample of speech with fillers and repeats, in the transcript's own language: Whisper follows its style; a prompt in
@@ -120,8 +123,7 @@ def other_source(identity, src):
     p = identity.get("path") if isinstance(identity, dict) else None
     if not p or not Path(p).is_file() or os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(src)):
         return None
-    a, b = Path(p).stat(), Path(src).stat()
-    return None if (a.st_size, a.st_mtime_ns) == (b.st_size, b.st_mtime_ns) else str(p)
+    return None if same_file(identity, src) or same_file(file_identity(p), src) else str(p)
 
 
 def own_name(e, src, force):
@@ -256,13 +258,18 @@ def check_doc(doc):
 
 def source_wav(e, src, force=False):
     """edit/<id>/audio16k-<stem>.wav on the video timeline, (re)made when missing, forced or made from another file
-    → (wav, identity, audio offset). Call under locked(wav)."""
-    identity = {"path": str(src.resolve()), "size": src.stat().st_size, "mtime_ns": src.stat().st_mtime_ns}
+    → (wav, identity, audio offset). Call under locked(wav).
+    The identity is the one already recorded for this file, the transcript's first (the WAV is a cache and can be gone):
+    after a move the path in it is the old one, and whoever compares it with the transcript's finds them equal."""
     off = audio_offset(src)
-    stamp_doc = {**identity, "timeline": "video", "audio_offset": off}
     wav = e / f"audio16k-{src.stem}.wav"
     stamp = wav.with_suffix(".json")
-    if not wav.exists() or force or load_json(stamp) != stamp_doc:
+    made = load_json(stamp)
+    doc = load_json(e / "transcripts" / f"{src.stem}.json")
+    known = (doc.get("source_identity") if isinstance(doc, dict) else None, made)
+    identity = next(({k: x.get(k) for k in ("path", "size", "mtime_ns")} for x in known if same_file(x, src)), file_identity(src))
+    stamp_doc = {**identity, "timeline": "video", "audio_offset": off}
+    if not wav.exists() or force or not same_file(made, src) or {**made, **identity} != stamp_doc:
         extract_audio(src, wav)
         save_json(stamp, stamp_doc)
     return wav, identity, off
@@ -288,10 +295,9 @@ def cmd_full(a):
     own_name(e, src, a.force)
     a.language = whisper_language(a.language) or a.language  # "ru-RU", "rus", "RU" -> "ru", as cmd_snip does
     out = e / "transcripts" / f"{src.stem}.json"
-    identity = {"path": str(src.resolve()), "size": src.stat().st_size, "mtime_ns": src.stat().st_mtime_ns}
     wav = e / f"audio16k-{src.stem}.wav"
     old = load_json(out) if out.exists() and not a.force else None
-    if isinstance(old, dict) and old.get("source_identity") == identity:
+    if isinstance(old, dict) and same_file(old.get("source_identity"), src):
         # a model or a language asked for that the cached transcript was not made with: transcribe again (it was
         # "cached" with the other one, and --model large-v3 changed nothing, review 2026-11-17 #22)
         made = f"faster-whisper {a.model} {a.compute}"
@@ -309,6 +315,7 @@ def cmd_full(a):
         lang, text, words = words_of(model, wav, a.language)
     doc = {"language_code": lang, "text": text, "words": words, "source": src.name, "source_identity": identity,
            "model": f"faster-whisper {a.model} {a.compute}", "timeline": "video", "audio_offset": off}
+    keep_before(out, words)
     save_json(out, doc)
     problems = [p for p in check_doc(doc) if not p.startswith("note:")]
     notes = [p for p in check_doc(doc) if p.startswith("note:")]
@@ -384,11 +391,23 @@ def splice_words(doc, snip_words, t0, t1):
     return [w for _, w in sorted(seq, key=lambda x: x[0])], removed, added
 
 
-def backup_path(f, doc):
-    """<stem>.presplice.json, or -2, -3, ... when a different earlier backup is there; None: the same state is kept."""
+def keep_before(out, words):
+    """A transcript about to be replaced by other words stays beside it as <stem>.prev.json (-2, -3, ...): words put
+    right by hand are in no other file."""
+    cur = load_json(out) if out.is_file() else None
+    if not isinstance(cur, dict) or cur.get("words") == words:
+        return
+    b = backup_path(out, cur, "prev")
+    if b:
+        save_json(b, cur)
+        warn(f"the transcript before this one (its corrections too) is kept as {b.name}")
+
+
+def backup_path(f, doc, kind="presplice"):
+    """<stem>.<kind>.json, or -2, -3, ... when a different earlier backup is there; None: the same state is kept."""
     k = 1
     while True:
-        b = f.with_name(f"{f.stem}.presplice{'' if k == 1 else f'-{k}'}.json")
+        b = f.with_name(f"{f.stem}.{kind}{'' if k == 1 else f'-{k}'}.json")
         if not b.exists():
             return b
         if load_json(b) == doc:

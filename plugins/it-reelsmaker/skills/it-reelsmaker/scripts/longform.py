@@ -57,8 +57,8 @@ import argparse, hashlib, json, math, os, re, subprocess, sys, time, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (NUMBER_RE, edit_dir, editing_json, is_project, load_json, locked, probe, project_root,
-                          project_settings, rel, run, safe_slug, save_json, speaker_of, utf8_stdio, warn)
+from reels_common import (NUMBER_RE, edit_dir, editing_json, file_identity, is_project, load_json, locked, probe,
+                          project_root, project_settings, rel, run, safe_slug, same_file, save_json, speaker_of, utf8_stdio, warn)
 from pic_track import follows_sound  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -138,11 +138,6 @@ def same_term(a, b):
     return False
 
 
-def ident(p):
-    st = Path(p).stat()
-    return {"path": str(Path(p).resolve()), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
-
-
 def fingerprint(obj):
     return hashlib.sha1(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
 
@@ -209,8 +204,21 @@ def stream(e, m):
             toks.append((t, i))
     ends = sum(1 for w in words if SENTENCE_END.search(w["text"]))
     st = f.stat()
-    return {"kind": kind, "file": f, "rev": fingerprint([str(f.name), st.st_size, st.st_mtime_ns]),
+    # by content: on another computer the file's time can be another one, and every card had to be checked and every clip
+    # was cut again. rev_before: how versions up to 1.41 wrote it, still accepted
+    return {"kind": kind, "file": f, "rev": hashlib.sha1(f.name.encode() + f.read_bytes()).hexdigest()[:12],
+            "rev_before": fingerprint([str(f.name), st.st_size, st.st_mtime_ns]),
             "words": words, "terms": toks, "punct": ends >= max(1, len(words) // 80)}
+
+
+def known_rev(rev, s):
+    """The mark of a card or a clip is of the transcript as it is now."""
+    return bool(rev) and rev in (s["rev"], s["rev_before"])
+
+
+def inputs_of(m, parts, pad, rev):
+    """What a clip's pieces were cut from: the recording, the seconds, the margin and the transcript."""
+    return fingerprint([m["source"]["identity"], [[p["start"], p["end"]] for p in parts], pad, rev])
 
 
 # --- import: subtitles -> cues ----------------------------------------------------------------------------------
@@ -342,7 +350,7 @@ def cmd_init(a):
     except Exception:
         off = 0.0
     with editing_json(e / "longform.json", {}) as m:
-        m.update({"schema": SCHEMA, "source": {"file": rel(src, project), "name": src.name, "identity": ident(src),
+        m.update({"schema": SCHEMA, "source": {"file": rel(src, project), "name": src.name, "identity": file_identity(src),
                                                "duration": round(pr["dur"], 3), "w": pr["w"], "h": pr["h"],
                                                "fps": pr["fps"], "audio_offset": off}})
         if a.preset:
@@ -905,14 +913,14 @@ def cmd_extract(a):
     e = series_dir(a.edit)
     m = manifest(e)
     src = source_path(e, m)
-    if ident(src) != m["source"]["identity"]:
+    if not same_file(m["source"]["identity"], src):
         if src.stat().st_size != m["source"]["identity"].get("size") and not a.force:
             # another recording under the same name: the pieces cut before came from the old one and counted as fresh, so
             # one series held clips of two recordings (review 2026-12-19)
             sys.exit(f"{src.name} is another file than the one this series was started with (its size differs): register it "
                      f"with longform.py init edit/{e.name} \"{rel(src, project)}\", transcribe it, then check and approve the "
                      f"cards again. Nothing was changed")
-        warn(f"{src.name} changed since longform.py init (its time or place): the transcript's times may not fit it")
+        warn(f"{src.name} changed since longform.py init (its time): the transcript's times may not fit it")
     f, doc = load_cards(e)
     card = next((c for c in doc["clips"] if str(c["id"]) == str(a.id)), None)
     if card is None:
@@ -920,7 +928,7 @@ def cmd_extract(a):
     s = stream(e, m)
     ck = card.get("check") or {}
     if not a.force:
-        if ck.get("rev") != s["rev"] or not ck.get("key"):
+        if not known_rev(ck.get("rev"), s) or not ck.get("key"):
             sys.exit(f"card {a.id} was not checked against the current transcript: longform.py check {e.name}")
         if ck.get("asked") not in (None, asked_key(card)):  # its old seconds were cut, exit code 0 (review 2026-12-19)
             sys.exit(f"card {a.id} was changed after its check: longform.py check {e.name}, then the person approves it again")
@@ -943,7 +951,7 @@ def cmd_extract(a):
     tf = transcript_file(e, m)
     parent = load_json(tf) if s["kind"] == "words" else None
     lang = (parent or {}).get("language_code") or a.language
-    inputs = fingerprint([m["source"]["identity"], [[p["start"], p["end"]] for p in parts], pad, s["rev"]])
+    inputs = inputs_of(m, parts, pad, s["rev"])
     rec = (m.get("clips") or {}).get(str(card["id"])) or {}
     pieces = []
     recut = len(rec.get("pieces") or []) != len(parts)  # a piece added or dropped: the old cut.json no longer fits
@@ -954,7 +962,7 @@ def cmd_extract(a):
         t1 = min(dur_src, p["end"] + pad)
         frag = ce / "src" / f"{cid}{piece_id}.mp4"  # the folder's name: short and safe, whatever the recording is called
         old = next((x for x in rec.get("pieces") or [] if x.get("key") == piece_id), None)
-        fresh = (rec.get("inputs") == inputs and old and frag.is_file() and old.get("identity") == ident(frag))
+        fresh = (rec.get("inputs") in (inputs, inputs_of(m, parts, pad, s["rev_before"])) and old and same_file(old.get("identity"), frag))
         if not fresh:
             print(f"piece {piece_id}: {tc(t0)}–{tc(t1)} of {src.name} -> {rel(frag, project)} ...", flush=True)
             cut_piece(src, t0, t1 - t0, frag)
@@ -970,7 +978,7 @@ def cmd_extract(a):
             if errs:
                 sys.exit(f"the slice of piece {piece_id} is not a valid transcript: {errs[0]}")
             cur = load_json(out) if out.is_file() else None
-            if not (fresh and isinstance(cur, dict) and cur.get("source_identity") == fid):  # the same piece keeps its words:
+            if not (fresh and isinstance(cur, dict) and same_file(cur.get("source_identity"), frag)):  # the same piece keeps its words:
                 if cur and cur.get("words") != d["words"]:  # a word corrected by hand came back wrong (review 2026-12-19)
                     from transcribe import backup_path
                     b = backup_path(out, cur)
@@ -981,7 +989,7 @@ def cmd_extract(a):
         else:
             how = "whisper"
             cur = load_json(out) if out.is_file() else None
-            if not cur or cur.get("source_identity") != fid:
+            if not cur or not same_file(cur.get("source_identity"), frag):
                 print(f"piece {piece_id}: no word-level transcript of the recording, transcribing the piece (medium) ...",
                       flush=True)
                 cmd = [sys.executable, str(HERE / "transcribe.py"), str(ce), str(frag), "--model", a.model]
@@ -992,7 +1000,7 @@ def cmd_extract(a):
                     sys.exit(f"transcribe.py failed on piece {piece_id}")
         local = local_edges(load_json(out) or {}, card["parts"][k], p, t0)
         pieces.append({"key": piece_id, "file": rel(frag, project), "transcript": rel(out, project), "offset": round(t0, 3),
-                       "end": round(t1, 3), "start_in": local[0], "end_in": local[1], "identity": ident(frag),
+                       "end": round(t1, 3), "start_in": local[0], "end_in": local[1], "identity": file_identity(frag),
                        "words": how, "wav": rel(wav, project)})
     wrote = write_cut(ce, project, card, pieces, recut=bool(rec) and bool(recut))
     # recorded right after cut.json: a stop below (a preset that is not there, a setting refused) left a clip nobody knew
@@ -1579,7 +1587,7 @@ def cmd_status(a):
     total_mb = 0.0
     for c in cards:
         ck = c.get("check") or {}
-        chk = ("not checked" if not ck else "STALE (transcript changed)" if s and ck.get("rev") != s["rev"]
+        chk = ("not checked" if not ck else "STALE (transcript changed)" if s and not known_rev(ck.get("rev"), s)
                else "STALE (card changed)" if ck.get("asked") not in (None, asked_key(c))
                else f"{len(ck.get('errors') or [])} errors" if ck.get("errors") else "ok")
         rec = (m.get("clips") or {}).get(str(c["id"]))
@@ -1587,9 +1595,8 @@ def cmd_status(a):
         if rec:
             ce = project / rec["folder"]
             parts = [p.get("resolved") for p in c.get("parts") or []]
-            cur = (fingerprint([m["source"]["identity"], [[p["start"], p["end"]] for p in parts], rec_pad(m, rec), s["rev"]])
-                   if s and parts and all(parts) else None)
-            ex = "ok" if cur == rec.get("inputs") else "STALE (card or transcript changed: extract again)"
+            cur = ([inputs_of(m, parts, rec_pad(m, rec), s[k]) for k in ("rev", "rev_before")] if s and parts and all(parts) else [])
+            ex = "ok" if rec.get("inputs") in cur else "STALE (card or transcript changed: extract again)"
             line += f"; extracted {ex}; " + ", ".join(f"{k} {v}" for k, v in stage(ce, project))
             for p in rec.get("pieces") or []:
                 used.append((p["offset"], p["end"]))
