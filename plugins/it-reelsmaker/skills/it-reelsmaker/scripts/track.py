@@ -29,8 +29,9 @@ import argparse, importlib.util, shutil, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from passport import picture_of  # noqa: E402
 from pic_track import pic_shots  # noqa: E402
-from reels_common import edit_dir, load_json, utf8_stdio
+from reels_common import edit_dir, load_json, probe, utf8_stdio
 
 FPS = 30
 
@@ -59,7 +60,8 @@ def frames_of(video, start, dur, level=True):
     w, h = 1080 // HALF, 1920 // HALF
     # every frame as it is (no fps filter: it shifts frames on a rough cut whose first frame is not at 0; validate
     # samples the same frames, visual_plan._frames every=6)
-    r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video), "-vf",
+    # 2 ms early: a frame's time rounded up to the millisecond (0.0667 -> 0.067) would start at the next frame
+    r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, start - 0.002):.3f}", "-t", f"{dur:.3f}", "-i", str(video), "-vf",
                         f"scale=1080:1920,scale={w}:{h}:flags=area,format=gray", "-fps_mode", "passthrough",
                         "-f", "rawvideo", "-"], capture_output=True, timeout=600)
     n = len(r.stdout) // (w * h)
@@ -138,11 +140,12 @@ def follow(frames, p0, breaks):
     return out, n0
 
 
-def rows_of(track, fps=FPS, joint=False):
+def rows_of(track, fps=FPS, joint=False, cut=None):
     """Per-frame dots -> path rows [t, x, y, v, s] every 2 frames (and the last), x, y on the 1080x1920 rough cut,
     smoothed over 5 frames where seen; after a loss: held HOLD_S, faded over FADE_S, then hidden. joint: the track
     ended at a joint of the rough cut, where the picture changes whole: the fade ends on the joint's frame (held past
-    it, the dot stood 0.3 s over another shot; a real tour, a tower over a cut to the street)."""
+    it, the dot stood 0.3 s over another shot; a real tour, a tower over a cut to the street). cut: the first joint after
+    an earlier loss: the hold and the fade are over by it too."""
     seen = [k for k, r in enumerate(track) if r[2]]
     last = seen[-1] if seen else 0
     if joint and last < len(track) - 1:
@@ -152,6 +155,11 @@ def rows_of(track, fps=FPS, joint=False):
     else:
         vis = lambda k: 1.0 if k <= last or (k - last) / fps <= HOLD_S else max(0.0, 1 - ((k - last) / fps - HOLD_S) / FADE_S)
         marks = [(last / fps + HOLD_S, 1.0), (last / fps + HOLD_S + FADE_S, 0.0)]
+        if cut is not None and cut / fps < marks[1][0]:  # the next shot comes before the fade is over
+            f1 = cut / fps
+            f0 = max(last / fps, f1 - FADE_S)
+            vis = lambda k: 1.0 if k / fps <= f0 else max(0.0, 1 - (k / fps - f0) / max(1e-6, f1 - f0))
+            marks = [(f0, 1.0), (f1, 0.0)]
     xs, ys = [], []
     for k in range(len(track)):
         j = min(k, last)
@@ -185,9 +193,13 @@ def main():
     if not shutil.which("ffmpeg"):
         sys.exit("no ffmpeg on PATH")
     e = edit_dir(a.edit)
-    video = e / "final.mp4"
+    video = picture_of(e, "so there is nothing to follow")
     if not video.is_file():
         sys.exit(f"no {video}: the rough cut is tracked (cut.py)")
+    fps = probe(video)["fps"]
+    if fps and abs(fps - FPS) > 0.5:  # the path counts frames at the kit's 30: at 25 the dot would run ahead of the picture
+        sys.exit(f"{video.name} has {fps:g} frames a second, a track needs {FPS}: set \"fps\": {FPS} in cut.json, run cut.py "
+                 f"again, then track")
     plan = load_json(vp.plan_path(e)) or {}
     c = next((i for i in plan.get("inserts", []) if i.get("id") == a.id), None)
     if not c or c.get("kind") != "callout":
@@ -215,7 +227,7 @@ def main():
     amp = max(((r[0] * HALF - ax) ** 2 + (r[1] * HALF - ay) ** 2) ** 0.5 for r in seen)
     lost_at = next((k for k, r in enumerate(track) if not r[2]), None)
     joint = lost_at is not None and lost_at in breaks
-    rows = rows_of(track, joint=joint)
+    rows = rows_of(track, joint=joint, cut=None if lost_at is None else min((b for b in breaks if b > lost_at), default=None))
     scales = [r[3] for r in seen]
     print(f"{a.id}: {len(seen)} of {len(track)} frames followed ({n} points), up to {amp:.0f} px from the anchor, "
           f"scale {min(scales):.2f}-{max(scales):.2f}"

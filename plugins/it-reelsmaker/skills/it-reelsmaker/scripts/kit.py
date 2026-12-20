@@ -32,9 +32,10 @@ import argparse, fnmatch, json, os, re, shlex, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (REMOTION_LEFTOVERS, SETTINGS_FILE, SKILL, edit_dir, editing_json, is_project, probe,
+from passport import stage_marks, stale_note
+from reels_common import (REMOTION_LEFTOVERS, SETTINGS_FILE, SKILL, edit_dir, editing_json, is_project, load_json, probe,
                           project_root, remotion_leftovers, remotion_tmp, remove_tree, save_json, sweep_tmp, tmp_root,
-                          utf8_stdio)
+                          utf8_stdio, warn)
 
 KIT = SKILL / "assets" / "remotion-kit"
 STARTER = SKILL / "assets" / "remotion-starter"
@@ -169,9 +170,12 @@ def remember(rem):
 
 def cmd_new(a):
     rem = outside_plugin(Path(a.dir).resolve())
-    if rem.exists() and (not rem.is_dir() or any(rem.iterdir())):
+    unfinished = rem / ".kit-new"  # a run that stopped half way (a full disk): its own files are written again
+    if rem.exists() and (not rem.is_dir() or any(rem.iterdir())) and not unfinished.is_file():
         sys.exit(f"{rem} exists and is not empty; for an existing Remotion project use kit.py update --remotion {a.dir}")
     name = re.sub(r"[^a-z0-9-]+", "-", (a.name or rem.name).lower()).strip("-") or "reels"
+    rem.mkdir(parents=True, exist_ok=True)
+    unfinished.touch()
     for f in sorted(STARTER.rglob("*")):
         if f.is_file():
             r = f.relative_to(STARTER)
@@ -188,6 +192,7 @@ def cmd_new(a):
         put(KIT / "gen" / name, rem / "src" / "gen" / name)
     for d in ("src/brands", "src/plans", "public"):
         (rem / d).mkdir(parents=True, exist_ok=True)
+    unfinished.unlink()
     print(f"created the Remotion project {rem} (kit {kit_version(KIT)})")
     remember(rem)
     print("next (downloads the packages from npm, ~300 MB; the first render also downloads Remotion's headless "
@@ -209,8 +214,10 @@ def cmd_check(a):
     for label, files in (("missing", missing), ("differs", changed), ("not in the plugin's kit", extra)):
         for p in files:
             print(f"  {label}: src/{p.as_posix()}")
+    for name in gen_missing(rem):
+        print(f"  missing: src/gen/{name}")
     cache_hint(rem)
-    if missing or changed:
+    if missing or changed or gen_missing(rem):
         print(f"update: {script_cmd('kit.py')} update --remotion \"{rem}\" (replaced files are backed up first)")
         return 1
     print("the kit matches the plugin")
@@ -230,12 +237,16 @@ def cache_hint(rem):
               f"found at position N\". Add: {CACHE_LINE}")
 
 
+def gen_missing(rem):
+    """src/gen/ files the project lacks: ReelKit imports them, so without one nothing builds."""
+    return [name for name in GEN_FILES if not (Path(rem) / "src" / "gen" / name).is_file()]
+
+
 def add_gen(rem):
     """src/gen/ files the project lacks (the person's own: added when missing, never replaced)."""
-    for name in GEN_FILES:
-        if not (rem / "src" / "gen" / name).exists():
-            put(KIT / "gen" / name, rem / "src" / "gen" / name)
-            print(f"  add: src/gen/{name}")
+    for name in gen_missing(rem):
+        put(KIT / "gen" / name, rem / "src" / "gen" / name)
+        print(f"  add: src/gen/{name}")
 
 
 def cmd_update(a):
@@ -346,11 +357,25 @@ def cmd_render(a, still=False):
     e = edit_dir(a.edit)
     rem = remotion_dir(a.remotion)
     props = props_path(e, a.props)
+    # a piece to look at (--frames, or the same in --extra) is not the video: its own file, and no render.json (it took the
+    # full render's name and place, and the cover and the master were made from one second: review 2026-12-19)
+    part = None if still else a.frames or next((m.group(1) for m in [re.search(r"--frames[= ](\S+)", a.extra or "")] if m), None)
+    old = stale_note(e, props)
+    if old and not (still or part or a.stale_props):  # 8-10 minutes of a video nobody wants
+        sys.exit(f"not rendered: {old}. To render these props as they are: --stale-props")
+    if old:
+        warn(old)
+    staged = stage_marks(props)
     if still:
         out = Path(a.out).resolve() if a.out else e / "verify" / f"still-{a.comp}-{a.frame}.png"
         cmd = [npx(), "--no", "remotion", "still", a.comp, str(out), f"--props={props}", f"--frame={a.frame}"]
     else:
-        out = Path(a.out).resolve() if a.out else rem / "out" / f"{e.name}.mp4"
+        full = rem / "out" / f"{e.name}.mp4"
+        out = Path(a.out).resolve() if a.out else \
+            full.with_name(f"{e.name}-frames-{re.sub(r'[^0-9]+', '-', part).strip('-')}.mp4") if part else full
+        rec = load_json(e / "render.json") or {}
+        if part and rec.get("ok") and rec.get("out") and Path(rec["out"]) == out:
+            sys.exit(f"--frames {part} would replace the full render {out}: give the piece another --out")
         cmd = [npx(), "--no", "remotion", "render", a.comp, str(out), f"--props={props}"]
         if a.concurrency:
             cmd.append(f"--concurrency={a.concurrency}")
@@ -384,8 +409,14 @@ def cmd_render(a, still=False):
         print(f"still: {out} (frame {a.frame}, {took:.0f} s)")
         return 0
     dur = probe(out).get("dur") if fresh else None
+    if part:
+        if code != 0 or not fresh or not dur:
+            sys.exit(f"the render of frames {part} failed (code {code}). Log {log}:\n{log_tail(log)}")
+        print(f"frames {part}: {out} — {dur:.2f} s, to look at; the full render and render.json are as they were")
+        return 0
     save_json(e / "render.json", {"out": str(out), "comp": a.comp, "props": str(props), "ok": bool(code == 0 and dur),
                                   "code": code, "seconds": round(took, 1), "duration": dur, "attempts": attempts,
+                                  **({"staged": staged} if staged else {}),  # which stage it shows (poster.py pick)
                                   "at": time.strftime("%Y-%m-%d %H:%M:%S")})
     if code != 0 or not fresh or not dur:
         why = f"code {code}" + ("" if fresh else (", the file is from an earlier render" if out.exists() else ", no file"))
@@ -446,6 +477,8 @@ def main(argv=None):
         if name == "render":
             p.add_argument("--concurrency", type=int, help="Remotion's threads (1-2 on an 8 GB laptop with other apps open)")
             p.add_argument("--frames", help="a range of frames, A-B")
+            p.add_argument("--stale-props", action="store_true", help="render even though the plan, the words, the brand or the "
+                           "settings changed after the stage the props are from (without it such a render is refused)")
         else:
             p.add_argument("--frame", type=int, required=True)
     p = sub.add_parser("clean-temp", help="old Remotion temp folders: list them, --yes removes them")

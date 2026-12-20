@@ -5,6 +5,7 @@
 import { Easing, interpolate, spring } from "remotion";
 import type { Brand } from "../brand";
 import type { Word } from "../Subtitles";
+import { spanFrames } from "../series";
 import { Loudness, ResolvedTone, SceneMode, SceneSpec, SceneTone, SceneTransition, Timeline, readBrandTone } from "./types";
 
 export type EnterKind = "rise" | "fade" | "scale" | "slide" | "slam" | "zoom" | "cut";
@@ -149,7 +150,7 @@ const speaking = (words: Word[], a: number, b: number) => words.some((w) => w.st
  *  back-to-back scenes showed 14–15 frames of bare field. visual_plan.py scene_timeline computes the same. */
 export const sceneTimeline = (spec: SceneSpec, tone: SceneTone, mode: SceneMode, fps: number, words: Word[], scenesOnly = false): Timeline => {
   const row = SCENE_TONES[tone];
-  const n = Math.max(1, Math.round(spec.dur * fps));
+  const n = spanFrames(spec.start, spec.dur, fps);
   let tin: SceneTransition = spec.transition_in ?? row.transition;
   let tout: SceneTransition = spec.transition_out ?? row.transition;
   const smooth = (t: SceneTransition) => t === "fade" || t === "slide" || t === "whip";

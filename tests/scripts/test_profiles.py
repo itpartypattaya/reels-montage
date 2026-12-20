@@ -88,7 +88,11 @@ def test_an_ad_checks_the_safe_zone_the_brand_and_the_length(project):
     assert "ALL-2 ok" in r.stdout  # 30 s fits the ad's 15-34 s
     assert "AD-9 ok" in r.stdout  # "Subscribe and save" is spoken at the end
     assert "confirm by eye" in r.stdout and "AD-3" in r.stdout
-    # the corner logo from the first frame counts as the brand seen
+    # the corner logo from the first frame counts as the brand seen, when the brand has a logo to draw
+    bf = project / "brands" / "acme" / "brand.json"
+    b = json.loads(bf.read_text(encoding="utf-8"))
+    b["logos"] = {**(b.get("logos") or {}), "on_dark": "logo.png"}
+    write_json(bf, b)
     r = run_script("visual_plan.py", "validate", "edit/4821", "--corner", cwd=project, check=False)
     assert "AD-2 ok" in r.stdout
 

@@ -20,7 +20,7 @@ import argparse, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, u
 try:  # the core's scripts folder is on sys.path when this runs through the core's addon.py
     from codescene import (CODE_STYLE, FIELDS, base_item, check as core_check, engine_of, gen_inserts, md_head, md_tail,
                            num, plan_of, put, safe_ingest, scene_text, scene_words)
-    from reels_common import edit_dir, editing_json, effective, load_json, safe_slug, save_json, utf8_stdio, warn
+    from reels_common import edit_dir, editing_json, effective, load_json, run, safe_slug, save_json, utf8_stdio, warn
 except ImportError as exc:  # no core on the path at all, or an older core without one of these names
     sys.exit("run this through the core: python <it-reelsmaker scripts>/addon.py gen <command> ..."
              if isinstance(exc, ModuleNotFoundError) else
@@ -233,6 +233,12 @@ def fal_wait(job, key, timeout_s=900, every=5):
         time.sleep(every)
 
 
+def is_video(f):
+    """Does a frame of the file decode? An error page or a broken clip saved as .mp4 does not."""
+    return run(["ffmpeg", "-v", "error", "-i", str(f), "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"],
+               check=False).returncode == 0
+
+
 def finish_job(e, i, key):
     """Wait for a paid job, download and prepare the clip. A network error or a timeout keeps the job in the plan."""
     g = i["gen"]
@@ -240,9 +246,14 @@ def finish_job(e, i, key):
     request_tag = hashlib.sha256(str(job["request_id"]).encode()).hexdigest()
     raw = e / "generated" / f"{safe_slug(i['id'], 'insert id')}-{request_tag}.mp4"
     try:
+        if raw.exists() and not is_video(raw):
+            raw.unlink()  # a bad download kept from before: the paid job still has the clip
         if not raw.exists():
             url = fal_wait(job, key)
             download(url, raw)
+            if not is_video(raw):
+                raw.unlink()
+                raise RuntimeError("what arrived is not a video")
         job["status"] = "COMPLETED"
         g["model"] = job.get("model")
         g["publish_note"] = AI_LABEL
@@ -320,7 +331,8 @@ def cmd_run(a):
     e = edit_dir(a.edit)
     plan, (s, prov, doc, bdir, brand) = plan_of(e)
     eff, why = effective(s)
-    todo = [i for i in gen_inserts(plan) if (i.get("gen") or {}).get("engine") == "model" and i["status"] != "ready"]
+    todo = [i for i in gen_inserts(plan) if (i.get("gen") or {}).get("engine") == "model"
+            and i["status"] not in ("ready", "skipped")]  # skipped: declined, not to be paid for (an older core lists it too)
     if not todo:
         print("nothing to generate with a model")
         return
@@ -338,6 +350,9 @@ def cmd_run(a):
     # 1) jobs already paid for: resume them (no "yes" on the price needed: no new money is spent)
     resume = [i for i in todo if ((i.get("gen") or {}).get("job") or {}).get("request_id")
               and i["gen"]["job"].get("status") != "DONE"]
+    # counted before the resumed jobs: one that fails below loses its job, and a replacement is paid for anew, so it
+    # waits for the next run and its own "yes" to the price
+    fresh = [i for i in todo if not (i.get("gen") or {}).get("job")]
     for i in resume:
         job = i["gen"]["job"]
         if job.get("provider", "fal") != "fal":
@@ -352,7 +367,6 @@ def cmd_run(a):
             continue
         print(f"{i['id']}: resuming job {job['request_id']} ({job.get('model')}) without paying again")
         finish_job(e, i, key)
-    fresh = [i for i in todo if not (i.get("gen") or {}).get("job")]
     if not fresh:
         return
 

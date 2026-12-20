@@ -57,8 +57,9 @@ import argparse, hashlib, json, math, os, re, subprocess, sys, time, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (NUMBER_RE, edit_dir, editing_json, is_project, load_json, locked, probe, project_root,
-                          project_settings, rel, run, safe_slug, save_json, speaker_of, utf8_stdio, warn)
+from reels_common import (NUMBER_RE, edit_dir, editing_json, file_identity, is_project, load_json, locked, probe,
+                          project_root, project_settings, rel, run, safe_slug, same_file, save_json, save_text, speaker_of, utf8_stdio, warn)
+from passport import measured, measured_note, render_state, stage_state  # noqa: E402
 from pic_track import follows_sound  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -138,11 +139,6 @@ def same_term(a, b):
     return False
 
 
-def ident(p):
-    st = Path(p).stat()
-    return {"path": str(Path(p).resolve()), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
-
-
 def fingerprint(obj):
     return hashlib.sha1(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
 
@@ -209,8 +205,21 @@ def stream(e, m):
             toks.append((t, i))
     ends = sum(1 for w in words if SENTENCE_END.search(w["text"]))
     st = f.stat()
-    return {"kind": kind, "file": f, "rev": fingerprint([str(f.name), st.st_size, st.st_mtime_ns]),
+    # by content: on another computer the file's time can be another one, and every card had to be checked and every clip
+    # was cut again. rev_before: how versions up to 1.41 wrote it, still accepted
+    return {"kind": kind, "file": f, "rev": hashlib.sha1(f.name.encode() + f.read_bytes()).hexdigest()[:12],
+            "rev_before": fingerprint([str(f.name), st.st_size, st.st_mtime_ns]),
             "words": words, "terms": toks, "punct": ends >= max(1, len(words) // 80)}
+
+
+def known_rev(rev, s):
+    """The mark of a card or a clip is of the transcript as it is now."""
+    return bool(rev) and rev in (s["rev"], s["rev_before"])
+
+
+def inputs_of(m, parts, pad, rev):
+    """What a clip's pieces were cut from: the recording, the seconds, the margin and the transcript."""
+    return fingerprint([m["source"]["identity"], [[p["start"], p["end"]] for p in parts], pad, rev])
 
 
 # --- import: subtitles -> cues ----------------------------------------------------------------------------------
@@ -241,12 +250,15 @@ def clean_line(l):
 def cues_from(raw):
     """Subtitle cues -> clean cues: markup and sound tags out (kept as tags), "Name:" prefixes as the speaker, and the
     rolling captions of YouTube folded (each cue repeats the line before it, and 10 ms cues repeat it again)."""
-    out, prev_last = [], None
+    out, prev_last, prev_end = [], None, None
     speaker = None
     for c in raw:
         lines = [clean_line(l) for l in c["lines"]]
         lines = [l for l in lines if l]
-        if lines and prev_last is not None and lines[0] == prev_last:
+        # rolling captions follow each other without a break; the same words ten seconds later are said again
+        rolling = prev_end is not None and c["start"] - prev_end < 0.5
+        prev_end = c["end"]
+        if lines and rolling and lines[0] == prev_last:
             lines = lines[1:]
         if c["lines"]:
             last = [clean_line(l) for l in c["lines"] if clean_line(l)]
@@ -269,12 +281,12 @@ def cues_from(raw):
         if not t:
             if out and tags:
                 out[-1]["tags"] = sorted(set(out[-1].get("tags", []) + tags))
-            if out and c["end"] > out[-1]["end"] and c["start"] - out[-1]["end"] < 0.5:
+            if out and not tags and c["end"] > out[-1]["end"] and c["start"] - out[-1]["end"] < 0.5:  # music is not speech going on
                 out[-1]["end"] = round(c["end"], 3)
             if not out and tags:
                 out.append({"start": round(c["start"], 3), "end": round(c["end"], 3), "text": "", "tags": tags})
             continue
-        if out and out[-1]["text"] and t == out[-1]["text"]:
+        if out and rolling and out[-1]["text"] and t == out[-1]["text"] and out[-1].get("speaker") == speaker:
             out[-1]["end"] = round(max(out[-1]["end"], c["end"]), 3)
             continue
         cue = {"start": round(c["start"], 3), "end": round(max(c["end"], c["start"] + 0.05), 3), "text": t}
@@ -333,13 +345,19 @@ def cmd_init(a):
     pr = probe(src)
     if not pr.get("dur") or not pr.get("has_audio"):
         sys.exit(f"{src}: no duration or no sound track (ffprobe)")
+    if not pr.get("w"):  # it came to light at extract, after the transcript and the approval (review 2026-12-19)
+        sys.exit(f"{src.name} is sound only: clips are cut out of a recording with a picture. Give the video of this recording; "
+                 f"a sound-only one can become a video with scenes or shots over the voice (references/no-speaker.md)")
     try:
         from reels_common import audio_offset
         off = audio_offset(src)
     except Exception:
         off = 0.0
     with editing_json(e / "longform.json", {}) as m:
-        m.update({"schema": SCHEMA, "source": {"file": rel(src, project), "name": src.name, "identity": ident(src),
+        # the same recording, moved: its clips were cut from this identity, and a new path made them all again (2026-12-20)
+        was = (m.get("source") or {}).get("identity")
+        m.update({"schema": SCHEMA, "source": {"file": rel(src, project), "name": src.name,
+                                               "identity": was if same_file(was, src) else file_identity(src),
                                                "duration": round(pr["dur"], 3), "w": pr["w"], "h": pr["h"],
                                                "fps": pr["fps"], "audio_offset": off}})
         if a.preset:
@@ -437,7 +455,8 @@ def cmd_outline(a):
     od = e / "outline"
     od.mkdir(exist_ok=True)
     for f in od.glob("part-*.md"):
-        f.unlink()
+        if re.fullmatch(r"part-\d+\.md", f.name):  # its own parts; the person's notes beside them stay
+            f.unlink()
     spk_time = {}
     for l in lines:
         if l[2]:
@@ -621,6 +640,8 @@ def resolve_part(s, p, dur, prev_end=None):
          "first": " ".join(w["text"] for w in wlist[w0:w0 + 6]), "last": " ".join(w["text"] for w in wlist[max(w0, w1 - 5):w1 + 1])}
     if r["end"] <= r["start"]:
         errs.append(f"{tc(r['start'])}: the last words come before the first ones")
+    elif r["end"] > dur + 0.5:  # words of subtitles longer than the recording (another version of it)
+        errs.append(f"{tc(r['start'])}–{tc(r['end'])} is outside the recording (0–{tc(dur)}): the transcript is longer than it")
     return r, errs, notes
 
 
@@ -648,8 +669,8 @@ def check_card(s, card, others, excluded, length, dur):
             warns.append(f"{lab}: only {r['end'] - r['start']:.1f} s")
         for x in excluded:
             o = min(r["end"], x["end"]) - max(r["start"], x["start"])
-            if o > 0.3:
-                errs.append(f"{lab}: {o:.1f} s inside the excluded stretch {tc(x['start'])}–{tc(x['end'])}"
+            if o > 0.01:  # a name is said in 0.2 s; under that it is the rounding of two edges
+                errs.append(f"{lab}: {o:.2f} s inside the excluded stretch {tc(x['start'])}–{tc(x['end'])}"
                             + (f" ({x['why']})" if x.get("why") else ""))
         if s["punct"]:
             w0, w1 = r["w0"], r["w1"]
@@ -713,6 +734,11 @@ def load_cards(e):
     return f, doc
 
 
+def asked_key(card):
+    """What the card asks for: its pieces as written, without what check found (resolved)."""
+    return fingerprint([{k: v for k, v in p.items() if k != "resolved"} for p in card.get("parts") or []])
+
+
 def cmd_check(a):
     e = series_dir(a.edit)
     m = manifest(e)
@@ -727,6 +753,9 @@ def cmd_check(a):
                              "why": x.get("why")})
         length = tuple(float(v) for v in (doc.get("length") or LENGTH))
         cards = doc["clips"]
+        gone = [x for x in a.clip or [] if x not in {str(c["id"]) for c in cards}]
+        if gone:
+            sys.exit(f"no card {', '.join(gone)} in {f} (there are: {', '.join(str(c['id']) for c in cards) or 'none'})")
         for c in cards:  # first run: every card's pieces, for the overlap and sameness checks
             res = []
             for p in c.get("parts") or []:
@@ -750,7 +779,7 @@ def cmd_check(a):
             if dropped:
                 c["status"] = "proposed"
                 warns.insert(0, "its pieces moved since the person approved it: approve it again")
-            c["check"] = {"rev": s["rev"], "key": key, "errors": errs, "warnings": warns,
+            c["check"] = {"rev": s["rev"], "key": key, "asked": asked_key(c), "errors": errs, "warnings": warns,
                           "length": round(sum(r["end"] - r["start"] for r in res), 1) if res else None}
             n_err += len(errs)
             head = f"{c['id']} {c.get('title', '')[:50]}"
@@ -892,13 +921,73 @@ def reelcfg(*args):
     return r.stdout.strip()
 
 
+def folder_owner(project, ce, e, card_id):
+    """(series, card) another clip was extracted into this folder by, or None: series "demo-1" with card 2 and series
+    "demo" with card 1-2 have one folder name, and so do cards A and a on Windows and macOS."""
+    for lf in sorted((project / "edit").glob("*/longform.json")):
+        for cid, rec in ((load_json(lf, {}) or {}).get("clips") or {}).items():
+            if Path(str(rec.get("folder", ""))).name.lower() == ce.name.lower() and (lf.parent.name, str(cid)) != (e.name, str(card_id)):
+                return lf.parent.name, str(cid)
+    return None
+
+
+CARD_MARKS = ("<!-- clip card: rewritten by longform.py extract -->", "<!-- /clip card -->")
+
+
+def write_project_md(ce, card, e, m, pieces, recut):
+    """The clip's project.md: the next session starts from it. The card's part between the marks follows every extract (the
+    old seconds and hook stayed after a changed card); the decisions and open items below it are the person's."""
+    f = ce / "project.md"
+    part = [CARD_MARKS[0], f"Clip {card['id']} of the series {e.name}: from the long recording {m['source']['name']}, "
+            + ", ".join(f"piece {x[PIECE_ID]} {tc(x['offset'])}–{tc(x['end'])} ({x['file']})" for x in pieces) + ".",
+            "Times in cut.json are seconds of each piece's own file; the recording's second = piece offset + "
+            "the piece's second.", "", "## Card", ""]
+    for k, label in (("hook", "Hook"), ("why", "Why"), ("ending", "Ending"), ("speaker", "Speaker"), ("other_voice", "The other voice")):
+        if card.get(k):
+            part.append(f"- {label}: {card[k]}")
+    if card.get("risks"):
+        part.append("- Risks: " + "; ".join(card["risks"]))
+    part = "\n".join(part + [CARD_MARKS[1]])
+    if not f.exists():
+        save_text(f, f"# {card.get('title') or ce.name}\n\n{part}\n\n## Decisions\n\n## Open items\n")
+        return
+    old = f.read_text(encoding="utf-8")
+    a, b = old.find(CARD_MARKS[0]), old.find(CARD_MARKS[1])
+    if 0 <= a < b:
+        save_text(f, old[:a] + part + old[b + len(CARD_MARKS[1]):])
+    elif recut:  # written by a version before the marks, or by hand
+        warn(f"{f.name} describes the pieces cut before; the new ones: " + part.splitlines()[1])
+
+
+def label_by_cues(doc, cues, t0):
+    """Whisper gives no speaker labels; the imported subtitles' names go to the piece's words by time. -> how many words
+    got one, or None when there is nothing to do (no names, or the words have labels)."""
+    cues = [c for c in cues if c.get("speaker")]
+    words = [w for w in doc.get("words") or [] if w.get("type", "word") == "word" and w.get("start") is not None]
+    if not cues or not words or any(speaker_of(w) for w in words):
+        return None
+    n = 0
+    for w in words:
+        t = t0 + (float(w["start"]) + float(w["end"])) / 2
+        c = min(cues, key=lambda c: max(c["start"] - t, t - c["end"], 0.0))
+        if max(c["start"] - t, t - c["end"], 0.0) <= 1.0:  # subtitles are a second off at their edges
+            w["speaker"], n = c["speaker"], n + 1
+    return n
+
+
 def cmd_extract(a):
     project = project_root()
     e = series_dir(a.edit)
     m = manifest(e)
     src = source_path(e, m)
-    if ident(src) != m["source"]["identity"]:
-        warn(f"{src.name} changed since longform.py init (size or time): the transcript's times may not fit it")
+    if not same_file(m["source"]["identity"], src):
+        if src.stat().st_size != m["source"]["identity"].get("size") and not a.force:
+            # another recording under the same name: the pieces cut before came from the old one and counted as fresh, so
+            # one series held clips of two recordings (review 2026-12-19)
+            sys.exit(f"{src.name} is another file than the one this series was started with (its size differs): register it "
+                     f"with longform.py init edit/{e.name} \"{rel(src, project)}\", transcribe it, then check and approve the "
+                     f"cards again. Nothing was changed")
+        warn(f"{src.name} changed since longform.py init (its time): the transcript's times may not fit it")
     f, doc = load_cards(e)
     card = next((c for c in doc["clips"] if str(c["id"]) == str(a.id)), None)
     if card is None:
@@ -906,8 +995,10 @@ def cmd_extract(a):
     s = stream(e, m)
     ck = card.get("check") or {}
     if not a.force:
-        if ck.get("rev") != s["rev"] or not ck.get("key"):
+        if not known_rev(ck.get("rev"), s) or not ck.get("key"):
             sys.exit(f"card {a.id} was not checked against the current transcript: longform.py check {e.name}")
+        if ck.get("asked") not in (None, asked_key(card)):  # its old seconds were cut, exit code 0 (review 2026-12-19)
+            sys.exit(f"card {a.id} was changed after its check: longform.py check {e.name}, then the person approves it again")
         if ck.get("errors"):
             sys.exit(f"card {a.id} has errors (longform.py check): fix them first")
         if card.get("status") != "approved":
@@ -918,6 +1009,11 @@ def cmd_extract(a):
         sys.exit(f"card {a.id}: its pieces are not resolved (longform.py check)")
     cid = f"{e.name}-{safe_slug(str(card['id']), 'card id')}"
     ce = project / "edit" / cid
+    owner = folder_owner(project, ce, e, card["id"])
+    if owner:
+        sys.exit(f"{rel(ce, project)} is the clip of card {owner[1]} of the series {owner[0]}: extracting card {card['id']} of "
+                 f"{e.name} there would replace its footage. Give this card another id in {f.name} (then check and approve it). "
+                 f"Nothing was changed")
     voice_over_refusal(ce)  # before the first change of the clip's folder: a refusal leaves it exactly as it was
     (ce / "src").mkdir(parents=True, exist_ok=True)
     (ce / "transcripts").mkdir(exist_ok=True)
@@ -927,7 +1023,7 @@ def cmd_extract(a):
     tf = transcript_file(e, m)
     parent = load_json(tf) if s["kind"] == "words" else None
     lang = (parent or {}).get("language_code") or a.language
-    inputs = fingerprint([m["source"]["identity"], [[p["start"], p["end"]] for p in parts], pad, s["rev"]])
+    inputs = inputs_of(m, parts, pad, s["rev"])
     rec = (m.get("clips") or {}).get(str(card["id"])) or {}
     pieces = []
     recut = len(rec.get("pieces") or []) != len(parts)  # a piece added or dropped: the old cut.json no longer fits
@@ -938,7 +1034,7 @@ def cmd_extract(a):
         t1 = min(dur_src, p["end"] + pad)
         frag = ce / "src" / f"{cid}{piece_id}.mp4"  # the folder's name: short and safe, whatever the recording is called
         old = next((x for x in rec.get("pieces") or [] if x.get("key") == piece_id), None)
-        fresh = (rec.get("inputs") == inputs and old and frag.is_file() and old.get("identity") == ident(frag))
+        fresh = (rec.get("inputs") in (inputs, inputs_of(m, parts, pad, s["rev_before"])) and old and same_file(old.get("identity"), frag))
         if not fresh:
             print(f"piece {piece_id}: {tc(t0)}–{tc(t1)} of {src.name} -> {rel(frag, project)} ...", flush=True)
             cut_piece(src, t0, t1 - t0, frag)
@@ -953,24 +1049,39 @@ def cmd_extract(a):
             errs = [x for x in check_doc(d) if not x.startswith("note:")]  # a long word is a note, not a fault
             if errs:
                 sys.exit(f"the slice of piece {piece_id} is not a valid transcript: {errs[0]}")
-            save_json(out, d)
+            cur = load_json(out) if out.is_file() else None
+            if not (fresh and isinstance(cur, dict) and same_file(cur.get("source_identity"), frag)):  # the same piece keeps its words:
+                if cur and cur.get("words") != d["words"]:  # a word corrected by hand came back wrong (review 2026-12-19)
+                    from transcribe import backup_path
+                    b = backup_path(out, cur, "prev")
+                    if b:
+                        save_json(b, cur)
+                        warn(f"{out.name} is cut anew from the whole transcript; the one before (its corrections too) is {b.name}")
+                save_json(out, d)
         else:
             how = "whisper"
-            cur = load_json(out) if out.is_file() else None
-            if not cur or cur.get("source_identity") != fid:
-                print(f"piece {piece_id}: no word-level transcript of the recording, transcribing the piece (medium) ...",
-                      flush=True)
-                cmd = [sys.executable, str(HERE / "transcribe.py"), str(ce), str(frag), "--model", a.model]
-                if lang:
-                    cmd += ["--language", lang]
-                r = subprocess.run(cmd)
-                if r.returncode != 0:
-                    sys.exit(f"transcribe.py failed on piece {piece_id}")
+            print(f"piece {piece_id}: no word-level transcript of the recording: the piece's own words (Whisper) ...", flush=True)
+            # transcribe.py knows whether its cache fits the model and the language asked for now
+            r = subprocess.run([sys.executable, str(HERE / "transcribe.py"), str(ce), str(frag),
+                                *(["--model", a.model] if a.model else []), *(["--language", lang] if lang else [])])
+            if r.returncode != 0:
+                sys.exit(f"transcribe.py failed on piece {piece_id}")
+            d = load_json(out) or {}
+            named = label_by_cues(d, (load_json(s["file"], {}) or {}).get("cues") or [], t0)
+            if named:
+                save_json(out, d)
+                print(f"piece {piece_id}: the speakers of {named} words are from the subtitles (by time, ±1 s): check them where "
+                      f"one speaker takes over from the other")
         local = local_edges(load_json(out) or {}, card["parts"][k], p, t0)
         pieces.append({"key": piece_id, "file": rel(frag, project), "transcript": rel(out, project), "offset": round(t0, 3),
-                       "end": round(t1, 3), "start_in": local[0], "end_in": local[1], "identity": ident(frag),
-                       "words": how, "wav": rel(wav, project)})
+                       "end": round(t1, 3), "start_in": local[0], "end_in": local[1], "identity": file_identity(frag),
+                       "words": how, "wav": rel(wav, project), **({"dur": pr["dur"]} if pr.get("dur") else {})})
     wrote = write_cut(ce, project, card, pieces, recut=bool(rec) and bool(recut))
+    # recorded right after cut.json: a stop below (a preset that is not there, a setting refused) left a clip nobody knew
+    # of, and the next extract kept a cut.json of other pieces (review 2026-12-19)
+    with editing_json(e / "longform.json", {}) as mm:
+        mm.setdefault("clips", {})[str(card["id"])] = {"folder": rel(ce, project), "inputs": inputs, "pad": pad,
+                                                       "pieces": pieces, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
     # the series' settings go into a new reel.json; a run that stopped between the preset and the --set leaves the mark,
     # and the next extract applies them again: reel.json was there, so they were never set (review 2026-11-17 #32)
     pending = ce / ".series-settings-pending"
@@ -992,27 +1103,10 @@ def cmd_extract(a):
         if w > h and "format" not in sets and "format" not in now:
             sets["format"] = "framed"
         if sets:
-            print(reelcfg("save", str(ce), "--set", *[f"{k2}={v if not isinstance(v, (list, dict)) else json.dumps(v)}"
+            print(reelcfg("save", str(ce), "--set", *[f"{k2}={v if isinstance(v, str) else json.dumps(v)}"  # null, not "None"
                                                      for k2, v in sets.items()]))
         pending.unlink()
-    pm = ce / "project.md"
-    if not pm.exists():
-        lines = [f"# {card.get('title') or cid}", "",
-                 f"Clip {card['id']} of the series {e.name}: from the long recording {m['source']['name']}, "
-                 + ", ".join(f"piece {x[PIECE_ID]} {tc(x['offset'])}–{tc(x['end'])} ({x['file']})" for x in pieces) + ".",
-                 "Times in cut.json are seconds of each piece's own file; the recording's second = piece offset + "
-                 "the piece's second.", "", "## Card", ""]
-        for piece_id, label in (("hook", "Hook"), ("why", "Why"), ("ending", "Ending"), ("speaker", "Speaker"),
-                           ("other_voice", "The other voice")):
-            if card.get(piece_id):
-                lines.append(f"- {label}: {card[piece_id]}")
-        if card.get("risks"):
-            lines.append("- Risks: " + "; ".join(card["risks"]))
-        lines += ["", "## Decisions", "", "## Open items", ""]
-        pm.write_text("\n".join(lines), encoding="utf-8")
-    with editing_json(e / "longform.json", {}) as mm:
-        mm.setdefault("clips", {})[str(card["id"])] = {"folder": rel(ce, project), "inputs": inputs, "pad": pad,
-                                                       "pieces": pieces, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    write_project_md(ce, card, e, m, pieces, recut)
     print(f"{rel(ce, project)}: {len(pieces)} piece(s), words by {'slice of the whole transcript' if parent is not None else 'Whisper on each piece'}"
           + {"new": "; cut.json written (rough edges from the words)",
              "rewritten": "; the pieces were cut again: cut.json written anew from their words, the old one kept as "
@@ -1065,7 +1159,7 @@ def write_cut(ce, project, card, pieces, recut=False):
     what is not seconds (CUT_KEEP). -> "new" | "same" | "differs" | "rewritten"."""
     f = ce / "cut.json"
     sources = {x["key"]: {"file": x["file"], "transcript": x["transcript"]} for x in pieces}
-    ranges = [{"source": x["key"], "start": max(0.0, round(x["start_in"] - 0.05, 3)), "end": round(x["end_in"] + 0.08, 3),
+    ranges = [{"source": x["key"], "start": max(0.0, round(x["start_in"] - 0.05, 3)), "end": round(min(x["end_in"] + 0.08, x.get("dur") or 1e9), 3),
                "beat": f"piece {x[PIECE_ID]}"} for x in pieces]
     with locked(f):
         cur = load_json(f, None) if f.is_file() else None
@@ -1160,11 +1254,16 @@ def parse_sides(text):
     return out
 
 
+def with_sides(sides, given):
+    """The known sides with the ones given now; a name in another case is the same person, and the last word counts."""
+    return {k.lower(): v for k, v in [*sides.items(), *given.items()]}
+
+
 def group_of(who, groups, sides):
     """The index of the speaker's group, or None when it cannot be told (two people and no side for this speaker)."""
     if len(groups) == 1:
         return 0
-    where = next((v for k, v in sides.items() if k.lower() == str(who).lower()), None)
+    where = with_sides({}, sides).get(str(who).lower())
     names = side_names(len(groups))
     if where in names:
         return names.index(where)
@@ -1263,7 +1362,8 @@ def plan_cuts(cands, words, who_of, end):
             cuts.append(f)
             t0 = f["t"]
             continue
-        pool = [c for c in cands if t0 + CAM_MIN <= c["t"] <= hi and end - c["t"] >= CAM_MIN]
+        pool = [c for c in cands if t0 + CAM_MIN <= c["t"] <= hi and end - c["t"] >= CAM_MIN
+                and (not f or c["t"] <= f["t"] - CAM_MIN + 1e-6)]  # no flash of a shot before a change that has to come
         if not pool:
             pool = [c for c in cands if c["t"] > hi and end - c["t"] >= CAM_MIN and (not f or c["t"] < f["t"] - CAM_MIN)][:1]
         if pool:
@@ -1429,13 +1529,11 @@ def cmd_camera(a):
     if not data.get("source"):
         sys.exit(f"{ce}/faces.json was measured as a vertical cover: faces.py scan {ce.name} again (a framed clip is "
                  f"measured in its source geometry)")
-    final = ce / "final.mp4"
-    if final.is_file() and (ce / "faces.json").stat().st_mtime < final.stat().st_mtime - 1:
-        sys.exit(f"{ce}/faces.json is older than final.mp4: faces.py scan {ce.name} again")
+    if measured(ce, "faces.json") in ("stale", "older"):
+        sys.exit(f"{ce}: {measured_note(ce, 'faces.json')}")
     se, m, card = clip_card(ce, project)
-    sides = dict((m or {}).get("sides") or {})
     given = parse_sides(a.side)
-    sides.update(given)
+    sides = with_sides((m or {}).get("sides") or {}, given)
     default_who = str((card or {}).get("speaker") or "speaker")
     shots, rows, notes, unknown, info = camera_plan(ce, data, cap, sides, default_who, a.zmax)
     (wx, wy, ww, wh) = fc.view(data)[0]
@@ -1454,7 +1552,7 @@ def cmd_camera(a):
               "series, e.g. --side " + ",".join(f"{w}=left" for w in unknown))
         for who, (piece_id, gr) in unknown.items():
             t = next((r["t"] for r in rows if r["who"] == who), 0.0)
-            print(f"  a frame of {who} speaking: ffmpeg -ss {t + 0.5:.2f} -i {rel(final, project)} -frames:v 1 "
+            print(f"  a frame of {who} speaking: ffmpeg -ss {t + 0.5:.2f} -i {rel(ce / 'final.mp4', project)} -frames:v 1 "
                   f"{rel(ce / 'verify' / 'side.jpg', project)}")
         print("nothing written")
         return 1
@@ -1485,7 +1583,7 @@ def cmd_camera(a):
                                                "at": time.strftime("%Y-%m-%d %H:%M:%S")}})
     if given and se is not None:
         with editing_json(se / "longform.json", {}) as mm:
-            mm.setdefault("sides", {}).update(given)
+            mm["sides"] = with_sides(mm.get("sides") or {}, given)
     print(f"\n{rel(f, project)}: {len(shots)} shots" + (f"; the sides kept for the series in {rel(se / 'longform.json', project)}"
                                                        if given and se is not None else "")
           + f". Next: visual_plan.py stage {ce.name} (camera.json -> the kit's props), then check.py {ce.name} "
@@ -1503,10 +1601,11 @@ def newer(a, b):
 
 
 def stage(ce, project):
-    """The stages of a clip folder by its files: (label, state) with state ok / stale / FAILED / —. A stage is ok when
-    its file is newer than everything it was made from (the rough cut: cut.json AND each piece and transcript cut.json
-    names, which a re-extract replaces) and every stage before it is ok; once one is stale, so is everything after it
-    (review of PR #27: a re-extracted clip still showed its old rough cut, stage and render as current)."""
+    """The stages of a clip folder by its files: (label, state) with state ok / stale / FAILED / —. The stage and the render
+    say themselves what they were made from (passport.py); a file without such marks is ok when it is newer than
+    everything it was made from (the rough cut: cut.json AND each piece and transcript cut.json names, which a re-extract
+    replaces). Once one is stale, so is everything after it (review of PR #27: a re-extracted clip still showed its old
+    rough cut, stage and render as current)."""
     cut, final = ce / "cut.json", ce / "final.mp4"
     props, board, render, cover = ce / "reelkit-props.json", ce / "board" / "board.md", ce / "render.json", ce / "cover.jpg"
     made_from = [cut]
@@ -1522,13 +1621,16 @@ def stage(ce, project):
         if not f.is_file():
             out.append((label, "—"))
             continue
+        own = {"stage": stage_state, "render": render_state}.get(label, lambda _: (None, None))(ce)[0]
         if label == "render" and not rj.get("ok"):
             state = "FAILED"
-        elif broken or not all(q.is_file() and newer(f, q) for q in inputs):
+        elif broken or own == "stale" or own == "missing" and not rj.get("out") or own != "ok" and not all(q.is_file() and newer(f, q) for q in inputs):
             state = "stale"
         else:
-            state = "ok"
-        broken = broken or state != "ok"
+            state = "partly" if own == "partial" else "ok"  # patched: some seconds show the last changes, look at the rest
+        broken = broken or state not in ("ok", "partly")
+        if own == "missing" and state == "ok":  # moved away or deleted after it was made: nothing after it is wrong for that
+            state = "ok, but its file is gone"
         out.append((label, state))
     return out
 
@@ -1553,16 +1655,18 @@ def cmd_status(a):
     total_mb = 0.0
     for c in cards:
         ck = c.get("check") or {}
-        chk = ("not checked" if not ck else "STALE (transcript changed)" if s and ck.get("rev") != s["rev"]
+        chk = ("not checked" if not ck else "STALE (transcript changed)" if s and not known_rev(ck.get("rev"), s)
+               else "STALE (card changed)" if ck.get("asked") not in (None, asked_key(c))
                else f"{len(ck.get('errors') or [])} errors" if ck.get("errors") else "ok")
         rec = (m.get("clips") or {}).get(str(c["id"]))
         line = f"  {c['id']:<4} {str(c.get('title', ''))[:34]:<34} {c.get('status', 'proposed'):<9} check {chk}"
         if rec:
             ce = project / rec["folder"]
             parts = [p.get("resolved") for p in c.get("parts") or []]
-            cur = (fingerprint([m["source"]["identity"], [[p["start"], p["end"]] for p in parts], rec_pad(m, rec), s["rev"]])
-                   if s and parts and all(parts) else None)
-            ex = "ok" if cur == rec.get("inputs") else "STALE (card or transcript changed: extract again)"
+            cur = ([inputs_of(m, parts, rec_pad(m, rec), s[k]) for k in ("rev", "rev_before")] if s and parts and all(parts) else [])
+            lost = [x["file"] for x in rec.get("pieces") or [] if not (project / x["file"]).is_file()]
+            ex = (f"GONE ({', '.join(lost) if ce.is_dir() else rec['folder']} is not there: extract again)" if lost
+                  else "ok" if rec.get("inputs") in cur else "STALE (card or transcript changed: extract again)")
             line += f"; extracted {ex}; " + ", ".join(f"{k} {v}" for k, v in stage(ce, project))
             for p in rec.get("pieces") or []:
                 used.append((p["offset"], p["end"]))
@@ -1613,7 +1717,7 @@ def main():
     p.add_argument("--as", dest="status", required=True, choices=STATUSES)
     p = sub.add_parser("extract"); p.add_argument("edit"); p.add_argument("id")
     p.add_argument("--pad", type=float, help=f"seconds kept around each piece (default {PAD:g})")
-    p.add_argument("--model", default="medium", help="Whisper model for pieces when the recording has no word-level transcript")
+    p.add_argument("--model", help="Whisper model for pieces when the recording has no word-level transcript (default medium)")
     p.add_argument("--language", help="the speech language for Whisper on the pieces")
     p.add_argument("--force", action="store_true", help="extract a card that is not approved or not checked")
     p = sub.add_parser("status"); p.add_argument("edit")

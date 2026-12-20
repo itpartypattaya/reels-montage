@@ -3,28 +3,53 @@ of its own: the other scripts take these names from visual_plan."""
 import filecmp, shutil, sys
 from pathlib import Path
 
-from reels_common import (CORNER_BOX, FRAMED_RADIUS, FRAMED_SUB_GAP, SUB_BLOCK_H, UI_SAFE, edit_dir, framed_at,
-                          framed_source, framed_sub_area, inside, load_json, safe_slug, save_json, ui_safe, voice_mode, warn)
-from vp_core import (END_CARD_S, editing_plan, finish_of, load_plan, no_footage)
+from reels_common import (at_home, project_of, CORNER_BOX, FRAMED_RADIUS, FRAMED_SUB_GAP, SUB_BLOCK_H, UI_SAFE, edit_dir, framed_at,
+                          framed_source, framed_sub_area, inside, load_json, project_root, put_in_place, safe_slug, save_json, ui_safe, voice_mode, warn)
+from vp_core import (END_CARD_S, editing_plan, finish_of, jround, load_plan, no_footage, plan_path)
 from vp_camera import (camera_shots, subtitle_top, subtitles_in)
-from vp_scenes import (hidden_windows, scene_export, scene_keep_entries)
+from vp_scenes import (hidden_windows, public_copy, rubric_span, scene_export, scene_keep_entries, span_frames)
 from vp_callouts import (callout_context, callout_keep_entries, callout_path, callout_width)
 from vp_validate import (cmd_validate)
+from passport import brand_id, look_id, media_note, reel_mode, staged_parts
+
+
+def refresh(src, dst):
+    """A copy of src at dst, in one step, when it is not there or differs -> None: it was the same; else what to print.
+    By content: a cut made again to the same length may have the same size, and a copied project the same times."""
+    there = dst.exists()
+    if there and dst.stat().st_size == src.stat().st_size and filecmp.cmp(src, dst, shallow=False):
+        return None
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f"{dst.stem}.new{dst.suffix}")
+    try:
+        shutil.copy2(src, tmp)
+        put_in_place(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return " (updated)" if there else ""
 
 
 def copy_voice(e, rem, name):
-    """The narration of a "scenes + voice" video -> public/<name>/voice.wav, where props.voice points (refreshed when
-    cut.py rebuilt it: another size or modification time)."""
-    src = e / "voice.wav"
+    """The narration of a "scenes + voice" video -> public/<name>/voice.wav, where props.voice points."""
+    m = reel_mode(e)
+    src = m.track if m.cut == "narration" else e / "voice.wav"  # captions.json may name a file of another name
     if not src.is_file():
         sys.exit(f"no {src}: cut the narration first (cut.py edit/{e.name})")
     dst = inside(rem / "public", rem / "public" / name / "voice.wav", "voice copy")
-    dt = dst.exists()
-    # by content (Codex review): a narration cut again to the same length has the same size, maybe the same second
-    if not dt or not filecmp.cmp(src, dst, shallow=False):
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        print(f"voice: {src} -> public/{name}/voice.wav" + (" (updated)" if dt else ""))
+    new = refresh(src, dst)
+    if new is not None:
+        print(f"voice: {src} -> public/{name}/voice.wav{new}")
+
+
+def with_tone(brand, s):
+    """The staged brand with the tone this video resolves to: a brand may keep another tone for a profile, and
+    src/brands/<slug>.json carries the main one, so the render moved by rules the plan was not checked by (review
+    2026-12-19)."""
+    bt = s.get("brand_tone") or {}
+    if not bt:
+        return brand
+    tone = {**(brand.get("tone") or {}), **{k: bt[k] for k in (brand.get("tone") or {}) if k in bt}}
+    return {**brand, "tone": tone, **({"motion": bt["motion"]} if bt.get("motion") and brand.get("motion") else {})}
 
 
 def series_marks(props, s, plan):
@@ -32,11 +57,8 @@ def series_marks(props, s, plan):
     rough cut; {text, from, to}: those seconds) and the corner logo for the last N seconds (corner_last_s)."""
     r = s.get("rubric")
     D = float(plan["duration"])
-    if isinstance(r, str) and r.strip():
-        props["rubric"] = {"text": r.strip(), "from": 0.0, "to": D}
-    elif isinstance(r, dict) and str(r.get("text") or "").strip():
-        props["rubric"] = {"text": str(r["text"]).strip(), "from": float(r.get("from") or 0.0),
-                           "to": float(r["to"]) if r.get("to") is not None else D}
+    if span := rubric_span(s, D):
+        props["rubric"] = {"text": str(r["text"] if isinstance(r, dict) else r).strip(), "from": span[0], "to": span[1]}
     n = s.get("corner_last_s")
     if props.get("corner") and isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0:
         props["cornerFrom"] = round(max(0.0, D - float(n)), 3)
@@ -44,11 +66,23 @@ def series_marks(props, s, plan):
 
 def cmd_export(a):
     e = edit_dir(a.edit)
+    if project_of(e) != project_root():  # run from elsewhere: the paths are the person's, the settings the reel's
+        a.edit, a.remotion, a.props = str(e), str(Path(a.remotion).resolve()), str(Path(a.props).resolve()) if a.props else a.props
+    with at_home(e):
+        stage(a, e)
+
+
+def stage(a, e):
     errs, _ = cmd_validate(a, quiet=True)
     if errs and not a.force:
         for m in errs:
             print("error: " + m)
         sys.exit("the plan has errors: fix them (or use --force)")
+    other = reel_mode(e).conflict
+    if other:  # not for --force: the props would take the sound or the picture of another cut
+        sys.exit(f"nothing staged: {other}")
+    if a.props and (load_json(plan_path(e)) or {}).get("format") != "scenes-only" and not load_json(e / "captions.json"):
+        sys.exit(f"nothing staged: no {e / 'captions.json'}, and the render takes the video's length and words from it: run cut.py")
     plan = load_plan(e)  # after validate the settings snapshot is current
     fin, notes, kept = finish_of(a, plan)  # hook, corner logo, end: this run's flags, else the last stage's choice
     if notes:  # reviews 2026-10-18: a warning and a dropped card made the video 2.6 s shorter, and the next stage was silent
@@ -62,7 +96,7 @@ def cmd_export(a):
         sys.exit(f"not a Remotion project (no package.json or src/): {rem}; nothing staged")
     name = safe_slug(a.name or plan["id"], "--name", dots=True)
     pub = inside(rem / "public", rem / "public" / name / "inserts", "inserts folder")
-    out, skipped = [], []
+    out, skipped, taken = [], [], {}
     for i in plan["inserts"]:
         if i["kind"] in ("scene", "callout"):  # scenes and callouts: separate lists below
             continue
@@ -70,9 +104,8 @@ def cmd_export(a):
             skipped.append(f"{i['id']} ({i['status']}) -> {i.get('fallback') or 'main footage'}")
             continue
         src = e / i["file"]
-        pub.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, pub / src.name)
-        out.append({"id": i["id"], "kind": i["kind"], "mode": i["mode"], "file": f"{name}/inserts/{src.name}",
+        there = public_copy(e, src, pub, taken, i["id"])
+        out.append({"id": i["id"], "kind": i["kind"], "mode": i["mode"], "file": f"{name}/inserts/{there}",
                     "media": "image" if src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else "video",
                     "start": i["start"], "dur": i["dur"], "src_in": i.get("src_in", 0.0),
                     "transition_in": i["transition_in"], "transition_out": i["transition_out"],
@@ -87,13 +120,14 @@ def cmd_export(a):
         if i["status"] != "ready":
             sk.append(f"{i['id']} ({i['status']})")
             continue
-        sp = scene_export(i, e, pub, name, plan, cap, s)
+        sp = scene_export(i, e, pub, name, plan, cap, s, taken)
         if i.get("type") == "cover":
             cover = cover or sp
             continue
         scenes.append(sp)
         if sp.get("hide_subtitles"):
-            hide.append([sp["start"], round(sp["start"] + sp["dur"], 3)])
+            f0 = jround(sp["start"] * 30)  # the frames the kit plays it on (kit/series.ts sceneFrames), no frame more
+            hide.append([f0 / 30, (f0 + span_frames(sp["start"], sp["dur"], 30)) / 30])
     callouts = []  # drawn by the kit's CalloutLayer from their fields (references/callouts.md)
     cctx = callout_context(e, plan)
     for i in plan["inserts"]:
@@ -118,11 +152,9 @@ def cmd_export(a):
         if not m_src.exists():
             warn(f"keep_clear '{k.get('what')}': no {m_src} (matte.py cut): the presenter has no figure to show")
             continue
-        md = m_dst.stat() if m_dst.exists() else None
-        if not md or md.st_size != m_src.stat().st_size or abs(md.st_mtime - m_src.stat().st_mtime) > 1:
-            m_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(m_src, m_dst)
-            print(f"matte: {m_src.name} -> public/{name}/{m_src.name}" + (" (updated)" if md else ""))
+        new = refresh(m_src, m_dst)
+        if new is not None:
+            print(f"matte: {m_src.name} -> public/{name}/{m_src.name}{new}")
     # the plan's keep_clear: overlay/split/window scenes (a box on screen); validate (memes, windows) and faces.py audit see them
     # and the labels of ready callouts, per 0.25 s on screen
     entries = scene_keep_entries(plan) + callout_keep_entries(e, plan)
@@ -135,32 +167,45 @@ def cmd_export(a):
                 p2["keep_clear"] = new
                 print(f"keep_clear: {len(sc_k)} overlay/split/window scene(s), {len({k['callout'] for k in co_k})} "
                       f"callout label(s) (for faces.py audit)")
-    save_json(rem / "src" / "plans" / f"{name}.json", {"id": name, "duration": plan["duration"], "inserts": out,
+    # written last: it also says "this video was staged" to the next run (vp_core.finish_of). A first stage that stopped
+    # on a missing brand left it behind, and the next one refused as "staged by an older version" (review 2026-12-19)
+    plan_doc = (rem / "src" / "plans" / f"{name}.json", {"id": name, "duration": plan["duration"], "inserts": out,
                                                      **({"scenes": scenes} if scenes else {})})
     print(f"src/plans/{name}.json: {len(out)} insert(s) go into the render" + (f"; no insert (fallback): {'; '.join(skipped)}" if skipped else "")
           + (f"; {len(scenes)} scene(s)" if scenes or any(x.startswith("c") for x in sk) else "")
           + (f"; {len(callouts)} callout(s)" if callouts else "") + (f" (not ready: {', '.join(sk)})" if sk else "")
           + ("; the cover: props.cover" if cover else ""))
+    if not a.props:
+        save_json(*plan_doc)
     if a.props:
         # props of the universal template composition: rough cut, subtitles, brand, inserts;
         # `npx remotion render <Template> ... --props=<file>`
         brand = load_json(rem / "src" / "brands" / f"{safe_slug(plan['brand'], 'the plan brand')}.json")
         if not brand:
             sys.exit(f"no src/brands/{plan['brand']}.json: run brand.py stage {plan['brand']} --remotion {a.remotion}")
+        made_from = brand.pop("made_from", None)  # the profile the Remotion project's copy was made from
+        if made_from and brand_id(plan["brand"], project_of(e)) not in (None, made_from):
+            sys.exit(f"the brand {plan['brand']} changed after it was put into the Remotion project, and the props take that "
+                     f"copy: run brand.py stage {plan['brand']} --remotion {a.remotion}, then this stage again")
         only = no_footage(plan)  # no rough cut on screen: "scenes only", "scenes + voice"
         voice = plan.get("format") == "scenes-voice"  # the narration (voice.wav) is the sound, its words the subtitles
         vid, src_v = rem / "public" / name / "video.mp4", e / "final.mp4"
         if not only and not src_v.exists():
             sys.exit(f"no {src_v}: the rough cut is not built")
-        # the rough cut copy is refreshed if final.mp4 was re-cut (a different size or modification time)
-        st, dt = (src_v.stat() if not only else None), (vid.stat() if vid.exists() else None)
-        if not only and (a.copy_video or not dt or dt.st_size != st.st_size or abs(dt.st_mtime - st.st_mtime) > 1):
-            vid.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_v, vid)
-            print(f"video: {src_v} -> public/{name}/video.mp4" + (" (updated)" if dt else ""))
+        if not only and media_note(e):  # validate ran quietly
+            warn(media_note(e))
+        if not only and not cover:
+            from vp_defects import COVER_AT, cover_on_strangers, stranger_spans
+            x = cover_on_strangers(stranger_spans(e, cap, s)[0], COVER_AT)
+            if x:
+                warn(f"a cover drawn by ReelCover takes the rough cut's frame at {COVER_AT:g} s, where {x[0]} shows people who "
+                     f"may not be shown: take the cover from the render (poster.py pick), or give ReelCover a frameAt")
+        new = None if only else refresh(src_v, vid)
+        if new is not None:
+            print(f"video: {src_v} -> public/{name}/video.mp4{new}")
         if voice:
             copy_voice(e, rem, name)
-        lang = plan["settings"].get("subtitles_lang")
+        lang = plan["settings"].get("subtitles_lang") if not a.lang else None if a.lang == "none" else a.lang
         silent = plan.get("format") == "silent"  # a no-speech reel: its text is in the scenes, there are no subtitles
         subs_cap = None if (only and not voice) or silent or not lang else subtitles_in(e, lang)
         # the speech words stay in captions (scenes land on them, the render length is its duration); a translation
@@ -170,7 +215,7 @@ def cmd_export(a):
                  else load_json(e / "captions.json"),
                  **({"voice": f"{name}/voice.wav"} if voice else {}),
                  **({"subtitleCaptions": subs_cap} if subs_cap else {}),
-                 "brand": brand, "inserts": out,
+                 "brand": with_tone(brand, s), "inserts": out,
                  "subtitles": a.subtitles or plan["settings"].get("subtitles") or brand.get("subtitles_default") or "accent",
                  "style": plan["settings"].get("style") or brand.get("style_default"),  # the current style from reel.json
                  "hideSubtitles": hide, "drift": True,
@@ -183,7 +228,7 @@ def cmd_export(a):
             props["camera"], props["drift"] = cam, False
             print(f"camera: {len(cam)} shot(s) from camera.json")
         import faces as fc
-        top, band = subtitle_top(e, s, cam)
+        top, band = subtitle_top(e, s, cam, quiet=silent)  # no subtitles in a no-speech reel: nothing to warn about
         fr = None if only else framed_at(e)
         if fr:
             # the framed format: ReelKit draws the window, the label and the video inside it (props.framed); the
@@ -258,6 +303,9 @@ def cmd_export(a):
                     props["subtitlesTop"] = top
             with editing_plan(e) as p2:
                 p2["subtitles_band"] = [top, min(low, top + h)]
+                p2.pop("subtitles_off", None)
+                if props["subtitles"] == "none":  # for faces.py audit
+                    p2["subtitles_off"] = True
         if s.get("subtitles_shade") is not None:
             props["subtitlesShade"] = float(s["subtitles_shade"])
         props["callouts"] = callouts  # callouts (kit/Callout.tsx); an older template ignores this prop
@@ -283,7 +331,11 @@ def cmd_export(a):
         if plan.get("mascot"):  # the brand mascot: props.mascot, its box kept clear (references/mascot.md)
             from mascot_plan import stage_into
             stage_into(e, props, brand, rem)
+        # what it was made from, what came out, and what only this command said (the advice to stage again repeats it)
+        props["staged"] = {**staged_parts(e, lang), "brand": made_from, "look": look_id(props),
+                           "finish": fin, "asked": {"name": name, **{k: v for k, v in (("lang", a.lang), ("subtitles", a.subtitles)) if v}}}
         save_json(Path(a.props), props)
+        save_json(*plan_doc)
         print(f"template props: {a.props}")
     else:  # an agent ran stage without --props and read the plans line as "done": no props, no render
         print(f"no --props: the template props (rough cut, subtitles, brand, scenes) are NOT written, the ReelKit render "
@@ -294,6 +346,9 @@ def cmd_export(a):
     # The full choice goes into "finish" (the next stage keeps it, finish_of); the markers are what validate and the
     # profile's items read (end_tail, end_now, profile_issues)
     with editing_plan(e) as p2:
+        if plan.get("format") == "silent" and not p2.get("script_blocks"):  # a plan of a version before 1.46: from here on an
+            from vp_script import block_ids, load_script  # edit of script.json is seen; an existing record is init's alone
+            p2["script_blocks"] = block_ids(load_script(e))
         p2["finish"] = fin
         for k, on in (("corner", fin["corner"]), ("hook", bool(fin["hook"]))):
             if on:

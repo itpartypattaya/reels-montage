@@ -50,7 +50,8 @@ import argparse, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import local_media_args
+from passport import failed_render, no_speech, reel_mode
+from reels_common import load_json, local_media_args, project_root, put_in_place
 
 TARGET, TP = -14.0, -1.0
 TP_PROC = -1.5   # loudnorm target with headroom for AAC: the encoder adds ~0.2 dB or more to the true peak
@@ -201,6 +202,8 @@ def main():
     ap.add_argument("--no-loudness", action="store_true", help="with --check: no −14 LUFS requirement (scene sounds over "
                                                                "silence, a master made before the tag); the peak still counts")
     ap.add_argument("--no-denoise", action="store_true")
+    ap.add_argument("--voice-removed", action="store_true", help="the render has no voice on purpose (subtitles over music), "
+                                                                 "though the cut has spoken words")
     ap.add_argument("--sfx", help="edit/<id>/sfx.json: scene sound accents mixed in before mastering (default: the "
                                   "sfx.json of the video's folder, the one of --cover or --edit)")
     ap.add_argument("--no-sfx", action="store_true", help="master without the scene sounds even when sfx.json is there")
@@ -234,8 +237,11 @@ def main():
     auto_sfx(a)
     if a.cover and not Path(a.cover).is_file():
         sys.exit(f"cover not found: {a.cover} (poster.py pick edit/<id> --render <render> -o edit/<id>/cover.jpg)")
-    if a.cover and Path(a.output).resolve() == Path(a.input).resolve():
+    if Path(a.output).resolve() == Path(a.input).resolve():
         sys.exit("-o must differ from the input")
+    old = next((m for d in [*video_dirs(a), *reels_of(a.input)] for m in [failed_render(d, a.input)] if m), None)
+    if old:
+        sys.exit(f"not mastered: {old}")
     if not a.cover:
         print("⚠ no cover (--cover): a file manager picks a random frame as the thumbnail and there is no cover picture "
               "to upload; poster.py pick edit/<id> --render <render> -o edit/<id>/cover.jpg, then master again with "
@@ -246,7 +252,7 @@ def main():
         print("⚠ --duck needs --music: there is no music to duck, ignored")
     tmp = tempfile.mkdtemp(prefix="master_")
     try:
-        code = with_cover(a, tmp) if a.cover else master(a, tmp)
+        code = delivered(a, tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     sys.exit(code)
@@ -279,17 +285,32 @@ def cover_jpg_of(output):
     return p.with_name(stem + "-cover.jpg")
 
 
-def with_cover(a, tmp):
-    """The master with its cover in one run: master the sound -> attach the cover art -> the jpg next to it. Frame 0
-    stays the render's: replacing it re-encoded the whole video (since 1.22; poster.py bake does it by hand)."""
-    out, cover = Path(a.output), Path(a.cover)
+def delivered(a, tmp):
+    """The master, built and checked in the temp folder, then put into its place; with --cover, its cover art and the jpg next to
+    it in the same run. Frame 0 stays the render's: replacing it re-encoded the whole video (since 1.22; poster.py bake does
+    it by hand). One that failed its checks goes beside as <name>-rejected.mp4: it replaced the good master of the last
+    run (review 2026-12-19)."""
+    out = Path(a.output)
     a.output = os.path.join(tmp, "master.mp4")
     code = master(a, tmp)
-    if code and not Path(a.output).exists():  # refused before mastering (a "scenes + voice" render without its voice)
+    built = Path(a.output)
+    if not built.exists():  # refused before mastering (a "scenes + voice" render without its voice)
         return code
     out.parent.mkdir(parents=True, exist_ok=True)
+    if code:
+        bad = out.with_name(f"{out.stem}-rejected{out.suffix}")
+        shutil.copyfile(built, bad)
+        print(f"file: {bad}: do not publish it, deal with the failure first" + (f"; {out} is the one from before" if out.exists() else ""))
+        return code
+    part = out.with_name(f"{out.stem}.new{out.suffix}")
+    if not a.cover:
+        shutil.copyfile(built, part)
+        put_in_place(part, out)
+        print("file:", out)
+        return 0
+    cover = Path(a.cover)
     print(f"cover: embedded as cover art (poster.py attach) -> {out}")
-    if poster("attach", a.output, "--cover", cover, "-o", out):
+    if poster("attach", built, "--cover", cover, "-o", out):
         return 1
     jpg = cover_jpg_of(out)
     if jpg.resolve() == cover.resolve():  # remastering from the sidecar itself: ffmpeg can't write its own input (PR review)
@@ -297,8 +318,8 @@ def with_cover(a, tmp):
     else:
         run(["ffmpeg", "-y", "-hide_banner", "-i", str(cover), "-frames:v", "1", "-q:v", "2", str(jpg)])
         print(f"cover picture for uploading it by hand: {jpg}")
-    print("file:", str(out) + ("" if not code else " — do not publish it; deal with the failure first"))
-    return code
+    print("file:", out)
+    return 0
 
 
 DUCK_DB = -14.0   # dB: the music under a main line, against the bed around it ("near silence", references/library.md)
@@ -362,8 +383,7 @@ def master_no_voice(a, tmp, D, why):
         # a silent track fell through to the loudness measurement, which fails on silence (Codex review)
         run(["ffmpeg", "-y", "-hide_banner", "-i", a.input, "-map", "0", "-map", "-0:a", "-c", "copy",
              "-metadata", f"comment={TAG_NO_SOUND}", "-movflags", "+faststart", a.output])
-        print(f"{why}: no voice and no effects, mastering skipped, the file is copied as is (+faststart)"
-              + ("" if a.cover else f": {a.output}"))
+        print(f"{why}: no voice and no effects, mastering skipped, the file is copied as is (+faststart)")
         print("the −14 LUFS check does not apply to a video without sound: add music in the app when publishing, or a "
               "track with a commercial license via --music; scene sounds (--sfx) go onto silence, with the true peak "
               "checked and no −14 LUFS target")
@@ -412,36 +432,52 @@ def master_no_voice(a, tmp, D, why):
         if no_speech_dir(a) and reel_music(no_speech_dir(a)).get("source") == "app":
             print("REMINDER: this no-speech reel takes its music in the app: pick the track when publishing (the "
                   "scenes were not timed to it)")
-    code = report(*acceptance(a.output, D, loudness=bool(a.music)))
-    if not a.cover:
-        print("file:", a.output + ("" if not code else " — do not publish it; deal with the failure first"))
-    return code
+    return report(*acceptance(a.output, D, loudness=bool(a.music)))
+
+
+def project_doc(p):
+    """A file of the video's folder as an object ({} when there is none). One that is there and cannot be read stops the
+    master: read as "no settings", a reel.json saved with a BOM switched off the checks for the missing voice and music
+    (review 2026-12-19)."""
+    try:
+        doc = load_json(p, {})
+    except (OSError, ValueError) as x:
+        sys.exit(f"{p} cannot be read ({x}): repair it first, the master checks the voice and the music by it. Nothing is written")
+    return doc if isinstance(doc, dict) else {}
+
+
+def video_dirs(a):
+    """The video's folder candidates: --edit, then the folder of --cover."""
+    dirs = ([Path(a.edit)] if getattr(a, "edit", None) else []) + ([Path(a.cover).parent] if getattr(a, "cover", None) else [])
+    for d in dirs:  # what passport.py reads: a file that cannot be read stops here with its name
+        for name in ("reel.json", "visual_plan.json", "captions.json"):
+            project_doc(d / name)
+    return dirs
+
+
+def reels_of(video):
+    """The reels whose last kit.py render went into this file, in the project of the current folder and the file's own: the
+    master is often asked for without --edit (review 2026-12-20)."""
+    out = []
+    for f in (f for p in {project_root(), project_root(Path(video).resolve().parent)} for d in (p / "edit").glob("*") for f in [d / "render.json"]):
+        try:
+            rec = load_json(f)
+        except (OSError, ValueError):  # another reel's broken record says nothing of this file
+            continue
+        if isinstance(rec, dict) and rec.get("out") and Path(str(rec["out"])).resolve() == Path(video).resolve():
+            out.append(f.parent)
+    return out
 
 
 def no_speech_dir(a):
     """The video's folder (--edit, else the folder of --cover) when it is a no-speech reel (reel.json -> voice: none,
     or its plan's format silent), else None."""
-    for d in ([Path(a.edit)] if getattr(a, "edit", None) else []) + ([Path(a.cover).parent] if getattr(a, "cover", None) else []):
-        try:
-            reel = json.load(open(d / "reel.json", encoding="utf-8"))
-        except (OSError, ValueError):
-            reel = {}
-        try:
-            plan = json.load(open(d / "visual_plan.json", encoding="utf-8"))
-        except (OSError, ValueError):
-            plan = {}
-        if (isinstance(reel, dict) and reel.get("voice") == "none") or (isinstance(plan, dict)
-                                                                         and plan.get("format") == "silent"):
-            return d
-    return None
+    return next((d for d in video_dirs(a) if no_speech(d)), None)
 
 
 def reel_music(d):
     """reel.json -> music of a video folder ({} when absent)."""
-    try:
-        m = json.load(open(Path(d) / "reel.json", encoding="utf-8")).get("music")
-    except (OSError, ValueError, AttributeError):
-        m = None
+    m = project_doc(Path(d) / "reel.json").get("music")
     return m if isinstance(m, dict) else {}
 
 
@@ -450,11 +486,8 @@ def beats_for(a):
     -> (path, document) or (None, None) for a track that has none (a licensed track)."""
     m = Path(a.music)
     for f in (m.with_suffix(".beats.json"), m.parent / "beats.json"):
-        try:
-            doc = json.load(open(f, encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(doc, dict) and str(doc.get("wav") or "") == m.name:
+        doc = project_doc(f)
+        if str(doc.get("wav") or "") == m.name:
             return f, doc
     return None, None
 
@@ -515,6 +548,11 @@ def no_speech_music(a, D):
                       f"cut file: music.py --edit {d.as_posix()} again. Nothing is written")
                 return False
         return True
+    if src == "code":
+        print(f"the brief chose music made in code, but {Path(a.music).name} has no beats.json next to it that names it: it "
+              f"would be mastered as a licensed track, with fades over its own opening and ending. music.py --edit "
+              f"{d.as_posix()} again (or set reel.json -> music.source own for a track of your own). Nothing is written")
+        return False
     start = music_start(a)
     mlen = max(0.0, (dur(a.music, "a") or 0.0) - start)
     if mlen < D - 0.05:
@@ -583,7 +621,10 @@ def mix_sfx(a, tmp, D, base=None, ref=None, below=None):
     voice = ref if ref is not None else peak_db(src)
     if below is None:
         below = float((doc.get("below_voice_db") if isinstance(doc, dict) else None) or 15)
-    base = [Path.cwd(), Path(a.sfx).resolve().parent]
+    # the project folder too (edit/<id>/sfx.json -> the folder that holds edit/): the plan writes "sfx/pop.wav" from it,
+    # and the master is often run from the Remotion folder (review 2026-12-19)
+    here = Path(a.sfx).resolve().parent
+    base = [Path.cwd(), here] + ([here.parent.parent] if here.parent.name == "edit" else [])
     ins, chains = ["-i", src], []
     for k, s in enumerate(sounds, 1):
         f = next((b / s["file"] for b in base if (b / s["file"]).is_file()), Path(s["file"]))
@@ -610,24 +651,26 @@ def mix_sfx(a, tmp, D, base=None, ref=None, below=None):
 
 
 def narration_of(a):
-    """The video's folder (--edit, else the folder of --cover) when its plan is a "scenes + voice" video, else None."""
-    for d in ([Path(a.edit)] if getattr(a, "edit", None) else []) + ([Path(a.cover).parent] if getattr(a, "cover", None) else []):
-        try:
-            plan = json.load(open(d / "visual_plan.json", encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(plan, dict) and plan.get("format") == "scenes-voice":
-            return d
-    return None
+    """The video's folder (--edit, else the folder of --cover) when somebody speaks in it: a "scenes + voice" plan, or a
+    cut with spoken words (a talking head, a voice over your shots), else None (no-speech and "scenes only" videos)."""
+    if no_speech_dir(a) is not None:
+        return None
+    return next((d for d in video_dirs(a) for m in [reel_mode(d)] if m.speech or m.planned == "scenes-voice"), None)
 
 
 def no_narration(a, why):
-    """A "scenes + voice" render without its voice: refused, never mastered as a silent promo."""
+    """A render without the voice its video has: refused, never mastered as a silent promo. Only "scenes + voice" was
+    checked: a talking head that lost its sound got a silent master and exit code 0 (review 2026-12-19)."""
     d = narration_of(a)
-    if d is None:
+    if d is None or getattr(a, "voice_removed", False):
         return None
-    print(f"{why}, but {d} is a 'scenes + voice' video: its narration did not reach the render. Nothing is written: "
-          f"check props.voice and public/<id>/voice.wav (visual_plan.py stage --props), render again, then master")
+    if reel_mode(d).planned == "scenes-voice":
+        print(f"{why}, but {d} is a 'scenes + voice' video: its narration did not reach the render. Nothing is written: "
+              f"check props.voice and public/<id>/voice.wav (visual_plan.py stage --props), render again, then master")
+    else:
+        print(f"{why}, but somebody speaks in {d} (the words of captions.json): the voice did not reach the render. Nothing "
+              f"is written: check the sound of {(d / 'final.mp4').as_posix()} and public/<id>/video.mp4 (visual_plan.py "
+              f"stage --props), render again, then master. The voice was taken out on purpose: --voice-removed")
     return 1
 
 
@@ -689,10 +732,7 @@ def master(a, tmp):
     run(["ffmpeg", "-y", "-hide_banner", "-i", a.input, "-i", mix, "-map", "0:v:0", "-map", "1:a:0",
          "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-shortest", *clear, "-movflags", "+faststart",
          a.output])
-    code = report(*acceptance(a.output, D))
-    if not a.cover:
-        print("file:", a.output + ("" if not code else " — do not publish it; deal with the failure first"))
-    return code
+    return report(*acceptance(a.output, D))
 
 
 if __name__ == "__main__":

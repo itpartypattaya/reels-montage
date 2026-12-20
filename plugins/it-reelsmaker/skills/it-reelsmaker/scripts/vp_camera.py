@@ -6,6 +6,7 @@ from pathlib import Path
 
 from reels_common import (SUB_BAND, SUB_MAX_TOP, SUB_TOP_KIT, cam_fit, framed_at, framed_source, framed_view,
                           load_json)
+from passport import reel_mode
 from pic_track import maps_source_time, own_motion, pic_shots
 from vp_core import (resolve_at)
 
@@ -28,6 +29,11 @@ def same_source(a, b, files=None):
     a, b = str(a or ""), str(b or "")
     if not (a and b):
         return False
+    # two recordings of cut.json are told apart by their names there, also with one file name (day1/clip.mp4, day2/clip.mp4)
+    key = lambda x: x if x in (files or {}) else next((k for k, v in (files or {}).items() if Path(v) == Path(x)), None)  # noqa: E731
+    ka, kb = key(a), key(b)
+    if ka and kb:
+        return ka == kb or Path(files[ka]) == Path(files[kb])
 
     def names(x):
         out = {x, Path(x).name, Path(x).stem}
@@ -197,7 +203,7 @@ def subtitle_top(e, s, cam, quiet=False):
     import faces as fc
     import meme_layout as ml
     band = ml.layout(s).get("subtitles_band") or list(SUB_BAND)
-    fdata = fc.load(e)
+    fdata = fc.load(e) if reel_mode(e).picture else None  # a narration: the faces are of an earlier cut
     top = SUB_TOP_KIT
     if fdata:
         geo = camera_view(e, fdata)

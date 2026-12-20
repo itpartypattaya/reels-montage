@@ -259,7 +259,6 @@ def test_a_mouth_measured_by_the_older_version_is_stale(project):
     assert problem and "older" in problem, problem  # the command is named by stage and validate, as for any stale mouth
     run_script("mascot.py", "plan", "edit/4821", "--pose", "word:resume#1=point_left", cwd=project)
     run_script("brand.py", "stage", "acme", "--remotion", rem, cwd=project)
-    (e / "final.mp4").write_bytes(b"a rough cut")
     r = run_script("visual_plan.py", "stage", "edit/4821", "--remotion", rem, "--props", rem / "props.json",
                    cwd=project, check=False)
     assert r.returncode != 0 and "mascot.py mouth" in (r.stdout + r.stderr), r.stdout + r.stderr

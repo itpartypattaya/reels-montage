@@ -187,7 +187,8 @@ def test_no_key_offline_and_refusals_keep_the_local_transcript(online, project, 
 @needs_ffmpeg
 def test_runner_knows_the_command(project, tmp_path):
     from conftest import run_script
-    env = {"REELS_OFFLINE": "1", "REELS_KEYS_FILE": str(tmp_path / "k.env")}
+    env = {"REELS_OFFLINE": "1", "REELS_KEYS_FILE": str(tmp_path / "k.env"),
+           "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}  # link writes to the home folder
     run_script("reels_online.py", "link", "--project", project, cwd=project, env=env, scripts=ADDON)
     assert "transcribe" in run_script("addon.py", cwd=project, env=env).stdout
     late_audio_video(project / "IMG_4821.MOV")

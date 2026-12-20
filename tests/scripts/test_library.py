@@ -49,7 +49,7 @@ def test_library_broll_hides_third_party_rights(project):
     write_json(project / "assets" / "_catalog" / "verdicts.json", VERDICTS)
     run_script("library_catalog.py", cwd=project)
     r = run_script("footage.py", "search", "pool", "--providers", "local", "--json", cwd=project)
-    found = json.loads(r.stdout[r.stdout.rindex("\n[") + 1:])
+    found = json.loads(r.stdout)
     paths = [c["id"] for c in found]
     assert "clips/pool_view.mp4" in paths and "clips/celebrity_pool.mp4" not in paths
 

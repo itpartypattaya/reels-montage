@@ -177,6 +177,13 @@ def api(method, path, key, body=None, content_type="application/json", timeout=6
         raise api_error(ex) from None
 
 
+LOST = (ApiError, OSError, ValueError, http.client.HTTPException)  # refused, or no whole answer: a timeout, no network
+
+
+def why_lost(ex):
+    return str(ex) if isinstance(ex, ApiError) else f"no answer ({ro.err_text(ex, 200)})"
+
+
 def api_json(method, path, key, body=None, **kw):
     _, _, raw = api(method, path, key, body, **kw)
     return json.loads(raw.decode("utf-8"))
@@ -185,6 +192,27 @@ def api_json(method, path, key, body=None, **kw):
 def spend_lock():
     """The account-wide lock file's base path (next to the keys file and voices.json)."""
     return ro.KEYS_FILE.parent / "elevenlabs-spend"
+
+
+BALANCE_LAG = 900  # s: the balance shows a charge minutes later (2026-11-13)
+
+
+def recent_charges():
+    """The account's charges of the last BALANCE_LAG seconds, from any run: [{at, left, credits}], `left` the balance
+    the service showed before that charge. Read and written only under spend_lock()."""
+    doc = load_json(Path(f"{spend_lock()}.json"), [])
+    now = time.time()
+    return [c for c in (doc if isinstance(doc, list) else []) if isinstance(c, dict) and 0 <= now - c.get("at", 0) < BALANCE_LAG]
+
+
+def save_charges(charges):
+    ro.write_private(Path(f"{spend_lock()}.json"), json.dumps(charges) + "\n")
+
+
+def left_after(left, charges):
+    """The credits really left: the balance may not show the recent charges yet, so each balance seen before them is
+    counted down by what was charged since."""
+    return min([left] + [c["left"] - sum(x["credits"] for x in charges[k:]) for k, c in enumerate(charges)])
 
 
 def balance(key):
@@ -249,8 +277,8 @@ def cmd_list(a):
     key = need_key()
     try:
         voices = api_json("GET", "/v1/voices", key, timeout=30).get("voices") or []
-    except ApiError as ex:
-        sys.exit(f"ElevenLabs: {ex}")
+    except LOST as ex:
+        sys.exit(f"ElevenLabs: {why_lost(ex)}")
     local = {r.get("voice_id"): n for n, r in load_voices()["voices"].items()}
     mine = [v for v in voices if v.get("category") != "premade"]
     print(f"{len(mine)} voice(s) of the account (and {len(voices) - len(mine)} ready-made library voices):")
@@ -277,8 +305,8 @@ def cmd_use(a):
     key = need_key()
     try:
         v = api_json("GET", f"/v1/voices/{a.voice_id}", key, timeout=30)
-    except ApiError as ex:
-        sys.exit(f"ElevenLabs: {ex}")
+    except LOST as ex:
+        sys.exit(f"ElevenLabs: {why_lost(ex)}")
     if v.get("category") == "premade" or v.get("is_owner") is False:
         sys.exit(f"{a.voice_id} is not a voice of this account (a library or shared voice) — not the person's own voice")
     need = bool((v.get("voice_verification") or {}).get("requires_verification"))
@@ -344,8 +372,8 @@ def multipart(fields, files):
     out = []
     for k, v in fields:
         out += [f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8")]
-    for k, path in files:
-        name = Path(path).name.replace('"', "")
+    for j, (k, path) in enumerate(files, 1):
+        name = f"sample-{j}.mp3"  # not the recording's own name: it may hold a person's
         out += [f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"; filename=\"{name}\"\r\n"
                 f"Content-Type: audio/mpeg\r\n\r\n".encode("utf-8"), Path(path).read_bytes(), b"\r\n"]
     out.append(f"--{boundary}--\r\n".encode())
@@ -433,7 +461,10 @@ def cmd_forget(a):
         key = need_key()
         try:
             api("DELETE", f"/v1/voices/{rec['voice_id']}", key, timeout=30)
-        except ApiError as ex:
+        except LOST as ex:
+            if not isinstance(ex, ApiError):
+                sys.exit(f"ElevenLabs: {why_lost(ex)}; the voice may be deleted already: check with voice list, the local "
+                         f"record stays")
             if ex.status != 404:
                 sys.exit(f"ElevenLabs did not delete the voice: {ex}")
         print(f"deleted from ElevenLabs: {rec['voice_id']}. That the samples and the history of the voice are deleted "
@@ -596,6 +627,8 @@ def plan_of(req, gen):
         at = gen["attempts"].get(b["fingerprint"])
         state = (at or {}).get("state")
         stuck = state == "received" and at.get("parse_error")  # paid, kept, but could not be taken apart
+        if not state and any(x["fingerprint"] == b["fingerprint"] for x in buy):
+            continue  # the same request twice (a repeated block): bought once, its audio stands in both places
         (blocked if state in UNRESOLVED or stuck else ready if state in READY else buy).append(b)
     total = sum(b["credits"] for b in buy)
     pid = hashlib.sha256(json.dumps({"voice": req["voice"], "consent": req["rec"]["consent"]["at"],
@@ -640,7 +673,8 @@ def cmd_plan(a):
     print(f"voice {req['voice']!r}, model {req['model']} ({MODELS[req['model']]['credits_per_char']:g} credit per "
           f"character, rate checked {RATES_CHECKED}), {len(req['blocks'])} block(s):")
     for b in req["blocks"]:
-        st = "ready (already paid)" if b in ready else "BLOCKED" if b in blocked else f"≤ {b['credits']} credits"
+        st = ("ready (already paid)" if b in ready else "BLOCKED" if b in blocked else
+              f"≤ {b['credits']} credits" if b in buy else "the same as a block above, bought once")
         print(f"  {b['id']}: {b['chars']} characters — {st}")
     for b in blocked:
         print("✗ " + blocked_message(b, gen["attempts"][b["fingerprint"]]))
@@ -752,7 +786,7 @@ def submit(e, b, key, owner):
 
 def decode_audio(data, fmt, out):
     """The answer's audio bytes -> a 48 kHz mono 16-bit WAV; returns its sample count."""
-    codec, rate = OUTPUT_FORMATS[fmt]
+    codec, rate = ("wav", None) if fmt == "wav" else OUTPUT_FORMATS[fmt]
     out.parent.mkdir(parents=True, exist_ok=True)
     src = out.with_name(f".{out.stem}.{uuid.uuid4().hex[:8]}.{codec}")
     tmp = out.with_name(f".{out.stem}.{uuid.uuid4().hex[:8]}.wav")
@@ -854,16 +888,22 @@ def attach(rows):
     """Punctuation-only words join a neighbour (the previous one, or the next one at the start): every word has
     letters or digits and a time."""
     out = []
-    pending = ""
+    pending, first = "", None
     for w, s, t in rows:
         if s is None or not has_letters(w):
+            said = s is not None and any(c in SPOKEN_SIGNS for c in w)  # "50 %": the sign has a sound of its own
             if out:
                 out[-1]["text"] += " " + w
+                if said:
+                    out[-1]["end"] = max(out[-1]["end"], float(t))
             else:
                 pending = (pending + " " + w).strip()
+                if said and first is None:
+                    first = float(s)
             continue
-        out.append({"text": (pending + " " + w).strip() if pending else w, "start": float(s), "end": float(t)})
-        pending = ""
+        out.append({"text": (pending + " " + w).strip() if pending else w,
+                    "start": float(s) if first is None else min(first, float(s)), "end": float(t)})
+        pending, first = "", None
     return out
 
 
@@ -953,7 +993,7 @@ def settle(e, req):
                 if at.get("audio_only"):
                     got = parse_recovered(e, fp, at, req, b["text"])
                 else:
-                    got = parse_attempt(e, fp, at, req["format"], b["text"])
+                    got = parse_attempt(e, fp, at, at.get("audio_format") or req["format"], b["text"])
             except (AlignError, RuntimeError, OSError, wave.Error, EOFError) as ex:
                 # the words do not lay on the script, or ffmpeg could not decode the audio: the paid answer stays on
                 # disk, the block is blocked with this reason (plan_of), and a repeat run tries it again (a missing
@@ -1002,7 +1042,6 @@ def cmd_run(a):
                  + ": the text, the voice, the settings or the price changed. voice plan edit/<id> again and ask the "
                    "person again")
     key = need_key()
-    first_left, spent = None, 0  # the balance shows a charge minutes later (2026-11-13): count this run's own charges
     for b in buy:
         # the stale age is past the longest step (balance 20 s + request 180 s): only a dead run's lock is removed
         with locked(spend_lock(), timeout=SPEND_WAIT, stale=STALE_SUBMIT):
@@ -1011,19 +1050,25 @@ def cmd_run(a):
             except (ApiError, OSError, ValueError) as ex:
                 sys.exit(f"stopped before block {b['id']}: the balance is not known ({ro.err_text(ex, 300)}); "
                          f"nothing sent")
-            first_left = left if first_left is None else first_left
-            left = min(left, first_left - spent)
+            shown, charges = left, recent_charges()
+            left = left_after(left, charges)
             if left < b["credits"]:
                 sys.exit(f"stopped before block {b['id']}: {left} credits left, it needs up to {b['credits']}; "
-                         f"nothing sent")
+                         f"nothing sent" + (f" (the account shows {shown}, charges of the last minutes are not in it yet; "
+                                            f"topped up just now? run again in {BALANCE_LAG // 60} minutes)"
+                                            if left < shown else ""))
             owner = reserve(e, b, b["fingerprint"], f"{os.getpid()}-{uuid.uuid4().hex}", req["voice"])
             if owner is None:
                 continue
-            if not submit(e, b, key, owner):
+            charge = {"at": time.time(), "left": shown, "credits": b["credits"]}  # the ceiling until the answer is in
+            save_charges(charges + [charge])
+            sent = submit(e, b, key, owner)
+            at = gen_of(e)["attempts"].get(b["fingerprint"])  # None: refused, nothing was charged
+            cost = (at or {}).get("character_cost")
+            charge["credits"] = cost if isinstance(cost, int) else b["credits"]
+            save_charges(charges + ([charge] if at else []))
+            if not sent:
                 sys.exit(2)
-        at = gen_of(e)["attempts"][b["fingerprint"]]
-        cost = at.get("character_cost")
-        spent += cost if isinstance(cost, int) else b["credits"]
         stop = isinstance(cost, int) and cost > b["credits"]
         settle(e, {**req, "blocks": [b]})
         if stop:
@@ -1048,6 +1093,17 @@ def find_block(req, block):
     return b
 
 
+def audio_format(data, content_type, asked):
+    """The real format of a history item's audio: the service may keep it in another one than was asked for, and raw
+    PCM has no header to find that out from."""
+    kind = (content_type or "").lower()
+    if data[:4] == b"RIFF":
+        return "wav"
+    if data[:3] == b"ID3" or "mpeg" in kind or "mp3" in kind:
+        return "mp3_44100_128"
+    return asked
+
+
 def cmd_recover(a):
     """An unknown attempt -> its audio and timings from the ElevenLabs history, only through one exact history item that
     matches the block's text, voice, model and format (and its request id when known). Free: the history's audio costs
@@ -1064,8 +1120,8 @@ def cmd_recover(a):
     key = need_key()
     try:
         item = api_json("GET", f"/v1/history/{a.history}", key, timeout=30)
-    except ApiError as ex:
-        sys.exit(f"ElevenLabs history: {ex}")
+    except LOST as ex:
+        sys.exit(f"ElevenLabs history: {why_lost(ex)}; the block stays unknown")
     bad = []
     if item.get("voice_id") != req["rec"]["voice_id"]:
         bad.append("another voice")
@@ -1081,11 +1137,12 @@ def cmd_recover(a):
         sys.exit(f"history item {a.history} is not this block's request ({', '.join(bad)}); the block stays unknown")
     try:
         _, h, audio = api("GET", f"/v1/history/{a.history}/audio", key, timeout=120)
-    except ApiError as ex:
-        sys.exit(f"ElevenLabs history audio: {ex}")
-    ctype = (h.get("content-type") or "audio/mpeg").split(";")[0]
-    if not ctype.startswith("audio/"):
+    except LOST as ex:
+        sys.exit(f"ElevenLabs history audio: {why_lost(ex)}; the block stays unknown")
+    ctype = (h.get("content-type") or "").split(";")[0]
+    if ctype and not ctype.startswith("audio/"):
         sys.exit(f"the history answered {ctype}, not audio; the block stays unknown")
+    fmt = audio_format(audio, ctype, req["format"])
     rid = item.get("request_id") or at.get("request_id")
     al = item.get("alignments") if isinstance(item.get("alignments"), dict) else {}
     if al.get("alignment") or al.get("normalized_alignment"):
@@ -1100,13 +1157,14 @@ def cmd_recover(a):
         fields = {"response": rel(resp, e)}
         how = "with its word timings"
     else:
-        f = e / "generated" / "voice" / f"{fp[:16]}.history.mp3"
+        f = e / "generated" / "voice" / f"{fp[:16]}.history.{fmt.split('_')[0]}"
         write_atomic(f, audio)
         fields = {"audio_only": True, "audio": rel(f, e)}
         how = "without word timings: they come from recognizing this audio on this computer"
     with editing_json(e / GEN, {}) as gen:
         cur = gen["attempts"][fp]
-        cur.update(state="received", history_item=a.history, request_id=rid, recovered_at=now_iso(), **fields)
+        cur.update(state="received", history_item=a.history, request_id=rid, recovered_at=now_iso(), audio_format=fmt,
+                   **fields)
         cur.pop("error", None)
     print(f"{b['id']}: recovered from history item {a.history} ({how}); nothing paid again")
     left = settle(e, req)
@@ -1117,7 +1175,7 @@ def cmd_recover(a):
 def parse_recovered(e, fp, at, req, text):
     """Recovered audio without timings: the local recognizer's word times, the script's words laid onto them."""
     wav = e / "generated" / "voice" / f"{fp[:16]}.wav"
-    n = decode_audio((e / at["audio"]).read_bytes(), "mp3_44100_128", wav)
+    n = decode_audio((e / at["audio"]).read_bytes(), at.get("audio_format") or "mp3_44100_128", wav)
     try:
         import transcribe as core_tr
         from transcribe_online import lay_text
@@ -1259,7 +1317,7 @@ def build(e, req):
         sys.exit("the narration's transcript fails the core check: " + "; ".join(problems))
     transcript = e / "transcripts" / "narration.json"
     save_json(transcript, tr)
-    contract(e, narration, transcript, dur)
+    contract(e, narration, transcript, dur, gen.get("build") or {}, layout)
     with editing_json(e / GEN, {}) as g:
         for b, _ in parts:
             g["attempts"][b["fingerprint"]]["state"] = "done"
@@ -1270,8 +1328,9 @@ def build(e, req):
           "narration.")
 
 
-def contract(e, narration, transcript, dur):
-    """reel.json -> voice: off_camera; cut.json -> sources.narration over its whole length at speed 1."""
+def contract(e, narration, transcript, dur, before_build, layout):
+    """reel.json -> voice: off_camera; cut.json -> sources.narration over its whole length at speed 1. Ranges somebody
+    has worked on (split by beats, a sentence cut out) are kept: only the one range the last build wrote is renewed."""
     project = project_root()
     with editing_json(e / "reel.json", {}) as reel:
         before = reel.get("voice")
@@ -1281,9 +1340,21 @@ def contract(e, narration, transcript, dur):
     with editing_json(e / "cut.json", {}) as cut:
         cut.setdefault("fps", 30)
         sources = cut.setdefault("sources", {})
+        ranges = cut.get("ranges") or []
+        if len(sources) == 1:  # with one source a range need not name it; with the narration there are two
+            for r in ranges:
+                r["source"] = r.get("source") or next(iter(sources))
         sources["narration"] = {"file": rel(narration, project), "transcript": rel(transcript, project), "speed": 1.0}
-        others = [r for r in cut.get("ranges") or [] if (r.get("source") or "") != "narration"]
-        if others:
+        others = [r for r in ranges if (r.get("source") or "") != "narration"]
+        was = before_build.get("duration")
+        whole = len(ranges) == 1 and ranges[0] == {"source": "narration", "start": 0.0, "end": round(was or 0, 3),
+                                                   "beat": "narration"}
+        if ranges and not others and not whole:
+            if before_build.get("blocks") != layout:
+                warn(f"the narration changed ({was if was is not None else '?'} → {dur:.2f} s), and cut.json has ranges edited "
+                     f"by hand: they are kept, check their times against the new transcript. To start over with one range: "
+                     f"empty `ranges` in cut.json and run voice build again")
+        elif others:
             warn("cut.json has ranges of other sources: the narration's range is not added; add "
                  f'{{"source": "narration", "start": 0, "end": {dur:.3f}}} where it belongs')
         else:

@@ -6,10 +6,10 @@ from pathlib import Path
 
 from reels_common import (CORNER_BOX, LINE_FACE_MARGIN, SUB_BAND, edit_dir, framed_at, framed_source, load_config,
                           load_json, ui_safe, ui_zone, warn)
-from vp_core import (NUM_RE, STATUSES, _ru, editing_plan, fmt_t, jround, overlap, read_need, resolve_at, srgb_lum)
+from vp_core import (NUM_RE, STATUSES, _ru, editing_plan, fmt_t, jround, no_footage, overlap, pin_span, read_need, resolve_at, srgb_lum)
 from pic_track import own_motion, pic_shots
 from vp_camera import (camera_at, plan_camera)
-from vp_scenes import (COVER_MODES, SCENE_SOURCES, default_box, hidden_windows, hides_subtitles, scene_tone)
+from vp_scenes import (COVER_MODES, RUBRIC_BOX, SCENE_SOURCES, rubric_span, default_box, hidden_windows, hides_subtitles, scene_tone)
 
 
 def check_callouts(e, plan, s, doc, fdata, callouts, brolls, memes, scenes, corner=False, hook=False, motions=None):
@@ -30,7 +30,7 @@ def check_callouts(e, plan, s, doc, fdata, callouts, brolls, memes, scenes, corn
     def W(c, msg):
         warns.append(f"{c['id']}: {msg}")
 
-    only = plan.get("format") in ("scenes-only", "scenes-voice")  # no rough cut on screen (vp_core.NO_FOOTAGE)
+    only = no_footage(plan)  # no rough cut on screen
     fr = None if only else framed_at(e)
     ctx = callout_context(e, plan, fdata)
     segs, shots, drift, end = ctx[:4]
@@ -59,6 +59,8 @@ def check_callouts(e, plan, s, doc, fdata, callouts, brolls, memes, scenes, corn
     horizontal = bool(src and src[0] > src[1])
     boxes = [(x, x.get("box") or default_box("overlay")) for x in scenes if x.get("mode") == "overlay" and x.get("type") != "cover"]
     boxes += [(x, x["box"]) for x in brolls + memes if x.get("mode") in ("window", "popup") and x.get("box")]
+    if rub := rubric_span(s, float(plan.get("duration") or 0)):  # drawn under the callouts: a label would lie on its text
+        keep.append({"start": rub[0], "end": rub[1], "what": "the rubric label", "box": RUBRIC_BOX})
     geo = {}
     for c in callouts:
         lines = [str(x) for x in ((c.get("text") or {}).get("lines") or []) if str(x).strip()]
@@ -327,7 +329,7 @@ def add_callout(a):
         n = 1 + max([int(i["id"][1:]) for i in plan["inserts"] if i["id"].startswith("l") and i["id"][1:].isdigit()] or [0])
         seg = next((g for g in plan["segments"] if g["start"] <= start < g["end"]), None)
         c = {"id": f"l{n:02d}", "kind": "callout", "variant": variant, "segment": seg["id"] if seg else None,
-             "at": a.at, "offset": a.offset, "start": round(start + a.offset, 3), "dur": a.dur, "mode": "overlay",
+             "at": a.at, **({"at_word": pin} if (pin := pin_span(a.at, plan, cap)) else {}), "offset": a.offset, "start": round(start + a.offset, 3), "dur": a.dur, "mode": "overlay",
              "anchor": None, "side": a.side, "below": bool(a.below), "text": {"lines": lines},
              "w": w, "tone": a.tone, "what": a.what, "why": a.why, "status": "planned",
              "source": {"kind": a.source, "ref": a.source_ref} if a.source in SCENE_SOURCES else None}
@@ -619,7 +621,8 @@ def _frames(f, start, dur, vf, size, fps=4, every=None):
     sel = (["-vf", "select=not(mod(n\\," + str(every) + "))," + vf, "-fps_mode", "passthrough"] if every
            else ["-vf", f"fps={fps},{vf}"])
     try:
-        out = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(f),
+        # 2 ms early, as track.frames_of: a frame's time rounded up to the millisecond would start at the next one
+        out = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, start - 0.002):.3f}", "-t", f"{dur:.3f}", "-i", str(f),
                               *sel, "-f", "rawvideo", "-"], capture_output=True, timeout=180)
     except (OSError, subprocess.SubprocessError) as err:
         return [], f"ffmpeg failed ({type(err).__name__})"

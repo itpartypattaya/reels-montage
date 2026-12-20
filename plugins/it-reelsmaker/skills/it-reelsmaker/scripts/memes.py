@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reels_common import (GIF_EXT, IMAGE_EXT, VIDEO_EXT, edit_dir, editing_json, effective, library_dirs, load_config, load_json, media_kind,
                           online, probe, project_root, rel, run, score, terms, utf8_stdio, warn)
+from vp_core import meets
 from footage import put_insert, rights_blocked, save_credit, verdict_columns
 
 RIGHTS_OK = {"own", "licensed", "cc", "library"}  # library: the asset library, rights per the catalog's verdict
@@ -89,7 +90,10 @@ def cmd_index(a):
                     if isinstance(side.get(k), str):
                         side[k] = [x.strip() for x in side[k].split(",") if x.strip()]
             elif p.with_suffix(".txt").exists():
-                side = {"description": p.with_suffix(".txt").read_text(encoding="utf-8").strip()}
+                try:
+                    side = {"description": p.with_suffix(".txt").read_text(encoding="utf-8-sig").strip()}
+                except UnicodeDecodeError:  # an old Notepad's encoding: one note must not stop the whole index
+                    warn(f"{p.with_suffix('.txt').name}: not UTF-8 text, the description is skipped; save it as UTF-8")
             scanned.append((p, kind, info, w, h, alpha, side))
     # 2) the merge into the index runs under the lock, on the fresh file (memes.py change edits from another run are kept)
     with editing_json(index_path(project), {}) as idx:
@@ -110,10 +114,15 @@ def merge_index(idx, project, s, scanned):
                   "dur": round(info["dur"], 2) if info.get("dur") else None, "has_audio": bool(info.get("has_audio")),
                   "alpha": alpha})
         e["tags"] = sorted(set(e.get("tags", [])) | set(terms(p.stem)) | set(side.get("tags", [])))
+        was = e.get("from_note") or {}  # what the note beside the file said last time: that is not an edit and follows the note
         for k in ("description", "emotion", "use_when", "rights", "source", *CREDIT_KEYS):
-            # an edit (memes.py change) is kept; the "unknown" rights the first index wrote are not an edit
-            if side.get(k) and (not e.get(k) or (k == "rights" and e[k] == "unknown")):
+            # an edit (memes.py change) is kept; the "unknown" rights the first index wrote are not an edit, and a ban
+            # in the note always counts (rights taken back stayed "own" here: review 2026-12-19)
+            if side.get(k) and (not e.get(k) or e[k] == was.get(k) or (k == "rights" and (e[k] == "unknown" or side[k] == "blocked"))):
                 e[k] = side[k]
+        note = {k: side[k] for k in ("description", "emotion", "use_when", "rights", "source", *CREDIT_KEYS) if side.get(k)}
+        if note or was:
+            e["from_note"] = note
         e.setdefault("description", "")
         e.setdefault("emotion", [])
         e.setdefault("use_when", "")
@@ -143,12 +152,13 @@ def merge_index(idx, project, s, scanned):
                       "has_audio": False, "alpha": c.get("alpha") or c.get("bg") == "transparent",
                       "description": m.get("description", ""), "emotion": m.get("emotion", []),
                       "use_when": m.get("use_when", ""), "rights": "blocked" if blocked else "library", "library": lib,
-                      "sheet": m.get("sheet"), "verdicts": verdicts, "verdict_why": c.get("why", "")})
+                      "rights_block": bool(c.get("rights_block")), "sheet": m.get("sheet"), "verdicts": verdicts, "verdict_why": c.get("why", "")})
             e["tags"] = sorted(set(terms(Path(path).parent.name)) | set(terms(m.get("description", ""))))
             e.setdefault("added", datetime.date.today().isoformat())
             idx[mid] = e
             seen.add(mid)
-    gone = [k for k in idx if k not in seen and not (project / idx[k]["path"]).exists()]
+    # a library's meme taken out of its catalog goes too: its rights and verdicts are only there
+    gone = [k for k in idx if k not in seen and (idx[k].get("library") or not (project / idx[k]["path"]).exists())]
     for k in gone:
         del idx[k]
 
@@ -173,7 +183,11 @@ def write_sheets(project, root, idx):
             try:
                 if e["type"] in ("video", "gif"):
                     tmp = sd / "_f.png"
-                    run(["ffmpeg", "-v", "error", "-y", "-ss", f"{(e.get('dur') or 1) / 2:.2f}", "-i", p, "-frames:v", "1", tmp])
+                    for at in ((e.get("dur") or 1) / 2, 0):  # nothing at its middle (one frame long): its first frame, and
+                        tmp.unlink(missing_ok=True)  # never the picture of the meme before it
+                        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.2f}", "-i", p, "-frames:v", "1", tmp])
+                        if tmp.is_file():
+                            break
                     im = Image.open(tmp).convert("RGBA")
                 else:
                     im = Image.open(p).convert("RGBA")
@@ -212,8 +226,19 @@ def cmd_change(a):
                 v = [x.strip() for x in v.split(",") if x.strip()]
             if k == "rights" and v not in RIGHTS_OK | {"unknown"}:
                 sys.exit("rights: own | licensed | cc | library | unknown")
+            if k == "rights" and idx[a.id].get("library") and is_blocked(idx[a.id]):
+                sys.exit(f"{a.id}: blocked in the catalog of {idx[a.id]['library']} ({idx[a.id].get('verdict_why') or 'rights_block'}): "
+                         f"a ban is lifted there (_catalog/verdicts.json), not here")
+            if k in ("path", "library", "verdicts", "verdict_why", "rights_block", "from_note"):
+                sys.exit(f"{k} is written by memes.py index, not by hand")
             idx[a.id][k] = v
     print(f"{a.id}: " + ", ".join(a.pairs))
+
+
+def refused_by(brand, m):
+    """The brand's own "no" to a library meme (its verdict column, brand.json -> asset_verdicts): the reason, or None."""
+    vf = (brand or {}).get("asset_verdicts")
+    return f"verdict {vf}: no - {m.get('verdict_why') or 'not for this brand'}" if vf and (m.get("verdicts") or {}).get(vf) == "no" else None
 
 
 def search(query, project, brand=None, limit=5, emotion=None):
@@ -236,11 +261,11 @@ def search(query, project, brand=None, limit=5, emotion=None):
         if strict and e.get("rights") not in RIGHTS_OK:
             excluded += 1
             continue
-        vf = (brand or {}).get("asset_verdicts")
-        v = (e.get("verdicts") or {}).get(vf) if vf else None
-        if v == "no":
+        if refused_by(brand, e):
             excluded += 1
             continue
+        vf = (brand or {}).get("asset_verdicts")
+        v = (e.get("verdicts") or {}).get(vf) if vf else None
         e = {**e, "note": f"verdict {vf}: {v} - {e.get('verdict_why')}" if v == "caution" else ""}
         res.append({"id": mid, "score": sc, **e})
     res.sort(key=lambda x: -x["score"])
@@ -301,7 +326,7 @@ def prepare_meme(src, out_base, mode, dur, audio=False):
 
 
 def cmd_prepare(a):
-    from visual_plan import load_plan
+    from visual_plan import current_settings, load_plan
     project = project_root()
     idx = load_json(index_path(project), {})
     m = idx.get(a.id)
@@ -314,6 +339,9 @@ def cmd_prepare(a):
     i = next((x for x in plan["inserts"] if x["id"] == a.insert and x["kind"] == "meme"), None)
     if not i:
         sys.exit(f"no meme insert {a.insert}")
+    no = refused_by(current_settings(e, plan)[4], m)
+    if no:
+        sys.exit(f"{a.id}: the brand does not use it ({no}): pick another one (memes.py search)")
     mode = a.mode or i.get("mode") or "popup"
     out = prepare_meme(project / m["path"], e / "inserts" / i["id"], mode, i["dur"], audio=bool(i.get("audio")))
     plate = False
@@ -343,6 +371,7 @@ def cmd_place(a):
     """Size and position of a pop-up meme (meme_layout.py): a slot at the frame edge, clear of the face, subtitles, UI
     and graphics."""
     from visual_plan import current_settings, load_plan
+    import faces as fc
     import meme_layout as ml
     e = edit_dir(a.edit)
     plan = load_plan(e)  # read only; frames and face detection run outside the lock, the write goes through put_insert
@@ -363,7 +392,7 @@ def cmd_place(a):
             sys.exit(f"--cam {a.cam}: expected z,cx,cy")
     L = ml.layout(s, doc)
     t0, t1 = i["start"], i["start"] + i["dur"]
-    keep = [k for k in plan.get("keep_clear", []) if k["start"] < t1 and k["end"] > t0]
+    keep = [k for k in plan.get("keep_clear", []) if meets(k, t0, t1)]
     paths = ml.frames(e, t0, t1, e / "inserts" / f"_{i['id']}")
     if a.no_face:
         faces = []
@@ -379,7 +408,10 @@ def cmd_place(a):
                 sys.exit(f"--face {f}: expected a box x,y,w,h in 1080×1920 coordinates")
             faces.append(box)
     else:
-        faces = ml.auto_faces(paths, e, t0, t1, cam)
+        from vp_scenes import faces_seen
+        faces, how = faces_seen(e, plan, fc.load(e), t0, t1)  # as the render moves them (camera.json)
+        if how != "camera.json":
+            faces = ml.auto_faces(paths, e, t0, t1, cam)
         if faces is not None:
             faces = [list(x) for x in {tuple(f) for f in faces}]
             fu = [min(f[0] for f in faces), min(f[1] for f in faces), max(f[0] + f[2] for f in faces), max(f[1] + f[3] for f in faces)] if faces else None

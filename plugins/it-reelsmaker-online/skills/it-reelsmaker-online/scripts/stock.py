@@ -11,11 +11,11 @@ Keys: environment variables or the keys file (reels_online.KEYS_FILE). REELS_OFF
 Offline mode and the key are checked before every network action. A download happens only after the person approves
 the visual plan (footage.py pick --yes).
 """
-import re, urllib.parse
+import re, urllib.error, urllib.parse
 from pathlib import Path
 
 from reels_common import score
-from reels_online import api_key, download, http_json, offline
+from reels_online import api_key, checked_url, download, http_json, offline
 
 
 def cand(**kw):
@@ -24,6 +24,14 @@ def cand(**kw):
             "dur": None, "size_mb": None, "license": None, "author": None, "score": 0.0, "embed": True, "notes": ""}
     base.update(kw)
     return base
+
+
+def clip_file(c, folder):
+    """Where a chosen clip is saved. The candidate comes from visual_plan.json, a file people and agents edit: an id
+    with a path in it would write outside the folder, over a file of the project."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(c["id"])):
+        raise ValueError(f"not a {c['provider']} clip id: {str(c['id'])[:40]!r}")
+    return Path(folder) / f"{c['provider']}-{c['id']}.mp4"
 
 
 class Provider:
@@ -74,7 +82,7 @@ class PixabayProvider(Provider):
         return res
 
     def fetch(self, c, folder):
-        return download(c["url"], folder / f"pixabay-{c['id']}.mp4")
+        return download(c["url"], clip_file(c, folder))
 
 
 class PexelsProvider(Provider):
@@ -102,7 +110,7 @@ class PexelsProvider(Provider):
         return res
 
     def fetch(self, c, folder):
-        return download(c["url"], folder / f"pexels-{c['id']}.mp4")
+        return download(c["url"], clip_file(c, folder))
 
 
 class MagnificProvider(Provider):
@@ -121,10 +129,29 @@ class MagnificProvider(Provider):
         return res
 
     def fetch(self, c, folder):
-        d = http_json(f"https://api.magnific.com/v1/videos/{c['id']}/download",
-                      headers={"x-magnific-api-key": api_key(self.key_env)})
-        url = (d.get("data") or d).get("url")
-        return download(url, folder / f"magnific-{c['id']}.mp4")
+        dest = clip_file(c, folder)
+        if dest.is_file():  # asking for the link is what costs credits: a clip already here is not asked for again
+            return dest
+        link = dest.with_suffix(".link")  # the paid link, kept until the clip has arrived
+        if link.is_file():
+            url = link.read_text(encoding="utf-8").strip()
+        else:
+            d = http_json(f"https://api.magnific.com/v1/videos/{c['id']}/download",
+                          headers={"x-magnific-api-key": api_key(self.key_env)})
+            url = (d.get("data") or d).get("url")
+            checked_url(url)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.write_text(url, encoding="utf-8")
+        try:
+            download(url, dest)
+        except urllib.error.HTTPError as ex:
+            if ex.code in (401, 403, 404, 410):  # the link has run out
+                link.unlink()
+                raise RuntimeError(f"the paid link no longer works (HTTP {ex.code}); picking the clip again asks for a "
+                                   f"new one, which may cost credits again: ask the person first") from None
+            raise
+        link.unlink()
+        return dest
 
 
 PROVIDERS = [PixabayProvider(), PexelsProvider(), MagnificProvider()]

@@ -77,5 +77,6 @@ those. Loudness is not touched: the core levels and masters it.
 
 `build` writes `reel.json → voice: off_camera` and in `cut.json` the source `narration` (`generated/narration.wav`,
 its transcript, speed 1) with one range over its whole length. If `cut.json` already has ranges of other sources, the
-narration's range is not added (the message says what to add). Then the core's own path: picture blocks or
+narration's range is not added (the message says what to add). A repeat `build` renews that one range only: ranges you
+have split or cut are kept, with a warning when the narration's audio changed (check their times). Then the core's own path: picture blocks or
 `cut.py` → `voice.wav`, then `visual_plan.py init edit/<id> --scenes-voice` for scenes over it.

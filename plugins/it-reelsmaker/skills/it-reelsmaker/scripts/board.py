@@ -286,7 +286,10 @@ def main():
         _e, _w, state = vp.defect_issues(e, plan, _s, doc, load_json(e / "captions.json", {}) or {})
         found = [(d, state.get(d["id"], "open")) for d in d_all]
     pans = panels(props, plan, doc, fps, a.shots, a.transitions, found)
-    if not pans:  # a clip with no graphics succeeds (English test talk: check.py failed its board step on one)
+    if not pans:
+        for old in [*(e / "board").glob("board-[0-9][0-9].jpg"), e / "board" / "board.md"]:
+            old.unlink(missing_ok=True)  # the graphics taken off must not be approved from the sheet before
+        # a clip with no graphics succeeds (English test talk: check.py failed its board step on one)
         print(f"{NOTHING}: no hook, scenes, inserts, cards or end card in the props, so no sheet "
               "(--shots adds the camera shots)")
         return

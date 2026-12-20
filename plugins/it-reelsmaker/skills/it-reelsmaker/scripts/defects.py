@@ -43,7 +43,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pic_track import pic_shots  # noqa: E402
+from passport import picture_of  # noqa: E402
+from pic_track import follows_sound, pic_shots, purposes, shots_id  # noqa: E402
 from reels_common import READ_FRAME, edit_dir, load_json, probe, save_json, utf8_stdio, warn  # noqa: E402
 
 STEP = 0.1
@@ -172,9 +173,9 @@ def median(xs):
 
 def source_at(segs, t):
     for g in segs:
-        if g["out_start"] - 1e-6 <= t < g["out_start"] + g["out_dur"] + 1e-6:
+        if g["out_start"] - 1e-6 <= t < g["out_start"] + g["out_dur"] - 1e-6:  # a join belongs to the shot it starts
             return g.get("source") or "main"
-    return "main"
+    return (segs[-1].get("source") or "main") if segs and t >= segs[-1]["out_start"] else "main"
 
 
 def anchors(smp, srcs):
@@ -216,24 +217,27 @@ def runs(flags, kind, gap):
     return out
 
 
-def find(data, segs, words=(), turn=None, blur=None):
+def find(data, segs, words=(), turn=None, blur=None, off=()):
     """Samples -> defects [{id, kind, start, end, detail, words}] and a summary of the norms. turn, blur: thresholds
-    (default TURN, BLUR)."""
+    (default TURN, BLUR). off: [(from, to)] stretches with a picture of its own over the voice: the speaker is not meant
+    to be there, so they are no "lost" face, and a passer-by in them is not the speaker's usual place."""
     turn = TURN if turn is None else turn
     blur = BLUR if blur is None else blur
     smp = data["samples"]
     step = data["step"]
-    seen = sum(1 for s in smp if s["faces"])
-    if not smp or seen < ON_CAMERA * len(smp):
+    away = [any(a - 1e-6 <= s["t"] < b - 1e-6 for a, b in off) for s in smp]
+    here = [s for s, x in zip(smp, away) if not x]
+    seen = sum(1 for s in here if s["faces"])
+    if not here or seen < ON_CAMERA * len(here):
         return [], {"on_camera": False, "with_face": seen, "samples": len(smp)}
     sure = [sum(1 for f in s["faces"] if f[4] >= SURE) for s in smp]
     usual = round(median([k for k in sure if k]) or 1)
     srcs = [source_at(segs, s["t"]) for s in smp]
-    anc = anchors(smp, srcs)
+    anc = anchors(here, [x for x, o in zip(srcs, away) if not o])
     rows = []
-    for s, src, k in zip(smp, srcs, sure):
-        f = speaker_face(s["faces"], anc.get(src))
-        rows.append({"t": s["t"], "src": src, "f": f, "n": k, "pose": pose(f) if f else None,
+    for s, src, k, o in zip(smp, srcs, sure, away):
+        f = None if o else speaker_face(s["faces"], anc.get(src))
+        rows.append({"off": o, "t": s["t"], "src": src, "f": f, "n": k, "pose": pose(f) if f else None,
                      "sharp": f[15] if f and f[15] >= 0 else None})
     norms = {}
     for src in sorted(set(srcs)):
@@ -258,7 +262,7 @@ def find(data, segs, words=(), turn=None, blur=None):
                                     f"eyes {ne:.0%} as far apart")
         if "turned" not in fl and r["sharp"] is not None and nm.get("sharp") and r["sharp"] < blur * nm["sharp"]:
             fl["blur"] = f"sharpness {r['sharp'] / nm['sharp']:.0%} of the median"  # a turned face is not compared
-        if r["f"] is None:
+        if r["f"] is None and not r["off"]:
             fl["lost"] = "no face" if not r["n"] else "no face where the speaker is"
         if r["n"] > usual:
             fl["stranger"] = f"{r['n']} faces, usually {usual}"
@@ -295,17 +299,19 @@ def main():
     a = ap.parse_args()
     fc.MODEL = a.model or None
     e = edit_dir(a.edit)
-    video = Path(a.video) if a.video else e / "final.mp4"
+    video = Path(a.video) if a.video else picture_of(e, "so there is nothing to check")
     if not video.is_file():
         sys.exit(f"no video {video}: make the rough cut first (cut.py)")
+    cap = load_json(e / "captions.json", {}) or {}
     data = scan(video, a.step)
     if data is None:
         print("picture defects not measured (no model or OpenCV): look at the rough cut's frames by eye")
         return
-    cap = load_json(e / "captions.json", {}) or {}
-    defects, info = find(data, pic_shots(cap), cap.get("words") or [])  # the picture's sources, not the sound's
+    mark = None if a.video else shots_id(cap)
+    off = [] if follows_sound(cap) else [(x, y) for x, y, p in purposes(cap) if p != "speaker"]
+    defects, info = find(data, pic_shots(cap), cap.get("words") or [], off=off)  # the picture's sources, not the sound's
     save_json(e / "faces_defects.json", {"video": str(video), "step": a.step, "model": fc.model_path().name,
-                                         **info, "defects": defects})
+                                         **({"shots_id": mark} if mark else {}), **info, "defects": defects})
     if not info["on_camera"]:
         if info.get("facing") is False:
             print("the speaker does not face the camera in any source (a profile interview, a side view, a staged "

@@ -2,6 +2,36 @@
 
 What changed in IT Reelsmaker Online. The newest version is on top.
 
+## 1.8.1
+
+- **Money.** A declined insert is not sent to paid generation. An old clip with the insert's name no longer closes a paid job
+  that is still running (with the core 1.44 and newer).
+
+## 1.8.0
+
+Run `link` once more after the update, as after every update: it also records the add-on on this computer, and the core
+(1.41 and newer) loads no add-on folder it does not know.
+
+- **Money.** A paid video job that failed is no longer ordered again in the same run: a new one waits for its own “yes”.
+  A provider named in a brand profile is not a “yes” to a paid transcript or translation, only your choice for the
+  project or the video is. Two narrations in a row no longer count the same credits twice while the balance catches
+  up. A block that repeats word for word is priced once. A broken download is fetched again from the job already paid
+  for, and an interrupted Magnific download does not ask for a second paid link.
+- **Your work is kept.** Rebuilding a narration keeps the cuts you made in it. A cloud transcript no longer replaces a
+  local one without a copy. A dropped connection leaves the figure cut-out that worked, and a cut-out with a lost frame
+  is refused instead of running ahead of the video.
+- **Transcripts.** An answer without word times is refused (the words got made-up times from zero); another `--language`
+  or `--prompt` is a new request, not the saved answer; a word only the cloud heard no longer takes all the time of
+  its neighbour.
+- **Narration.** A sign written apart (“50 %”) keeps its sound; a lost PCM block is recovered as PCM; a video that had one
+  source without a name keeps working after a narration is added.
+- **Privacy.** The name of your recording is no longer sent with the sound, neither for a transcript nor for a voice clone.
+  `keys list` shows only the names it knows, so a key pasted without a name is not printed.
+- **Safety.** A stock clip is saved only in its own folder, whatever the plan says.
+- **Clearer errors.** A keys file in another encoding no longer stops local editing and is never written over; a settings
+  file saved by Notepad can be linked; no connection is a message, not a traceback; an empty or double translation is
+  left for the session.
+
 ## 1.7.0
 
 - **A failed fal job is given up, not waited for forever.** fal reports a failed or cancelled request as `COMPLETED`

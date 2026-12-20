@@ -5,7 +5,7 @@ Imported by the other scripts (brand.py, reelcfg.py, visual_plan.py, footage.py,
 only, no network access: online sources live in the it-reelsmaker-online add-on, which this module loads only when it
 is installed (see online()).
 """
-import contextlib, importlib, json, math, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, uuid
+import contextlib, filecmp, hashlib, importlib, json, math, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, uuid
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent
@@ -89,6 +89,50 @@ def save_json(p, obj):
     finally:
         if tmp.exists():
             tmp.unlink()
+
+
+def put_in_place(tmp, out):
+    """A finished file takes its place in one step. Windows refuses while a player holds the old one open."""
+    for k in range(60):
+        try:
+            os.replace(tmp, out)
+            return
+        except PermissionError:
+            if k == 59:
+                sys.exit(f"{out} is open in another program: close it there and run this again (the old file is untouched)")
+            time.sleep(0.05)
+
+
+def publish(docs, tmp, out):
+    """A finished media file and the JSON files that describe it ([(path, document)]) take their places together, or none does.
+    The documents go first and come back when the file cannot follow: a rough cut of 2 s stood beside the words of the 4 s
+    before it because another program held captions.json open (review 2026-12-20)."""
+    before = [(Path(p), Path(p).read_bytes() if Path(p).is_file() else None) for p, _ in docs]
+    done = []
+    try:
+        for (p, doc), old in zip(docs, before):
+            try:
+                save_json(p, doc)
+            except PermissionError:
+                sys.exit(f"{p} is open in another program: close it there and run this again (the version before is untouched)")
+            done.append(old)
+        put_in_place(tmp, out)
+    except BaseException:
+        lost = []
+        for p, old in done:  # each by itself: one that another program opened meanwhile must not keep the others new
+            back = p.with_name(f".{p.name}.{os.getpid()}.back.tmp")
+            try:
+                if old is None:
+                    p.unlink(missing_ok=True)
+                else:
+                    back.write_bytes(old)
+                    put_in_place(back, p)
+            except (OSError, SystemExit):
+                lost.append(p.name)
+                back.unlink(missing_ok=True)
+        if lost:
+            warn(f"{', '.join(lost)} could not be put back and no longer fit{'s' if len(lost) == 1 else ''} {Path(out).name}: run this command again")
+        raise
 
 
 _HELD = {}
@@ -184,6 +228,18 @@ def load_defaults(project=None):
     doc = {}
     for _, layer in defaults_layers(project):
         doc = _merge(doc, layer)
+    return at_kit_fps(doc)
+
+
+KIT_FPS = 30  # the kit's compositions (ReelKit.tsx KIT_FPS): a frame number means this everywhere
+
+
+def at_kit_fps(doc):
+    """The defaults with scenes.fps as the kit renders: with 60 in a project's file the mascot's gestures came twice too late."""
+    sc = doc.get("scenes")
+    if isinstance(sc, dict) and sc.get("fps", KIT_FPS) != KIT_FPS:
+        warn_once(f"reel-defaults.json: scenes.fps {sc['fps']} is not used: the kit renders {KIT_FPS} frames a second")
+        sc["fps"] = KIT_FPS
     return doc
 
 
@@ -209,6 +265,28 @@ def project_root(start=None):
         if (q / "edit").is_dir() or (q / "brands").is_dir():
             return q
     return p
+
+
+def project_of(e):
+    """The editing project of the reel's folder e, wherever the command runs; a folder outside any project: the current one."""
+    home = project_root(e)
+    return home if is_project(home) else project_root()
+
+
+@contextlib.contextmanager
+def at_home(e):
+    """Run in the reel's own project: run from a Remotion project elsewhere, a stage took that folder's settings, brand and
+    interface zone, and the reel was staged with the defaults (review 2026-12-20). Paths given by the person are made
+    absolute before."""
+    was, home = os.getcwd(), project_of(e)
+    if home == project_root():
+        yield
+        return
+    os.chdir(home)
+    try:
+        yield
+    finally:
+        os.chdir(was)
 
 
 def project_settings(project=None):
@@ -294,6 +372,54 @@ def edit_dir(arg, project=None, create=False):
     sys.exit(f"no video folder: {arg}")
 
 
+MOVED_MTIME_S = 2  # memory cards and archives keep a file's time to 2 s
+
+
+def file_identity(p):
+    """What a source file is recognized by later: {"path", "size", "mtime_ns"}, kept in the files made from it."""
+    p = Path(p).resolve()
+    st = p.stat()
+    return {"path": str(p), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+def same_file(identity, p):
+    """Is p the file this identity was taken from? The same size, and: the same bytes as the original, when that is still
+    there at another path (two recorders give files of one size and one time, 2026-12-20); else the same time, or (a copy
+    or an archive can lose the time) nothing left at the old path. The path alone decides nothing: a project folder that
+    was renamed counted as new recordings, and their corrected transcripts were made anew (2026-12-19)."""
+    if not isinstance(identity, dict) or not Path(p).is_file():
+        return False
+    st = Path(p).stat()
+    if identity.get("size") != st.st_size:
+        return False
+    same_time = lambda x: isinstance(identity.get("mtime_ns"), int) and abs(identity["mtime_ns"] - x.st_mtime_ns) <= MOVED_MTIME_S * 1e9  # noqa: E731
+    old = Path(str(identity.get("path") or ""))
+    if not identity.get("path") or not old.is_file():
+        return same_time(st) or bool(identity.get("path"))
+    was = old.stat()
+    if os.path.samefile(old, p) or was.st_size != st.st_size or not same_time(was):  # p itself, or the original was replaced
+        return same_time(st)
+    return filecmp.cmp(old, p, shallow=False)
+
+
+MARK_PART = 1 << 20
+
+
+def file_mark(p):
+    """A fingerprint of a file's content that a move or a copy does not change; None: no such file. The whole of it up to 3 MB,
+    else the size and a megabyte at the start, in the middle and at the end: another export or take differs there, and
+    a recording of several GB is not read through."""
+    p = Path(p)
+    if not p.is_file():
+        return None
+    size, h = p.stat().st_size, hashlib.sha1()
+    with open(p, "rb") as f:
+        for at in (0, size // 2, size - MARK_PART) if size > 3 * MARK_PART else (0,):
+            f.seek(at)
+            h.update(f.read(MARK_PART if size > 3 * MARK_PART else -1))
+    return f"{size}-{h.hexdigest()[:12]}"
+
+
 def rel(p, base):
     try:
         return Path(p).resolve().relative_to(Path(base).resolve()).as_posix()
@@ -304,12 +430,28 @@ def rel(p, base):
 # --- The online add-on -------------------------------------------------------------------------------------
 
 _ONLINE = None
+# folders the add-on's link command was run from on this computer: outside every project, so a project can't add itself
+LINKED_ADDONS = (".config", "it-reelsmaker", "addons.json")
+
+
+def addon_known(d):
+    """Is the add-on folder d this computer's own? Project settings travel with the project: a folder received from
+    someone else could name scripts of its own in online_scripts, and they would run with the person's rights on the
+    first command. Known are the folders installed beside this plugin (the same plugins folder), inside this skill
+    (a personal copy), and the ones the add-on's link command was run from (LINKED_ADDONS)."""
+    d = Path(d).resolve()
+    own = [SKILL.resolve()] + [p for p in SKILL.resolve().parents if p.name == "plugins"][:1]
+    if any(d.is_relative_to(p) for p in own):
+        return True
+    doc = load_json(Path.home().joinpath(*LINKED_ADDONS), {})
+    linked = doc.get("linked") if isinstance(doc, dict) else None
+    return any(isinstance(x, str) and Path(x).resolve() == d for x in (linked if isinstance(linked, list) else []))
 
 
 def online():
     """The it-reelsmaker-online add-on module (reels_online), or None when it is not installed. Its scripts folder
-    comes from it-reelsmaker.json -> online_scripts, which the add-on's link command writes. Without it, online sources
-    and generation are simply off."""
+    comes from it-reelsmaker.json -> online_scripts, which the add-on's link command writes; a folder this computer
+    doesn't know is not loaded (addon_known). Without it, online sources and generation are simply off."""
     global _ONLINE
     if _ONLINE is None:
         _ONLINE = False
@@ -325,6 +467,11 @@ def online():
         if d and not Path(d, "reels_online.py").is_file():
             warn(f"the online add-on is not found in {d} (it was updated or removed); to use it again, run its "
                  f"link command in this project: python <add-on scripts>/reels_online.py link")
+        elif d and not addon_known(d):
+            warn(f"this project names an online add-on in {d}, a folder never linked on this computer: not loaded, its "
+                 f"scripts would run with your rights. If the person did not put it there, remove online_scripts from "
+                 f"{SETTINGS_FILE}; if it is their own it-reelsmaker-online, run the link command of the installed "
+                 f"add-on (an add-on older than 1.8.0: update it first)")
         elif d:
             sys.path.insert(0, str(Path(d)))
             try:
@@ -361,7 +508,7 @@ def list_brands(project=None):
 
 
 def find_brand(slug, project=None):
-    safe_slug(slug, "brand slug")
+    slug = safe_slug(slug, "brand slug")  # as text: a reel.json written by hand may have "brand": 123
     for root in brand_roots(project):
         f = inside(root, root / slug / "brand.json", "brand profile")
         if f.is_file():
@@ -387,6 +534,7 @@ def brand_file(value, brand_dir, project=None):
 
 SETTING_KEYS_BOOL = ["use_broll", "use_project_footage", "use_local_footage", "use_code_scenes",
                      "use_scenes", "use_memes", "use_local_memes"]
+SETTING_KEYS_TEXT = ("brand", "style", "label", "rubric", "profile", "content_format")  # text that may read as a number
 # Renamed settings, old -> new (references/migrations.md): the old name is still read in every layer, and the new
 # one wins when a layer has both. 1.15: the setting turns on code scenes drawn in Remotion, which the old name
 # use_generated_footage did not say (review 2026-10-17).
@@ -449,8 +597,11 @@ def parse_sets(items):
         if k in RENAMED:
             warn(f"{k} is now {RENAMED[k]} (1.15): set as {RENAMED[k]}")
             k = RENAMED[k]
-        out[k] = parse_value(v, flag=k in SETTING_KEYS_BOOL + ["tone_override"]
-                             + list(getattr(online(), "SETTING_KEYS_BOOL", None) or ()))
+        # an add-on's switches by their names too: without it "off" was saved as a word, and a word is "on" once it is back
+        out[k] = parse_value(v, flag=k in SETTING_KEYS_BOOL + ["tone_override"] or k.startswith("use_") or k.endswith("_now")
+                             or k in (getattr(online(), "SETTING_KEYS_BOOL", None) or ()))
+        if k in SETTING_KEYS_TEXT and isinstance(out[k], (int, float)) and not isinstance(out[k], bool):
+            out[k] = v.strip()  # a brand called 123, a label "2026"
     return out
 
 
@@ -562,8 +713,10 @@ def framed_of(s):
 
 
 def framed_at(e):
-    """The "framed" layout of edit/<id> from its reel.json (the only source of a video's settings), or None."""
-    return framed_of(load_json(Path(e) / "reel.json", {}) or {})
+    """The "framed" layout of edit/<id> from its settings (reel.json over the project's and the brand's, as reelcfg.py show
+    prints them), or None. reel.json alone was read: a format or a window set in the project's defaults was shown as on
+    and never reached the render (review 2026-12-19)."""
+    return framed_of(load_config(e)[0])
 
 
 def framed_issues(s):
@@ -921,7 +1074,7 @@ def load_config(edit=None, overrides=None, project=None):
     edit/<id>/reel.json <- overrides (words from the prompt). settings["profile_rules"] is the resolved profile or None. settings["brand_tone"] is the resolved brand tone (the
     ceilings for visual_plan.py validate); it comes only from the profile, reel.json can't change it (going louder
     takes tone_override). Returns (settings, provenance, defaults_doc, brand_dir, brand)."""
-    project = project or project_root()
+    project = project or (project_of(edit) if edit else project_root())  # the reel's own, wherever the command runs
     doc, prov = {}, {}
     for label, layer in defaults_layers(project):
         if isinstance(layer.get("settings"), dict):  # an old setting name in a project's or the add-on's defaults
@@ -929,14 +1082,18 @@ def load_config(edit=None, overrides=None, project=None):
         doc = _merge(doc, layer)
         for k in (layer.get("settings") or {}):
             prov[k] = label
+    doc = at_kit_fps(doc)
     settings = dict(doc.get("settings", {}))
+    if settings.pop("tone_override", None):  # going past the brand's tone is a decision about one video, never a default
+        prov.pop("tone_override", None)
+        warn_once("tone_override in the defaults is not used: it is for one video (reelcfg.py save edit/<id> --set tone_override=true)")
     reel = renamed(load_json(Path(edit) / "reel.json", {}) if edit else {})
     overrides = renamed(overrides or {})
     slug = overrides.get("brand") or reel.get("brand") or settings.get("brand")
     bdir, brand = find_brand(slug, project) if slug else (None, None)
     if slug and brand is None:
-        warn(f"brand '{slug}' not found in {', '.join(str(r) for r in brand_roots(project))}; "
-             f"create it: brand.py new --name ... --colors ...")
+        warn_once(f"brand '{slug}' not found in {', '.join(str(r) for r in brand_roots(project))}; "
+                  f"create it: brand.py new --name ... --colors ...")
     # the video's profile (references/profiles.md) is known before the tone: a brand may keep its own tone for it
     asked = {**settings, **reel, **overrides}
     prof = profile_rules(asked, doc)
@@ -955,6 +1112,11 @@ def load_config(edit=None, overrides=None, project=None):
         prof["notes"] = notes
     for k, v in renamed((brand or {}).get("inserts") or {}).items():
         settings[k], prov[k] = v, f"brand:{slug}"
+    size = (brand or {}).get("meme_size")  # a field of its own in the profile (references/brands.md), no larger than the tone's
+    if size in MEME_SIZES:
+        cap = settings.get("meme_size") if str(prov.get("meme_size", "")).startswith("tone:") else None
+        if cap not in MEME_SIZES or MEME_SIZES.index(size) <= MEME_SIZES.index(cap):
+            settings["meme_size"], prov["meme_size"] = size, f"brand:{slug}"
     for k, v in reel.items():
         if k in ("brand_snapshot", "notes"):
             continue
@@ -1085,19 +1247,19 @@ ANALYSIS_AF = "aresample=16000:async=1:first_pts=0"
 
 
 def probe(p):
-    """w, h, dur, fps, has_audio, vcodec, pix_fmt (the phone rotation tag applied; a HEIC: of its upright JPEG, an
+    """w, h, dur, fps, has_audio, vcodec, pix_fmt, matrix (color_space; the phone rotation tag applied; a HEIC: of its upright JPEG, an
     unreadable one: nothing known)."""
     if Path(p).suffix.lower() in HEIF_EXT:
         try:
             p = photo_file(p)
         except UnreadablePhoto:
-            return {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None}
+            return {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None, "matrix": None}
     r = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(p)], check=False)
     try:
         d = json.loads(r.stdout or "{}")
     except Exception:
         d = {}
-    info = {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None}
+    info = {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None, "matrix": None}
     for s in d.get("streams", []):
         if s.get("codec_type") == "video" and (s.get("disposition") or {}).get("attached_pic"):
             continue  # cover art of a recording (a phone memo, an mp3): a sound-only file, not a one-frame video
@@ -1110,7 +1272,7 @@ def probe(p):
             if rot in (90, 270):
                 w, h = h, w
             info.update(w=w, h=h, vcodec=s.get("codec_name"), pix_fmt=s.get("pix_fmt"),
-                        sar=s.get("sample_aspect_ratio") or "1:1")
+                        sar=s.get("sample_aspect_ratio") or "1:1", matrix=s.get("color_space"))
             fr = s.get("avg_frame_rate") or s.get("r_frame_rate") or "0/1"
             try:
                 a, b = fr.split("/")
@@ -1417,7 +1579,7 @@ def forbidden_hits(brand, text):
         def near(t):
             for t2 in tt:
                 k = len(os.path.commonprefix([t, t2]))
-                if abs(len(t) - len(t2)) <= 3 and k >= max(4, min(len(t), len(t2)) - 2):
+                if t == t2 or abs(len(t) - len(t2)) <= 3 and k >= max(4, min(len(t), len(t2)) - 2):
                     return True
             return False
         if ft and all(near(t) for t in ft):
@@ -1544,11 +1706,21 @@ def dir_size(p):
     return n
 
 
+def _writable_then_remove(remove, path, _err):
+    """A read-only file (a logo from a read-only share, copied with its attribute) cannot be deleted on Windows: every run
+    waited 15 s and left its folder behind for good (review 2026-12-19)."""
+    try:
+        os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
+        remove(path)
+    except OSError:
+        pass
+
+
 def remove_tree(p, wait=TMP_WAIT_S):
     """Remove a folder, retrying while another process still holds its files. -> True when it is gone."""
     t0 = time.time()
     while True:
-        shutil.rmtree(p, ignore_errors=True)
+        shutil.rmtree(p, onerror=_writable_then_remove)
         if not os.path.exists(p):
             return True
         if time.time() - t0 >= wait:

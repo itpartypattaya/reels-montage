@@ -160,8 +160,9 @@ def test_a_suggestion_that_deepens_the_cast_is_refused():
 def test_ref_parses_the_source_and_rounds_the_box():
     import balance
     import pytest
-    c = {"sources": {"front": {"scale": "scale=1080:1920", "info": {"dur": 100}},
-                     "side": {"scale": "scale=1080:1920", "info": {"dur": 100}}},
+    size = (1080, 1920)  # load_cut gives every source its frame size
+    c = {"sources": {"front": {"scale": "scale=1080:1920", "size": size, "info": {"dur": 100}},
+                     "side": {"scale": "scale=1080:1920", "size": size, "info": {"dur": 100}}},
          "ranges": [{"source": "front", "start": 0, "end": 10}, {"source": "side", "start": 5, "end": 20}]}
     assert balance.parse_ref("12,820,1050,90,110", c) == {"source": "side", "t": 12.0, "box": (820, 1050, 90, 110)}
     assert balance.parse_ref("front:7,11,13,21,21", c)["box"] == (10, 12, 20, 20)  # even: 2x2 chroma inside the patch

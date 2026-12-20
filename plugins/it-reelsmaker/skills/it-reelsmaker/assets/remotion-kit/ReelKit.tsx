@@ -427,6 +427,7 @@ export type ReelCoverProps = {
   style?: string | null;
   text?: CoverText | null; // lines — the hook, large; label — an all-caps label above it
   cover?: SceneSpec | null; // cover scene from export (text, frameAt) — if text is not set
+  scenes?: SceneSpec[] | null; // the video's scenes: with no video, no text and no cover scene, the hook scene's text
   logo?: boolean; // brand mark above the hook
   dim?: number; // 0–1: even dimming of the frame with the primary color (not a gradient) when the background is busy
   box?: number[] | null; // x, y, w, h of the text zone (clear of the face); absent — cover.box, otherwise the bottom of the 1:1 zone (with video) or its center
@@ -445,7 +446,9 @@ const zoneIn = (z: { x: number; y: number; w: number; h: number }, a: Box) => {
 export const ReelCover: React.FC<ReelCoverProps> = (p) => {
   const look = styleLook(p.brand, p.style);
   const fonts = useLookFonts(look);
-  const text: CoverText = p.text ?? (p.cover?.text ? { lines: p.cover.text.lines, accent: p.cover.text.accent, label: p.cover.text.label } : { lines: [] });
+  // a promo with no footage and no cover scene: the hook, as references/scenes.md says (the cover came out an empty field)
+  const own = p.cover?.text ?? (p.video ? null : (p.scenes ?? []).find((s) => s.type === "hook" && s.text?.lines?.length)?.text);
+  const text: CoverText = p.text ?? (own ? { lines: own.lines, accent: own.accent, label: own.label } : { lines: [] });
   const at = p.frameAt ?? p.cover?.frameAt ?? 1;
   const b = p.box ?? p.cover?.box ?? null;
   const base = b && b.length === 4 ? { x: b[0], y: b[1], w: b[2], h: b[3] } : p.video ? COVER_ZONE_LOW : COVER_ZONE;

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from reels_common import (NUMBER_RE, budget, editing_json, effective, load_config, load_json, locked, probe,
                           save_json, take_words, warn)
+from passport import reel_mode
 from pic_track import pic_shots, shots_of_words
 
 
@@ -115,7 +116,21 @@ def load_plan(e):
     p = load_json(plan_path(e))
     if p is None:
         sys.exit(f"no plan: {plan_path(e)}; run visual_plan.py validate (a plain edit) or init (with inserts) first")
+    for i in p.get("inserts") or []:  # an id names files (inserts/<id>.mp4): "../final" would write over the rough cut
+        if not re.fullmatch(r"\w[\w.-]{0,63}", str(i.get("id") or "")) or ".." in str(i["id"]):
+            sys.exit(f"{plan_path(e)}: insert id {i.get('id')!r}: letters, digits, - and _ only")
+        for k, t in SHAPES.items() if i.get("kind") in ("scene", "callout") else ():
+            if i.get(k) is not None and not isinstance(i[k], t):
+                sys.exit(f"{plan_path(e)}: {i['id']}: {shape_error(k, i[k])}")
     return p
+
+
+# the fields of an insert that are an object or a list: every command reads them as such
+SHAPES = {"items": list, "value": dict, "interaction": dict, "media": dict, "text": dict}
+
+
+def shape_error(k, v):
+    return f"{k} is {'a list of objects' if SHAPES[k] is list else 'an object {...}'}, not {str(v)[:60]!r}"
 
 
 # what a rebuilt plan (init, init --force) keeps from the old one besides keep_clear: the last stage's hook, corner
@@ -154,6 +169,11 @@ def ensure_plan(e):
         sys.exit(f"no plan: {plan_path(e)}; inserts or designed scenes are on, so run visual_plan.py init first")
     if not load_json(e / "captions.json"):  # review 2026-10-18: a plan without it staged "captions": null to the kit
         sys.exit(f"no {e / 'captions.json'}: the plan follows the rough cut, build it first (cut.py)")
+    # a cut whose picture or text comes from its plan is not a plain edit: the automatic plan dropped a no-speech reel's
+    # whole text (review 2026-12-19)
+    kind = {"text": ("a no-speech reel", "--no-speech"), "narration": ("a narration with no picture", "--scenes-voice")}.get(reel_mode(e).cut)
+    if kind:
+        sys.exit(f"no plan: {e.name} is {kind[0]}, its scenes are the plan: run visual_plan.py init edit/{e.name} {kind[1]}")
     with locked(plan_path(e)):
         if load_json(plan_path(e)) is None:
             save_json(plan_path(e), auto_plan(e, load_json(e / "captions.json"), s, prov, doc))
@@ -361,6 +381,21 @@ def scene_hints(n, total, text, start, end, cuts, long_cuts):
     return out
 
 
+def pin_span(at, plan, cap):
+    """The first word of a span anchor (--at s04) as a word anchor, or None. Span numbers are positions: after a re-cut
+    s04 is another phrase, and the insert went with the number, not with its words (review 2026-12-19)."""
+    if not re.fullmatch(r"s\d+", str(at or "")):
+        return None
+    t0 = resolve_at(at, plan, cap)
+    words = [w for w in (cap or {}).get("words", []) if str(w.get("text", "")).strip()]
+    k = next((k for k, w in enumerate(words) if abs(float(w["start"]) - t0) < 0.011), None)
+    if k is None:
+        return None
+    plain = lambda t: re.sub(r"[^\w-]", "", unicodedata.normalize("NFKC", str(t)).lower().replace(_YO, _YE))  # noqa: E731
+    word = plain(words[k]["text"])
+    return f"word:{word}#{sum(1 for w in words[:k + 1] if plain(w['text']) == word)}" if word else None
+
+
 def resolve_at(at, plan, cap):
     if re.fullmatch(r"s\d+", at):
         seg = next((g for g in plan["segments"] if g["id"] == at), None)
@@ -372,6 +407,8 @@ def resolve_at(at, plan, cap):
         key = lambda t: re.sub(r"[^\w-]", "", unicodedata.normalize("NFKC", t).lower().replace(_YO, _YE))
         target, nth = key(m.group(1)), int(m.group(2) or 1)  # the same cleaning on both sides: word:don't = "don't,"
         hits = [w for w in cap.get("words", []) if key(w["text"]) == target]
+        if nth < 1:
+            sys.exit(f"{at}: occurrences are counted from 1 (word:{target}#1 is the first)")
         if len(hits) < nth:
             sys.exit(f"the word '{target}' occurs {len(hits)} time(s), #{nth} is needed")
         return round(hits[nth - 1]["start"], 3)
@@ -424,6 +461,19 @@ def find_spoken(text, cap, near=None, window=None):
             t0, t1 = words[toks[i][1]]["start"], words[toks[i + n - 1][1]]["end"]
             if window is None or window[0] - 1e-6 <= t0 <= window[1] + 1e-6:
                 hits.append((t0, t1))
+    if q and not hits and any(w.get("glue") for w in words):
+        # a translation in a script without spaces: its words are marked with | and shown glued, so the quote reads as one
+        # long word and matched nothing (review 2026-12-19). Compared as characters, from a word's start to a word's end
+        line, at = "".join(seq), [0]
+        for t in seq:
+            at.append(at[-1] + len(t))
+        want, i = "".join(q), -1
+        while (i := line.find(want, i + 1)) >= 0:
+            if i in at and i + len(want) in at:
+                t0, t1 = words[toks[at.index(i)][1]]["start"], words[toks[at.index(i + len(want)) - 1][1]]["end"]
+                best = len(q)
+                if window is None or window[0] - 1e-6 <= t0 <= window[1] + 1e-6:
+                    hits.append((t0, t1))
     if near is not None:
         hits.sort(key=lambda h: abs(h[0] - near))
     return hits, best
@@ -577,6 +627,12 @@ def end_now(a, plan):
     corner = bool(getattr(a, "corner", False)) or bool(plan.get("corner"))
     hook = bool(getattr(a, "hook", None)) or bool(plan.get("hook"))
     return kind, corner, hook
+
+
+def meets(k, t0, t1):
+    """The zone k (start, end) is on screen at some moment of [t0, t1]. Back to back is not together: 8.067 + 3.466 is
+    11.533000000000001, and a scene "covered" the next one, which starts at 11.533."""
+    return k["start"] < t1 - 1e-6 and k["end"] > t0 + 1e-6
 
 
 def overlap(a, b):

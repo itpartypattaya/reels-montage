@@ -39,6 +39,7 @@ import argparse, contextlib, datetime, hashlib, json, os, re, shutil, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from passport import brand_id
 from reels_common import (BRAND_SCHEMA, SETTING_KEYS_BOOL, SKILL, TONE_PRESETS, migrate_brand, brand_file, brand_roots, editing_json, find_brand, inside, list_brands,
                           parse_value, project_root, safe_slug, save_json, save_text, tone_rules, tone_summary, utf8_stdio, warn)
 
@@ -163,7 +164,7 @@ def scan(dirs, depth=3):
             ext, name = p.suffix.lower(), p.name
             if ext in (".ttf", ".otf", ".woff", ".woff2"):
                 found["fonts"].append(p)
-            elif ext == ".cube" or (ext == ".png" and re.search(r"hald|lut", name, re.I)):
+            elif ext == ".cube" or (ext == ".png" and re.search(r"(?<![a-z])(hald|lut)(?![a-z])", name, re.I)):
                 found["lut"].append(p)
             elif ext in (".png", ".svg", ".webp", ".jpg", ".jpeg") and (LOGO_RE.search(name) or d.name.endswith("-brand")):
                 found["logos"].append(p)
@@ -237,7 +238,7 @@ def cmd_show(a):
     for name, k, need, ok in color_checks(c):
         print(f"  contrast {name}: {k} {'ok' if ok else f'< {need}: POOR readability'}")
     f = b.get("fonts", {})
-    print("  fonts: " + ", ".join(f"{r} {v.get('family')} ({v.get('source')})" for r, v in f.items()))
+    print("  fonts: " + ", ".join(f"{r} {v.get('family')} ({v.get('source')})" for r, v in f.items() if isinstance(v, dict)))
     for k, v in (b.get("logos") or {}).items():
         p = brand_file(v, d)
         print(f"  logo {k}: {v} {'✓' if p else '✗ NOT FOUND'}")
@@ -414,7 +415,10 @@ def logo_role(p, taken=None, role=None):
                 mark = 0.75 <= w / h <= 1.33
             except Exception:
                 pass
-        role = ("mark_" if mark else "") + (tone or "file")
+        if not tone:  # an SVG, or no Pillow: "file" was a role the kit does not draw, the logo was silently left out
+            warn(f"{Path(p).name}: cannot tell a light logo from a dark one; taken as on_dark (over video and dark fields). "
+                 f"A dark logo: brand.py logo ... --role on_light")
+        role = ("mark_" if mark else "") + (tone or "on_dark")
     if taken is not None and role in taken:
         role = f"{role}_{len(taken)}"
     return role
@@ -709,28 +713,39 @@ def cmd_stage(a):
         sys.exit(f"not a Remotion project: {rem}")
     pub = inside(rem / "public" / "brands", rem / "public" / "brands" / a.slug, "brand folder")  # slug already checked
     pub.mkdir(parents=True, exist_ok=True)
+    taken = {}
+
+    def put(p):
+        """A brand file into public/ -> its path for the kit. dark/logo.png and light/logo.png are two files: the second one's
+        name gets a mark of its folder."""
+        name = p.name
+        if taken.setdefault(name.lower(), p) != p:
+            name = f"{p.stem}-{hashlib.sha1(p.parent.name.encode()).hexdigest()[:6]}{p.suffix}"
+            taken[name.lower()] = p
+        shutil.copy2(p, pub / name)
+        return f"brands/{a.slug}/{name}"
+
+    def put_font(f):
+        f = dict(f)
+        if f.get("source") == "local":
+            for key in ("files", "italic"):  # italic: italic files, the font loader registers them as style: italic
+                if key in f:
+                    found = [(v, brand_file(v, d)) for v in f[key] or []]
+                    for v, p in found:
+                        if not p:
+                            warn(f"font file not found: {v}")
+                    f[key] = [put(p) for _, p in found if p]
+        return f
+
     logos = {}
     for k, v in (b.get("logos") or {}).items():
         p = brand_file(v, d)
         if not p:
             warn(f"logo {k} not found: {v}")
             continue
-        shutil.copy2(p, pub / p.name)
-        logos[k] = f"brands/{a.slug}/{p.name}"
-    fonts = {}
-    for role, f in (b.get("fonts") or {}).items():
-        f = dict(f)
-        if f.get("source") == "local":
-            for key in ("files", "italic"):  # italic: italic files, the font loader registers them as style: italic
-                files = []
-                for v in f.get(key) or []:
-                    p = brand_file(v, d)
-                    if p:
-                        shutil.copy2(p, pub / p.name)
-                        files.append(f"brands/{a.slug}/{p.name}")
-                if key in f:
-                    f[key] = files
-        fonts[role] = f
+        logos[k] = put(p)
+    # "serif": null, as in the template: the kit takes the heading font
+    fonts = {role: put_font(f) for role, f in (b.get("fonts") or {}).items() if isinstance(f, dict)}
     rules, note = tone_rules(b, slug=a.slug)
     if note:
         warn(note)
@@ -739,12 +754,15 @@ def cmd_stage(a):
                                       "full_scenes_max", "transitions", "flash_max", "whip_max", "sfx")}
     out = {"slug": a.slug, "name": b.get("name"), "tagline": b.get("tagline"), "colors": b.get("colors"),
            "fonts": fonts, "logos": logos, "motion": rules.get("motion") or "calm", "tone": tone,
-           "subtitles_default": b.get("subtitles_default"), "style_default": (b.get("styles") or {}).get("default")}
-    if b.get("looks") is not None:  # style looks for the Remotion template, as they are
-        out["looks"] = b["looks"]
+           "subtitles_default": b.get("subtitles_default"), "style_default": (b.get("styles") or {}).get("default"),
+           "made_from": brand_id(a.slug)}  # the plan's stage compares it with brand.json: an old copy is not rendered
+    if b.get("looks") is not None:  # style looks for the Remotion template, as they are, their own fonts staged like the brand's
+        out["looks"] = {k: {r: put_font(v) if r in ("heading", "body") and isinstance(v, dict) else v for r, v in look.items()}
+                        if isinstance(look, dict) else look for k, look in b["looks"].items()}
     mascot = stage_mascot(a.slug, d, b, rem, pub)
     if mascot:
         out["mascot"] = mascot
+        out["made_from"] = brand_id(a.slug)  # stage_mascot may have refreshed the mascot's box in brand.json
     save_json(rem / "src" / "brands" / f"{a.slug}.json", out)
     print(f"src/brands/{a.slug}.json + {len(logos)} logo(s) in public/brands/{a.slug}/; tone {tone['preset']}, "
           f"motion {out['motion']}")
@@ -783,26 +801,50 @@ def mascot_ident(slug):
     return "M_" + clean if clean == slug else f"M_{clean}_{hashlib.sha1(slug.encode()).hexdigest()[:6]}"
 
 
+MASCOTS_OBJ = re.compile(r"^export const MASCOTS\b[^\n]*=\s*\{[ \t]*$", re.M)
+
+
 def register_mascot(rem, slug, component):
-    """src/gen/mascots.ts: the brand's drawn module under its slug (the kit's ReelKit reads MASCOTS from there)."""
+    """src/gen/mascots.ts: the brand's drawn module under its slug (the kit's ReelKit reads MASCOTS from there); component
+    None takes it out. Only the two lines of this slug change: the file is the person's, and rebuilding it from its
+    imports dropped what they had written there (review 2026-12-19). -> the file, or None: nothing to take out."""
     from reels_common import locked
     reg = rem / "src" / "gen" / "mascots.ts"
+    if component is None and not reg.is_file():
+        return None
     reg.parent.mkdir(parents=True, exist_ok=True)
+    ident, s = mascot_ident(slug), re.escape(slug)
+    imp_re = re.compile(rf'^import \* as M_\w+ from "[^"]+"; // mascot {s}[ \t]*\n', re.M)
+    ent_re = re.compile(rf'^[ \t]*"{s}": \{{ box: M_\w+\.box, poses: .*\n', re.M)
     with locked(reg):
-        text = reg.read_text(encoding="utf-8") if reg.is_file() else ""
-        mods = {s: imp for imp, s in re.findall(r'^import \* as M_\w+ from "([^"]+)"; // mascot ([\w.-]+)\r?$',
-                                                text, re.M)}
-        rel = Path(os.path.relpath(rem / component, reg.parent)).with_suffix("").as_posix()
-        mods[slug] = rel if rel.startswith(".") else "./" + rel
-        lines = [MASCOTS_HEAD]
-        lines += [f'import * as {mascot_ident(s)} from "{imp}"; // mascot {s}\n' for s, imp in sorted(mods.items())]
-        lines.append("\nexport const MASCOTS: Record<string, MascotModule> = {\n")
-        lines += [f'  "{s}": {{ box: {mascot_ident(s)}.box, poses: [...{mascot_ident(s)}.poses], '
-                  f"render: {mascot_ident(s)}.render }},\n" for s in sorted(mods)]
-        lines.append("};\n")
-        new = "".join(lines)
-        if new != text:
-            save_text(reg, new)
+        old = reg.read_text(encoding="utf-8") if reg.is_file() else ""
+        text = old or MASCOTS_HEAD + "\nexport const MASCOTS: Record<string, MascotModule> = {\n};\n"
+        if component is None:
+            text = ent_re.sub("", imp_re.sub("", text))
+            if text == old:
+                return None
+        else:
+            rel = Path(os.path.relpath(rem / component, reg.parent)).with_suffix("").as_posix()
+            imp = f'import * as {ident} from "{rel if rel.startswith(".") else "./" + rel}"; // mascot {slug}\n'
+            ent = f'  "{slug}": {{ box: {ident}.box, poses: [...{ident}.poses], render: {ident}.render }},\n'
+            if not ent_re.search(text) and re.search(rf"""^\s*["']?{s}["']?\s*:""", text, re.M):
+                print(f"mascot: {reg.name} has an entry of your own for {slug}: left as it is")
+                return reg
+            obj = MASCOTS_OBJ.search(text)
+            if not obj:
+                sys.exit(f"{reg}: no `export const MASCOTS: Record<string, MascotModule> = {{` line to add the mascot to. Add by "
+                         f"hand:\n{imp}{ent}")
+            if ent_re.search(text):
+                text = ent_re.sub(lambda _: ent, text)
+            else:
+                text = text[:obj.end() + 1] + ent + text[obj.end() + 1:]
+            if imp_re.search(text):
+                text = imp_re.sub(lambda _: imp, text)
+            else:  # the line before the object, after the other imports
+                at = MASCOTS_OBJ.search(text).start()
+                text = text[:at].rstrip("\n") + "\n" + imp + "\n" + text[at:]
+        if text != old:
+            save_text(reg, text)
     return reg
 
 
@@ -811,9 +853,14 @@ def stage_mascot(slug, d, b, rem, pub):
     re-read from the component (brand.json keeps them for the plan checks) and the module registered in
     src/gen/mascots.ts; an atlas: rig.json and the atlas image copied to public/brands/<slug>/mascot/, like logos."""
     m = b.get("mascot")
-    if not isinstance(m, dict) or not m.get("kind"):
+    kind = m.get("kind") if isinstance(m, dict) else None
+    if kind != "drawn" or not (rem / str(m.get("component") or "")).is_file():
+        # its import stayed, and once the component was gone no video of the project could be built (review 2026-12-19)
+        if register_mascot(rem, slug, None):
+            print(f"mascot: {slug} taken out of src/gen/mascots.ts")
+    if not kind:
         return None
-    if m["kind"] == "drawn":
+    if kind == "drawn":
         got, why = read_component(rem / m.get("component", ""))
         if not got:
             warn(f"mascot: {why}; the mascot is not staged")
@@ -831,8 +878,9 @@ def stage_mascot(slug, d, b, rem, pub):
         warn(f"mascot: the atlas rig {m.get('rig')} is missing; the mascot is not staged")
         return None
     img = rig_p.parent / str(rig.get("atlas") or "atlas.png")
-    if not img.is_file():
-        warn(f"mascot: the atlas image {img} is missing; the mascot is not staged")
+    inside(d, img, "the mascot's atlas image")  # a rig from somewhere else could name any file, and public/ is published
+    if not img.is_file() or img.suffix.lower() not in (".png", ".webp"):
+        warn(f"mascot: the atlas image {img} (a PNG or WebP) is missing; the mascot is not staged")
         return None
     dst = pub / "mascot"
     dst.mkdir(parents=True, exist_ok=True)
@@ -843,7 +891,7 @@ def stage_mascot(slug, d, b, rem, pub):
 
 
 def cmd_mascot(a):
-    """brand.json -> mascot: a drawn module in the Remotion project, a PNG atlas (mascot.py atlas), or none."""
+    """brand.json -> mascot: a drawn module in the Remotion project, a PNG atlas (mascot_atlas.py atlas), or none."""
     if a.off:
         with editing_brand(a.slug) as (d, b):
             b.pop("mascot", None)
@@ -878,7 +926,7 @@ def cmd_mascot(a):
         r = json.loads(rig.read_text(encoding="utf-8"))
         r["box"], r["anchor"], r["poses"]["neutral"]  # noqa: B018 - the contract's required fields
     except (ValueError, KeyError, TypeError):
-        sys.exit(f"{rig}: not a mascot rig (box, anchor, poses.neutral; mascot.py atlas writes it)")
+        sys.exit(f"{rig}: not a mascot rig (box, anchor, poses.neutral; mascot_atlas.py atlas writes it)")
     try:
         value = rig.resolve().relative_to(d.resolve()).as_posix()
     except ValueError:
@@ -930,7 +978,7 @@ def main():
     p.add_argument("slug")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--drawn", metavar="COMPONENT", help="its .tsx in the Remotion project, e.g. src/mascot/Sprout.tsx")
-    g.add_argument("--atlas", metavar="RIG", help="rig.json in the brand folder (mascot.py atlas writes it)")
+    g.add_argument("--atlas", metavar="RIG", help="rig.json in the brand folder (mascot_atlas.py atlas writes it)")
     g.add_argument("--off", action="store_true", help="no mascot")
     p.add_argument("--remotion", help="the Remotion project (default: it-reelsmaker.json -> remotion_dir)")
     p.add_argument("--symmetric", action="store_true", help="the figure mirrors well (point_right drawn as point_left mirrored)")

@@ -281,11 +281,12 @@ def cmd_mouth(a):
     fps = a.fps or kit_fps()
     src = Path(a.audio).resolve() if a.audio else vm.voice_track(e)
     if not src or not src.is_file():
-        sys.exit(f"no narration track: {e / 'voice.wav'} or {e / 'final.mp4'} (or give --audio)")
+        sys.exit(f"no narration track: {e.name} has no voice.wav or final.mp4 of its own cut (a 'scenes only' video has no "
+                 f"voice); another track: --audio")
     words = vm.speech_words(e)
     if not a.audio and src.name == "voice.wav" and (e / "final.mp4").is_file():
-        warn("both voice.wav and final.mp4 are here: the mouth follows voice.wav (the recorded narration); if the "
-             "render plays the rough cut's own sound, run again with --audio " + str(e / "final.mp4"))
+        warn("both voice.wav and final.mp4 are here: the mouth follows voice.wav (the narration captions.json was cut "
+             "from); another track: --audio")
     samples, sr = read_mono(src)
     if not len(samples):
         sys.exit(f"{src}: the audio track is empty")

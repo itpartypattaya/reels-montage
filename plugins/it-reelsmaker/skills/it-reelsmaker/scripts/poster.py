@@ -43,11 +43,12 @@ guide — the same image with frames: the profile grid crop 3:4 (center 1080×14
         own zone when it sets one, reels_common.ui_safe). The cover's
         hook must fit entirely inside 1:1 and stay out of the red.
 """
-import argparse, json, re, shutil, subprocess, sys, tempfile
+import argparse, json, math, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import local_media_args, edit_dir, load_config, load_json, ui_safe, utf8_stdio, warn
+from passport import no_speech, reel_mode, render_note
+from reels_common import local_media_args, edit_dir, load_config, load_json, put_in_place, ui_safe, utf8_stdio, warn
 
 W, H = 1080, 1920
 GRID_34 = (0, 240, 1080, 1440)   # 3:4 centered in the 9:16 frame, NOT CONFIRMED (Instagram profile grid)
@@ -215,6 +216,18 @@ DEFAULT_WIN, WIDE_END = (0.5, 3.0), 8.0  # no hook or cover scene: the window, a
 
 
 def window_of(e, render, given=None, speech=True):
+    """cover_window inside the render: a clip of one second has no frame at 1.2 s."""
+    lo, hi, label = cover_window(e, render, given, speech)
+    info = video_info(render)
+    if not info.get("vdur"):
+        return lo, hi, label
+    last = info["vdur"] - 1.0 / (info.get("fps") or 30)
+    if lo >= last and given:
+        sys.exit(f"--window {given}: the video is {info['vdur']:.2f} s long")
+    return (lo if lo < last - 0.05 else 0.0), min(hi, last), label
+
+
+def cover_window(e, render, given=None, speech=True):
     """(start, end, label) of the cover window: --window A-B; the hook (else cover) scene's settled window; else 0.5-3.0
     s, widened to 0.5-8.0 s (inside the video) when it has no speech pause of its own (a reel with no voice: not
     widened, there is no speech to avoid)."""
@@ -248,6 +261,8 @@ def faces_near(e, t, span=0.5):
     for name in ("faces_render.json", "faces.json"):
         d = load_json(e / name)
         if d and isinstance(d.get("samples"), list):
+            from faces import drop_marked
+            drop_marked(e, d)
             return any(s.get("faces") for s in d["samples"] if abs(float(s.get("t", -9)) - t) <= span)
     return None
 
@@ -275,7 +290,12 @@ def settled_scene(e):
         if sc:
             tn = sc.get("tone") or s.get("scene_tone") or (s.get("brand_tone") or {}).get("scene_tone") or "calm"
             T = tones.get(tn) or {"in": 14, "out": 9}
-            return sc, typ, tn, sc["start"] + T["in"] / fps, sc["start"] + sc["dur"] - T["out"] / fps
+            # when its whole text is on screen, as the plan check and the storyboard count it: a typed hook was half written
+            from vp_scenes import scene_timeline, text_full_on
+            words = (load_json(e / "captions.json") or {}).get("words") or []
+            tl = scene_timeline(sc, T, sc.get("mode"), fps, words, plan.get("format") in ("scenes-only", "scenes-voice"))
+            full = text_full_on(sc, sc.get("type"), (sc.get("text") or {}).get("lines") or [], tl, fps, words)
+            return sc, typ, tn, sc["start"] + max(full, tl["lead"] + tl["inF"]) / fps, sc["start"] + tl["settle_to"] / fps
     return None
 
 
@@ -290,9 +310,9 @@ def hook_window(e):
 
 
 def no_voice(e):
-    """True for a reel with no speech (visual_plan.json format "silent"): its sound is music and sounds, so nothing
-    is timed to pauses of speech and no face can be caught mid-word."""
-    return (load_json(Path(e) / "visual_plan.json") or {}).get("format") == "silent"
+    """True for a reel with no speech (passport.py): its sound is music and sounds, so nothing is timed to pauses of
+    speech and no face can be caught mid-word."""
+    return no_speech(e)
 
 
 def rest_time(e, render=None):
@@ -328,6 +348,8 @@ def cmd_pick(a):
         print(f"render: {render} (the last kit.py render, render.json)")
     if not render.is_file():
         sys.exit(f"render not found: {render}")
+    if render_note(e, render):
+        warn(render_note(e, render))
     speech = not no_voice(e)
     if a.sheet:
         lo, hi, label = window_of(e, render, a.window, speech)
@@ -349,9 +371,9 @@ def cmd_pick(a):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         print(f"cover candidates ({label}, {lo:.2f}–{hi:.2f} s), "
-              f"left to right: " + ", ".join(f"{j + 1}: {tt:.2f} s{'' if ok else ' (on speech)'}"
+              f"left to right: " + ", ".join(f"{j + 1}: {tt:.3f} s{'' if ok else ' (on speech)'}"
                                              for j, (tt, ok) in enumerate(cs)) + f" → {out}")
-        only = (load_json(e / "visual_plan.json") or {}).get("format") in ("scenes-only", "scenes-voice")  # no face
+        only = reel_mode(e).planned in ("scenes-only", "scenes-voice")  # no face
         face = not only and any(faces_near(e, tt) is not False for tt in ts)  # no face scan: assume there may be one
         if not any(ok for _, ok in cs):
             print(f"no pause of {PAUSE:.2f} s or more in the window (a dense cut): every candidate is on speech"
@@ -386,12 +408,16 @@ def cmd_pick(a):
     info = video_info(render)
     if info["vdur"]:
         t = max(0.0, min(t, info["vdur"] - 1.0 / info["fps"]))
+    t = math.floor(t * 1000 + 1e-6) / 1000  # rounded up, the last frame's second is past it and ffmpeg takes nothing
     out = Path(a.output)
     out.parent.mkdir(parents=True, exist_ok=True)
-    sh(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", render, "-frames:v", "1", "-q:v", "2", out])
-    if not out.is_file():
-        sys.exit(f"the frame was not saved: {out}")
-    print(f"cover: frame at {t:.2f} s ({why}) → {out}")
+    new = out.with_name(f"{out.stem}.new{out.suffix}")  # the cover before stays until there is a new one, and is never taken for it
+    new.unlink(missing_ok=True)
+    sh(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", render, "-frames:v", "1", "-q:v", "2", new])
+    if not new.is_file():
+        sys.exit(f"no frame at {t:.3f} s in {render}: nothing was saved")
+    put_in_place(new, out)
+    print(f"cover: frame at {t:.3f} s ({why}) → {out}")
     print(f"next: poster.py guide {out} -o {out.with_name(out.stem + '-guide.png')} to check the grid crop; "
           f"master_audio.py <render> -o <name>-master.mp4 --cover {out}")
 
@@ -502,6 +528,7 @@ def cmd_attach(a):
     if out.resolve() == src.resolve():
         sys.exit("-o must differ from the input")
     before = video_info(src)
+    done, out = out, out.with_name(f"{out.stem}.new{out.suffix}")  # checked first: the delivery file before it stays until then
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="poster-"))
     try:
@@ -526,6 +553,8 @@ def cmd_attach(a):
     if fails:
         out.unlink(missing_ok=True)
         sys.exit("attach: " + "; ".join(fails))
+    put_in_place(out, done)
+    out = done
     print(f"attach: cover art in {out} (video and audio copied, {after['frames']} frames, {after['vdur']:.3f} s); "
           "the thumbnail in a file manager may update only after its cache refreshes")
 

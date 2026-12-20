@@ -26,6 +26,7 @@ made before the picture track has no "shots" key: its segments are its picture. 
 picture" and is never replaced by the segments.
 """
 import hashlib
+import json
 
 SHOT_KEYS = ("i", "kind", "source", "src_start", "src_end", "speed", "out_start", "out_dur", "move", "look")
 MOVES = ("none", "still", "push", "pull", "pan")  # a shot's own motion (cut.json picture, footage.prepare)
@@ -74,9 +75,25 @@ def picture_id(cap):
     so a copy changes nothing for the plans made before the picture track."""
     if follows_sound(cap):
         return None
-    shots = [tuple(g.get(k) for k in SHOT_KEYS) + ((("roi_path", repr(g["roi_path"])),) if g.get("roi_path")
-                                                   else ()) for g in pic_shots(cap)]
+    shots = [tuple(g.get(k) for k in SHOT_KEYS) + tuple((k, repr(g[k])) for k in ("roi_path", "framing") if g.get(k))
+             for g in pic_shots(cap)]
     return hashlib.sha1(repr(((cap or {}).get("duration"), shots)).encode()).hexdigest()[:12]
+
+
+def shots_id(cap):
+    """Which picture the faces and the defects were measured on (faces.json, faces_defects.json): the shots, their seconds
+    and framing, not their look; a corrected word, a leveled voice or another color moves no face. And the recordings
+    themselves (captions.json -> media.sources): another take under the same name in cut.json has other faces. None: no shots."""
+    shots = pic_shots(cap)
+    if not shots:
+        return None
+    keys = [k for k in SHOT_KEYS if k != "look"]
+    media = cap.get("media")
+    files = media.get("sources") if isinstance(media, dict) else None
+    files = files if isinstance(files, dict) else {}  # none in a cut made before 1.43
+    rows = [[g.get(k) for k in keys] + [g.get("framing"), g.get("roi_path")]
+            + ([files[g["source"]]] if files.get(g.get("source")) else []) for g in shots]
+    return hashlib.sha1(json.dumps([cap.get("duration"), rows], sort_keys=True).encode()).hexdigest()[:12]
 
 
 def shot_at(shots, t):
@@ -271,3 +288,31 @@ def slideshow_issues(shots):
 def own_motion(g):
     """The shot carries a motion of its own (move other than none): the virtual camera and the drift are off on it."""
     return bool(g) and (g.get("move") or "none") != "none"
+
+
+def one_mark(files):
+    """The clips to join without encoding, with the same color marks on each -> the files to take for the picture (a clip whose
+    marks differ: a copy of its video beside it, the frames as they are). ffmpeg restarts its filters where a mark changes in the
+    middle of a file: a contact sheet of the cut lost everything before the first photo. A clip that names no matrix (a screen
+    recording, a field of color) is marked bt709, as a player takes an HD video without a mark; the place of the chroma sample
+    is a video's (left), a photo's clip says center."""
+    from reels_common import run
+
+    def marks(f):
+        r = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_space,chroma_location", "-of", "json", f])
+        st = (json.loads(r.stdout).get("streams") or [{}])[0]
+        return st.get("color_space", "unknown"), st.get("chroma_location", "unspecified")
+    have = [(f, *marks(f)) for f in files]
+    if len({x[1:] for x in have}) < 2:
+        return files
+    out = []
+    for f, matrix, chroma in have:
+        new = ["chroma_sample_loc_type=0"] if chroma != "left" else []
+        if matrix == "unknown":
+            new += ["video_full_range_flag=0", "colour_primaries=1", "transfer_characteristics=1", "matrix_coefficients=1"]
+        if new:
+            marked = f.with_name(f"{f.stem}.mark{f.suffix}")
+            run(["ffmpeg", "-v", "error", "-y", "-i", f, "-map", "0:v:0", "-c", "copy", "-bsf:v", "h264_metadata=" + ":".join(new), marked])
+            f = marked
+        out.append(f)
+    return out

@@ -14,6 +14,7 @@ import { CALLOUT, CALLOUT_TIMES, anchorOnScreen, calloutGeometry, pathAt, zoomAt
 import type { DriftSegment, PathRow, Shot } from "./anchor";
 import { Brand, Look, alpha } from "./brand";
 import { fitSize, useFontsReady } from "./Phrase";
+import { spanFrames } from "./series";
 import type { Word } from "./Subtitles";
 import { speakerRectAt } from "./scenes";
 import type { ResolvedTone, SceneSpec, SceneTone } from "./scenes";
@@ -48,7 +49,7 @@ const Callout: React.FC<{
   const toneIn = SCENE_TONES[tone].in;
   const k = toneIn / CALLOUT_TIMES.calmIn; // parody: 0, everything at once
   const at = (q: number[]) => (k === 0 ? 1 : interpolate(frame, [q[0] * k, q[1] * k], [0, 1], { ...clamp, easing: easeOut }));
-  const n = Math.round(c.dur * 30);
+  const n = spanFrames(c.start, c.dur, 30);
   const out = (toneIn === 0 ? (frame < n ? 1 : 0) : interpolate(frame, [n - CALLOUT_TIMES.out, n], [1, 0], clamp)) * vis;
   if (out <= 0 || frame < 0) return null;
   const variant = c.variant || "tag";
@@ -191,7 +192,7 @@ export const CalloutLayer: React.FC<{
       {callouts.map((c) => {
         const f0 = Math.round(c.start * 30);
         const f = frame - f0;
-        if (f < 0 || f > Math.round(c.dur * 30)) return null;
+        if (f < 0 || f > spanFrames(c.start, c.dur, 30)) return null;
         const p = pathAt(c.path, c.anchor, f / 30);
         const pos = anchorOnScreen(p.x, p.y, t, camera, segments, drift, end);
         const to = c.to ? anchorOnScreen(c.to[0], c.to[1], t, camera, segments, drift, end) : null;

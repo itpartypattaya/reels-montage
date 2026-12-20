@@ -10,11 +10,12 @@ The plan's field (mascot.py plan writes it):
                "speaks": null}                        # [[a, b), ...] where the mouth moves; null: the whole narration
 Everything is resolved here, in Python, at stage (props.mascot.frames); the kit only plays it.
 """
-import hashlib, math, re
+import filecmp, hashlib, math, re
 from pathlib import Path
 
+import passport
 from reels_common import SUB_BAND, brand_file, load_json
-from vp_core import jround, resolve_at
+from vp_core import jround, meets, resolve_at
 from vp_scenes import VOICE_SUB_GAP, scene_keep_entries, scene_tone
 
 POSES = ["neutral", "talk", "point_left", "point_right", "point_up", "palm", "think", "surprise", "celebrate", "shrug",
@@ -73,7 +74,7 @@ def geometry(brand, bdir):
         p = brand_file(m.get("rig"), bdir) if m.get("rig") and bdir else None
         src = load_json(p, None) if p else None
         if not isinstance(src, dict):
-            return None, f"the brand's mascot atlas {m.get('rig')} is not readable (mascot.py atlas writes it)"
+            return None, f"the brand's mascot atlas {m.get('rig')} is not readable (mascot_atlas.py atlas writes it)"
         src = {"box": src.get("box"), "anchor": src.get("anchor"), "poses": list((src.get("poses") or {}).keys()),
                "symmetric": src.get("symmetric")}
     try:
@@ -106,12 +107,10 @@ def substitute(pose, geo):
 # ── the narration and its mouth ──
 
 def voice_track(e):
-    """The track the viewer hears, on the edit's timeline: voice.wav (scenes over a recorded narration), else the rough
-    cut's own audio (final.mp4, which stage copies to public/<id>/video.mp4)."""
-    for name in ("voice.wav", "final.mp4"):
-        if (Path(e) / name).is_file():
-            return Path(e) / name
-    return None
+    """The track the viewer hears, on the edit's timeline: voice.wav (scenes over a recorded narration) or the rough cut's
+    own audio (final.mp4, which stage copies to public/<id>/video.mp4); None in a "scenes only" video, whatever an
+    earlier cut left in the folder (passport.py)."""
+    return passport.reel_mode(e).heard
 
 
 def file_stamp(p):
@@ -146,8 +145,11 @@ def load_mouth(e, fps=30):
         return m, "mouth.json was measured by an older mascot.py: measure it again"
     src = Path(m.get("source") or "")
     src = src if src.is_absolute() else e / src
-    if not m.get("explicit") and voice_track(e) and voice_track(e).resolve() != src.resolve():
-        return m, f"mouth.json was measured on {src.name}, the narration is now {voice_track(e).name}"
+    now = voice_track(e)
+    if not m.get("explicit") and now is None and src.is_file():
+        return None, f"mouth.json was measured on {src.name}, and this video has no voice"
+    if not m.get("explicit") and now and now.resolve() != src.resolve():
+        return m, f"mouth.json was measured on {src.name}, the narration is now {now.name}"
     if not src.is_file():
         return m, f"mouth.json: its track {src} is gone"
     if m.get("stamp") != file_stamp(src):
@@ -186,7 +188,13 @@ def ui_safe_of(s, doc=None):
 def full_scenes(plan, t0, t1):
     """The full scenes on screen at the same time as the mascot [t0, t1): their text ends above it."""
     return [i for i in plan.get("inserts", []) if i.get("kind") == "scene" and i.get("status") != "skipped"
-            and i.get("type") != "cover" and i.get("mode") == "full" and i["start"] < t1 and i["start"] + i["dur"] > t0]
+            and i.get("type") != "cover" and i.get("mode") == "full" and meets({"start": i["start"], "end": i["start"] + i["dur"]}, t0, t1)]
+
+
+def facing_of(m, geo):
+    """1 or -1. A picture that is not symmetric is never mirrored by the kit (AtlasMascot turns it back), so -1 only moved
+    the box the plan checks away from the figure (review 2026-12-19)."""
+    return -1 if m.get("facing") == -1 and (geo.get("kind") != "atlas" or geo.get("symmetric")) else 1
 
 
 def placement(m, geo, band, safe, under_full=False):
@@ -204,7 +212,7 @@ def placement(m, geo, band, safe, under_full=False):
             room = min(room, bottom - (FULL_TEXT_TOP + FULL_TEXT_MIN + SCENE_GAP) - 2)
         sc = max(0.1, min(room / bh, (W / 2 - left) / bw))
         sc = math.floor(sc * 1000) / 1000 if under_full else round(sc, 3)
-    x = m.get("x") if m.get("x") is not None else math.ceil(left + (ax if m.get("facing", 1) == 1 else bw - ax) * sc)
+    x = m.get("x") if m.get("x") is not None else math.ceil(left + (ax if facing_of(m, geo) == 1 else bw - ax) * sc)
     y = m.get("y") if m.get("y") is not None else math.floor(bottom - (bh - ay) * sc)
     return x, y, float(sc)
 
@@ -371,7 +379,7 @@ def frames_of(m, plan, s, geo, opens, fps, speaks=None, wides=None):
     t0, t1 = span(m, plan)
     f0, f1 = jround(t0 * fps), jround(t1 * fps)
     ch = changes(m, geo)
-    facing = -1 if m.get("facing") == -1 else 1
+    facing = facing_of(m, geo)
     sp = speaks if speaks is not None else speaking(m, plan, len(opens) / float(fps))
     start, _ = substitute("neutral", geo)
     seen, last_pic = [], (start, False)
@@ -516,7 +524,7 @@ def issues(e, plan, s, doc, brand, bdir, fps=30):
     safe = ui_safe_of(s, doc)
     fulls = full_scenes(plan, t0, t1)
     x, y, sc = placement(m, geo, band, safe, bool(fulls))
-    facing = -1 if m.get("facing") == -1 else 1
+    facing = facing_of(m, geo)
     r = union([rect(x, y, sc, geo, facing)] + ([rect(x, y, sc, geo, -facing)] if any(c[3] for c in ch) else []))
     # r is rounded outward to whole pixels: a pixel of rounding is not a collision
     sides = [n for n, bad in (("left", r[0] + 1 < safe["left"]), ("top", r[1] + 1 < safe["top"]),
@@ -529,7 +537,7 @@ def issues(e, plan, s, doc, brand, bdir, fps=30):
         errs.append(f"mascot {r}: on the subtitle band {band} (its lowest point must stay {BAND_GAP} px above y "
                     f"{band[0]}): mascot.py plan --auto-place, or a smaller --scale")
     for k in keep_boxes(e, plan):
-        if k["start"] < t1 and k["end"] > t0 and hits(r, k["box"]):
+        if meets(k, t0, t1) and hits(r, k["box"]):
             errs.append(f"mascot {r}: over {k.get('what')} {k['box']} at {k['start']:.1f}-{k['end']:.1f} s")
     scenes = [i for i in plan.get("inserts", []) if i.get("kind") == "scene" and i.get("status") != "skipped"
               and i.get("type") != "cover"]
@@ -549,7 +557,7 @@ def issues(e, plan, s, doc, brand, bdir, fps=30):
                         f"px (y {FULL_TEXT_TOP}-{text_bottom}, at least {FULL_TEXT_MIN}): lower it or a smaller --scale "
                         f"(mascot.py plan --auto-place)")
     for sc_ in scenes:
-        if sc_.get("mode") == "panel" and sc_["start"] < t1 and sc_["start"] + sc_["dur"] > t0:
+        if sc_.get("mode") == "panel" and meets({"start": sc_["start"], "end": sc_["start"] + sc_["dur"]}, t0, t1):
             warns.append(f"mascot: drawn over the panel scene {sc_['id']}: textcheck.py measures its text "
                          f"against the mascot (text on the mascot is an error)")
         for edge, name in ((sc_["start"], "entrance"), (sc_["start"] + sc_["dur"], "exit")):
@@ -579,6 +587,11 @@ def atlas_rig(brand, bdir, staged_mascot, rem):
     if src != staged:
         return None, (f"the brand's atlas changed since brand.py stage (rig.json differs from the copy in public/): "
                       f"run brand.py stage {brand.get('slug')} --remotion {rem}")
+    ours = brand_file(m.get("rig"), bdir).parent / str(src.get("atlas") or "atlas.png")
+    there = Path(rem) / "public" / str(staged_mascot.get("atlas") or "")
+    if not ours.is_file() or not there.is_file() or not filecmp.cmp(ours, there, shallow=False):  # redrawn in the same places
+        return None, (f"the brand's atlas image changed since brand.py stage (or one of the two is missing): run brand.py stage "
+                      f"{brand.get('slug')} --remotion {rem}")
     return staged, None
 
 
@@ -598,7 +611,7 @@ def props_of(e, plan, s, doc, brand, bdir, staged, fps=30, rem=None):
         if rig is None:
             return None, why
     mouth, problem = load_mouth(e, fps)
-    vend = voice_end(e, plan, mouth)
+    vend = voice_end(e, plan, None if problem else mouth)  # a stale mouth is as long as the voice before
     sp = speaking(m, plan, vend)
     if sp and (problem or not mouth):
         return None, f"{problem or 'no mouth.json'}: run mascot.py mouth edit/{Path(e).name} first"
@@ -607,7 +620,7 @@ def props_of(e, plan, s, doc, brand, bdir, staged, fps=30, rem=None):
     band = subtitle_band(plan, s, doc)
     t0, t1 = span(m, plan)
     x, y, sc = placement(m, geo, band, ui_safe_of(s, doc), bool(full_scenes(plan, t0, t1)))
-    facing = -1 if m.get("facing") == -1 else 1
+    facing = facing_of(m, geo)
     out = {"kind": sm["kind"], "module": sm.get("module") or plan.get("brand"),
            **{k: sm[k] for k in ("rig", "atlas") if sm.get(k)},
            **({"rig": rig} if rig is not None else {}),

@@ -77,11 +77,13 @@ import argparse, contextlib, datetime, filecmp, hashlib, json, math, re, shutil,
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (CORNER_BOX, FRAMED_HOOK_MIN, FRAMED_LABEL_UP, FRAMED_RADIUS, FRAMED_SUB_GAP, MEME_SIZES, NUMBER_RE, SUB_BAND, SUB_BLOCK_H, SUB_MAX_TOP,
+from reels_common import (at_home, CORNER_BOX, FRAMED_HOOK_MIN, FRAMED_LABEL_UP, FRAMED_RADIUS, FRAMED_SUB_GAP, MEME_SIZES, NUMBER_RE, SUB_BAND, SUB_BLOCK_H, SUB_MAX_TOP,
                           SUB_TOP_KIT, budget, cam_fit, edit_dir, editing_json, effective, forbidden_hits, framed_area, framed_sub_area,
                           framed_at, framed_issues, framed_source, framed_view, inside, load_config, load_json, locked,
                           media_kind, numbers, online, parse_sets, probe, project_root, safe_slug, save_json, terms, ui_safe,
                           ui_zone, utf8_stdio, warn, LINE_FACE_MARGIN, UI_SAFE)
+from passport import reel_mode
+from pic_track import follows_sound
 # The plan's code is in the vp_* modules; this file is the command line and keeps every one of their names,
 # because the other scripts and the tests take them from visual_plan. Each module imports what it uses by
 # name, so a test that replaces a function patches it where the caller looks it up (vp_scenes.camera_at
@@ -91,19 +93,20 @@ from vp_core import (ABSTRACT_RE, AND_RE, CTA_RE, EMO_RE, END_CARD_S, FILLER_RE,
                      SOURCES, STATUSES, TRANSITIONS, UI_RE, WHY_OLD_FINISH, WINDOW_DEFAULT, WINDOW_SLOTS, _LIN,
                      _RU_AZ, _YE, _YO, _ru, auto_plan, build_plan, current_settings, cut_id, editing_plan, end_now,
                      end_tail, ensure_plan, enumeration, find_spoken, finish_of, fmt_t, format_label, is_inside,
-                     item_time, jround, load_plan, near_match, no_footage, norm_words, overlap, phrases, plan_duration,
-                     plan_path, read_need, refresh_plan, resolve_at, scene_hints, snapshot, srgb_lum, NO_FOOTAGE,
-                     VOICE_MAX_S)  # noqa: F401
+                     item_time, jround, load_plan, near_match, no_footage, norm_words, meets, overlap, phrases, plan_duration,
+                     plan_path, read_need, refresh_plan, pin_span, resolve_at, scene_hints, snapshot, srgb_lum, NO_FOOTAGE,
+                     SHAPES, VOICE_MAX_S, shape_error)  # noqa: F401
 from vp_camera import (camera_at, camera_off_on_moves, camera_shots, camera_view, chin_on_screen, plan_camera,
                        same_source, source_files, src_to_out, subtitle_top, subtitles_in)  # noqa: F401
 from vp_scenes import (CHAT_FROM, COVER_MODES, EXPERIMENTAL_MODES, EXPERIMENTAL_SCENES, INTERACTIONS, JOIN_EMPTY_MAX,
                        RUBRIC_BOX, SCENE_SOUNDS, SCENE_SOURCES, SCENE_TYPES, SPEAKER_WINDOW, SPLIT_BOX, UNDER_RUBRIC, SPLIT_CAM, VOICE_SUB_GAP,
                        WINDOW_SCENE_BOX, add_scene, subtitle_band_off_camera, voice_stage, check_scenes, comment_word, default_box, experimental, faces_seen,
-                       hidden_windows, hides_subtitles, layout_frames, overlay_slots, scene_box_issues, scene_export,
-                       roi_face, scene_face, scene_keep_entries, scene_text, scene_timeline, scene_tone, scenes_only_cover,
-                       text_frames, text_full_on, text_zone, tone_issues, window_issues, without_own, word_times)  # noqa: F401
+                       hidden_windows, hides_subtitles, layout_frames, overlay_slots, public_copy, scene_box_issues, scene_export,
+                       roi_face, scene_face, scene_keep_entries, scene_text, scene_timeline, scene_tone, scenes_only_cover, span_frames,
+                       text_frames, text_full_on, text_zone, tone_issues, window_issues, with_zones, without_own, word_times,
+                       decimals_of, rubric_span)  # noqa: F401
 from vp_defects import (COVER_PAD, INSERT_IN, cmd_accept, defect_issues, hidden_span, hides_face, load_defects,
-                        same_defect, stranger_issues)  # noqa: F401
+                        same_defect, stranger_issues, COVER_AT, cover_on_strangers, stranger_marks, stranger_spans)  # noqa: F401
 from vp_callouts import (CALLOUT, CALLOUT_AT_ONCE, CALLOUT_GAP_S, CALLOUT_INK, CALLOUT_MAX_W, CALLOUT_MOVES,
                          CALLOUT_PEOPLE, CALLOUT_RING, CALLOUT_SEEN, CALLOUT_STILL, CALLOUT_TIMES, CALLOUT_VARIANTS,
                          DRIFT, HOOK_BOX, PERSON_DOWN, PERSON_SIDE, _WIDE, _frames, _patch, _point, _screen_box,
@@ -112,13 +115,13 @@ from vp_callouts import (CALLOUT, CALLOUT_AT_ONCE, CALLOUT_GAP_S, CALLOUT_INK, C
                          callout_path, callout_side, callout_span, callout_times, callout_width, check_callouts,
                          drift_zoom, hook_lines, label_contrast, motion_note, parse_keys, path_at, path_frames,
                          path_issue, person_path, picture_motion, screen_to_frame, track_key, zoom_at)  # noqa: F401
-from vp_validate import (cmd_validate, follow_rough_cut, profile_issues, refresh_clock, silent_issues,
+from vp_validate import (cmd_validate, follow_clock, follow_rough_cut, profile_issues, refresh_clock, silent_issues, stays_in_seconds,
                          voice_issues)  # noqa: F401
-from vp_stage import (cmd_export, copy_voice, series_marks)  # noqa: F401
+from vp_stage import (cmd_export, copy_voice, refresh, series_marks, stage, with_tone)  # noqa: F401
 from vp_shade import (SHADE_LINES, SHADE_TARGET, SHADE_X, cmd_shade)  # noqa: F401
 from vp_script import (BPM_RANGE, ENDING_ROLES, SCRIPT_FPS, MAX_BLOCK_S, ROLES, ROLE_TYPE, TEXT_TYPES, beats_file, beats_issues,
-                       block_type, clock_id, cmd_script, default_mode, load_script, read_frames, scene_of, script_id, script_issues, script_path,
-                       sha256_of, time_script, timing_of)  # noqa: F401
+                       block_ids, block_type, clock_id, cmd_script, default_mode, load_script, read_frames, scene_issues, scene_of, script_id, script_issues, script_path,
+                       script_state, script_steps, sha256_of, time_script, timing_of)  # noqa: F401
 
 
 def cmd_init(a):
@@ -132,10 +135,10 @@ def cmd_init(a):
     cap = load_json(e / "captions.json")
     if not cap:
         sys.exit(f"no {e / 'captions.json'}: the visual plan is built after the rough cut (step 6)")
-    if not cap.get("segments") and not cap.get("words") and (e / "script.json").is_file():
-        sys.exit(f"{e.name} is a no-speech reel (script.json, no speech in captions.json): visual_plan.py init "
-                 f"edit/{e.name} --no-speech")
-    if cap.get("voice") and not (e / "final.mp4").exists():  # cut.py cut a narration: there is no picture to plan over
+    now = reel_mode(e).cut
+    if now == "text":
+        sys.exit(f"{e.name} is a no-speech reel (no speech in captions.json): visual_plan.py init edit/{e.name} --no-speech")
+    if now == "narration":  # no picture to plan over (a final.mp4 here is an earlier cut's)
         sys.exit(f"{e.name} is a narration cut (voice.wav, no picture): its plan is scenes over the voice: "
                  f"visual_plan.py init edit/{e.name} --scenes-voice")
     over = parse_sets(a.set)
@@ -149,9 +152,11 @@ def cmd_init(a):
             with editing_json(e / "reel.json", {}) as reel:
                 reel.update(over)
             print(f"{e / 'reel.json'}: " + ", ".join(f"{k}={v}" for k, v in over.items()))
+        if "voice" not in over:
+            drop_old_voice(e, old, cap)
         s, prov, doc, bdir, brand = current_settings(e, old)
         plan = build_plan(e, cap, s, prov, doc)
-        plan["keep_clear"] = (old or {}).get("keep_clear", [])
+        plan["keep_clear"] = own_zones(old)
         plan.update({k: old[k] for k in KEEP_ON_INIT if k in (old or {})})  # the last stage's finish, the subtitle band
         for d in load_defects(e)[0]:  # defects.py: a span with a bad picture gets the cover hint
             for g in plan["segments"]:
@@ -178,6 +183,22 @@ def cmd_init(a):
                                                                                          "generate_now": "generate_now",
                                                                                          "online_memes": "use_online_memes"}[k]):
             print(f"  fallback: {k} - {r}")
+
+
+def drop_old_voice(e, old, cap):
+    """reel.json -> voice: off_camera is written by `init --scenes-voice`; left over when the reel became a talking head, it
+    kept the subtitles on over full scenes and took the speaker's rules off, without a word. A voice over a picture of its
+    own is off camera for real and stays; with no such plan before, it may be the person's choice: only named."""
+    if (load_json(e / "reel.json") or {}).get("voice") != "off_camera" or not follows_sound(cap):
+        return
+    if (old or {}).get("format") != "scenes-voice":
+        print(f"{e / 'reel.json'}: voice=off_camera, the speaker is not on screen. If they are: reelcfg.py save "
+              f"edit/{e.name} --set voice=on_camera")
+        return
+    with editing_json(e / "reel.json", {}) as reel:
+        reel.pop("voice", None)
+    print(f"{e / 'reel.json'}: voice=off_camera removed: it was for the scenes over a narration, and this cut has its own "
+          f"picture. The speaker is not on screen: reelcfg.py save edit/{e.name} --set voice=off_camera")
 
 
 def init_scenes_only(a):
@@ -215,7 +236,8 @@ def init_scenes_voice(a):
     captions.json with its words), the voice off camera, every scene full."""
     e = edit_dir(a.edit)
     cap = load_json(e / "captions.json") or {}
-    if not cap.get("voice") or not (e / "voice.wav").is_file():
+    now = reel_mode(e)
+    if now.cut != "narration" or not now.track.is_file():
         sys.exit(f"no narration cut in {e}: cut the recording first: cut.json with the sound-only file as its source, "
                  f"then cut.py edit/{e.name} (it writes voice.wav and captions.json)")
     over = parse_sets(a.set)
@@ -248,7 +270,7 @@ def init_scenes_voice(a):
 def init_no_speech(a):
     """A no-speech reel (reel.json -> voice: none): the rough cut is the picture (cut.py on silent clips, timed by
     script.json), the scenes are the script's text blocks, word for word, at their timing (vp_script.py)."""
-    from vp_script import clock_id, scene_of, timing_of
+    from vp_script import block_ids, clock_id, scene_of, timing_of
     e = edit_dir(a.edit)
     doc, tm = timing_of(e)
     cap = load_json(e / "captions.json") or {}
@@ -274,7 +296,11 @@ def init_no_speech(a):
         s, prov, cfg, bdir, brand = current_settings(e, old)
         plan = build_plan(e, {**cap, "segments": [], "words": []}, s, prov, cfg)
         plan.update({k: old[k] for k in KEEP_ON_INIT if k in (old or {})})
+        plan["keep_clear"] = own_zones(old)  # this init is run after every new timing of the text (review 2026-12-19)
+        if (old or {}).get("accepted_defects"):
+            plan["accepted_defects"] = old["accepted_defects"]
         plan["format"] = "silent"
+        plan["script_blocks"] = block_ids(doc)
         plan["script_timing"] = [{"id": b["id"], "start": b["start"], "dur": b["dur"]} for b in tm["blocks"]]
         times = {b["id"]: b for b in tm["blocks"]}
         for k, b in enumerate(doc["blocks"]):
@@ -291,6 +317,11 @@ def init_no_speech(a):
               f"«{' / '.join(i['text']['lines'])[:60]}»")
     print("the text is the brief's, word for word (validate checks it); a box, a mode or an accent may be changed in "
           "script.json (then visual_plan.py script and init --no-speech --force). Next: validate, music (music.py --edit)")
+
+
+def own_zones(old):
+    """The keep_clear zones a person set; the ones stage wrote for scenes and callouts go with those inserts."""
+    return [k for k in (old or {}).get("keep_clear", []) if not k.get("scene") and not k.get("callout")]
 
 
 def meme_rights(meme_id):
@@ -330,7 +361,8 @@ def cmd_add(a):
         mode = a.mode or KINDS[kind]["modes"][0]
         seg = next((g for g in plan["segments"] if g["start"] <= start < g["end"]), None)
         ins = {"id": f"{pre}{n:02d}", "kind": kind, "segment": seg["id"] if seg else None, "start": round(start + a.offset, 3),
-               "at": a.at, **({"offset": a.offset} if a.offset else {}), "dur": a.dur, "mode": mode, "what": a.what, "why": a.why, "query": a.query or "",
+               "at": a.at, **({"at_word": pin} if (pin := pin_span(a.at, plan, cap)) else {}),
+               **({"offset": a.offset} if a.offset else {}), "dur": a.dur, "mode": mode, "what": a.what, "why": a.why, "query": a.query or "",
                "source": a.source, "candidate": None, "file": None, "src_in": 0.0,
                "transition_in": a.transition, "transition_out": a.transition_out or ("cut" if a.transition == "cut" else a.transition),
                "status": "planned", "fallback": "main footage", "credit": None}
@@ -346,8 +378,9 @@ def cmd_add(a):
             if a.box:
                 ins["box"] = numbers(a.box, 4, "--box", int)
             else:
-                ins["box"] = next((b for b in WINDOW_SLOTS if not window_issues(e, plan, ins, b)), WINDOW_DEFAULT)
-            for m in window_issues(e, plan, ins, ins["box"]):
+                view = with_zones(e, plan)
+                ins["box"] = next((b for b in WINDOW_SLOTS if not window_issues(e, view, ins, b)), WINDOW_DEFAULT)
+            for m in window_issues(e, with_zones(e, plan), ins, ins["box"]):
                 warn(f"{ins['id']}: {m}: validate will refuse it; set --box or move the insert")
         plan["inserts"].append(ins)
         plan["inserts"].sort(key=lambda i: i["start"])
@@ -677,6 +710,8 @@ def main():
     p = sub.add_parser("stage"); p.add_argument("edit"); p.add_argument("--remotion", required=True); p.add_argument("--name")
     p.add_argument("--force", action="store_true"); p.add_argument("--props", help="the props file for the template composition")
     p.add_argument("--subtitles", choices=["accent", "plate", "typewriter", "none"])
+    p.add_argument("--lang", help="this version's subtitles: a language of subs.py, or none for the spoken one (default: "
+                                  "reel.json -> subtitles_lang)")
     # hook, corner logo and end are kept from the last stage unless a flag changes them (finish_of)
     g = p.add_mutually_exclusive_group()
     g.add_argument("--hook", help="the hook headline over the first 2.4 s (kept by later stages)")
@@ -691,6 +726,10 @@ def main():
     p.add_argument("--copy-video", action="store_true")
     p.set_defaults(fn=cmd_export)
     a = ap.parse_args()
+    if a.fn is cmd_validate:  # the reel's own settings and interface zone, wherever it runs (stage does the same)
+        a.edit = str(edit_dir(a.edit))
+        with at_home(a.edit):
+            return a.fn(a)
     a.fn(a)
 
 

@@ -4,6 +4,7 @@ import sys
 
 from reels_common import (SUB_BLOCK_H, cam_fit, edit_dir, framed_at, framed_source, framed_sub_area, load_config,
                           load_json)
+from passport import picture_of
 from vp_core import (fmt_t, plan_duration, plan_path, srgb_lum)
 from vp_camera import (camera_at, camera_view, plan_camera, subtitle_top)
 from vp_scenes import (hidden_windows, hides_subtitles)
@@ -28,18 +29,27 @@ def cmd_shade(a):
     import subprocess
     from reels_common import local_media_args
     e = edit_dir(a.edit)
-    video = e / "final.mp4"
+    video = picture_of(e, "so there is nothing to darken")
     if not video.exists():
         sys.exit(f"no {video}: the shade is measured on the rough cut (cut.py)")
     plan = load_json(plan_path(e)) or {}
     cap = load_json(e / "captions.json") or {}
     s, _, _, _, brand = load_config(e)
-    color = a.color or ((brand or {}).get("colors") or {}).get("text_on_primary") or "#FFFFFF"
-    try:
-        tr, tg, tb = (int(color.lstrip("#")[k:k + 2], 16) / 255 for k in (0, 2, 4))
-    except ValueError:
-        sys.exit(f"--color {color!r}: a hex color like #FFFFFF")
-    lt = srgb_lum(tr, tg, tb)
+    colors = (brand or {}).get("colors") or {}
+
+    def lum(c):
+        try:
+            return srgb_lum(*(int(c.lstrip("#")[k:k + 2], 16) / 255 for k in (0, 2, 4)))
+        except ValueError:
+            sys.exit(f"--color {c!r}: a hex color like #FFFFFF")
+    white = colors.get("text_on_primary") or "#FFFFFF"
+    inks = [a.color or white]
+    if not (a.color or a.zone or a.scene):  # the subtitles: each speaker's color, as the kit takes it (Subtitles.tsx voiceColor)
+        own = [c for c in colors.get("speakers") or [] if c]
+        inks = [own[k % len(own)] if own else white if k % 2 == 0 else colors.get("accent") or white
+                for k in range(max(1, len(cap.get("speakers") or [])))]
+    color = min(inks, key=lum)  # the darkest text has the least contrast over the darkened picture
+    lt = lum(color)
     if lt < 0.4:
         sys.exit(f"the text color {color} is dark: a darkening lowers its contrast; use a light backing instead")
     shots = plan_camera(e, plan)

@@ -15,11 +15,17 @@ export type SeriesProps = {
   rubric?: { text: string; from?: number | null; to?: number | null } | null;
 };
 
-/** A scene's frames as SceneLayer plays it: from round(start·fps), round(dur·fps) frames (at least one). The subtitles
+/** Frames of something from start for dur seconds: up to the frame its end lands on, the one the next thing begins on.
+ *  Start and length rounded apart left a frame between two scenes end to end (2.01 + 2.01 s: frames 60-119, the next from
+ *  121) or overlapped them (review 2026-12-19). At least one frame. */
+export const spanFrames = (start: number, dur: number, fps: number): number =>
+  Math.max(1, Math.round((Math.round((start + dur) * 1000) / 1000) * fps) - Math.round(start * fps));
+
+/** A scene's frames as SceneLayer plays it: from round(start·fps) up to the frame of its end (at least one). The subtitles
  *  hide in exactly these frames: counted in seconds, a scene at 1.01 s began on frame 30 and the subtitle hid from
  *  frame 31, one frame of subtitle over the scene's field (review 2026-11-17 #36). */
 export const sceneFrames = (s: { start: number; dur: number }, fps: number): { from: number; frames: number } =>
-  ({ from: Math.round(s.start * fps), frames: Math.max(1, Math.round(s.dur * fps)) });
+  ({ from: Math.round(s.start * fps), frames: spanFrames(s.start, s.dur, fps) });
 
 /** The scenes are the whole picture (no rough cut on screen): every smooth transition is a cut, every mode is full. */
 export const scenesOnlyOf = (p: Pick<SeriesProps, "video" | "format">): boolean =>

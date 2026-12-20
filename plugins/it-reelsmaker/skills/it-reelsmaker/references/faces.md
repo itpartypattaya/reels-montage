@@ -38,6 +38,8 @@ Do not lose discarded boxes: store them separately (`samples[].rejected` with a 
 
 **Verified:** rough cut — all 37 false boxes discarded, none of the 246 confident ones discarded; render — 2 false boxes discarded, audit 0 overlaps (previously 1 false one); synthetic tests — knees and a hand under a face, a square-box “giant”, and knees in a frame with no confident face were discarded; a second person alongside, someone lower down at the side, a tilted “square” head, and a large box with normal proportions were kept.
 
+**Nobody there at all.** With no confident face around, a hand with a glass, a bucket of ice or an animal can pass the filter. Look at the frame; if there is no person in that stretch: `faces.py not-a-face edit/<id> --from S --to S --why "a hand with a glass"` (`edit/<id>/not_faces.json`; without options it lists the marks, `--remove N` takes one back). The plan's checks and the render audit leave the stretch alone and name it in the report. The mark covers every box of the stretch, so never use it where a person is in the frame too; it holds until the next cut of the picture.
+
 ## 1. Measurement on the rough cut (after `cut.py`)
 
 1. Extract frames of `final.mp4` every 0.25 s in one ffmpeg run: `fps=4,scale=540:960:force_original_aspect_ratio=increase,crop=540:960`. Half size: faster, and faces are found just as well.

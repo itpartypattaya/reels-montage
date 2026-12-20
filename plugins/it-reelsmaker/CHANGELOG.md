@@ -2,6 +2,142 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.46.0
+
+Fixes from a whole no-speech reel made of phone clips and photos, from the sources to the master. Nothing needs a change
+in your files.
+
+- **An edited text reaches the video.** In a reel without a voice, a change in `script.json` after the stage (a word, an
+  accent, the tempo) was not noticed: the passport said all was fine and the old text was rendered. Now the passport names
+  the next step, and `kit.py render` stops with the commands to run.
+- **Photos and clips from different cameras in one rough cut** have the same color format. Where a photo or a clip of another
+  camera stood next to the others, the format changed in the middle of `final.mp4`, and ffmpeg lost frames there in contact
+  sheets. The colors on screen stay as they were.
+- **“This is not a face.”** A hand with a glass taken for a face failed the checks with no way to answer:
+  `faces.py not-a-face edit/<id> --from S --to S --why "…"` leaves that stretch out until the next cut.
+- **Scenes back to back** are no longer reported as covering each other because of rounding.
+- **Two recordings with one file name, one size and one time** (two recorders stopped together) are no longer taken for one
+  file: the second one got the words of the first. Now the command stops and says whose transcript it is.
+- **Other.** The passport's commands name your Remotion project when it is in the settings; `doctor.py` sees a Remotion
+  other than the one the project asks for; no warning about subtitles in a reel that has none.
+
+## 1.45.0
+
+The reel's passport (1.43.0) after a review of its own. Nothing needs a change in your files.
+
+- **Versions in two languages.** Each version keeps its own subtitles, headline and ending: the command the passport
+  advises stages the German version as the German one, and the next step is named for the version you rendered last.
+  `visual_plan.py stage --lang <code>` (or `none`) stages one version without changing the reel's settings.
+- **Replaced files are noticed.** A narration, an insert, a logo, a font or a presenter cut-out replaced under its old
+  name, another take under the same name in `cut.json`, a corrected translation, a camera move tied to a phrase that
+  moved: the passport says what changed, and the next stage takes the new one.
+- **A rough cut is replaced whole or not at all**, also when another program holds one of its files open. If something
+  could not be put back, the file is named.
+- **A failed render is not mastered** also when the reel is not named in the command, as long as the command or the file is
+  in the editing project.
+- **A spot fix is called a spot fix.** After it the passport says which seconds show the last changes.
+- **The stage takes the reel's own settings** wherever the command runs.
+- **Other.** A video of designed scenes only is no longer sent to a cut; a missing render is named as missing; a recording
+  registered again after a move keeps its clips; the transcript before a new slice is kept as `<name>.prev.json`.
+
+## 1.44.0
+
+The second half of the whole-plugin review. Nothing needs a change in your files.
+
+- **People who may not be shown.** A mistyped `strangers` mark (from after to, `false`, an empty text) was read as “nobody
+  there”; now it is an error. The cover is checked too: it is the rough cut's own frame, without the scene that hides them.
+- **Series of clips.** Two cards or two series whose names join into one folder name no longer replace each other's
+  footage. An excluded name of a fraction of a second stops the card. Clips made from subtitles keep who speaks, and a
+  changed `--model` or `--language` is followed. `project.md` follows a changed card, your decisions in it stay.
+- **Your files stay.** `src/gen/mascots.ts` is edited line by line, what you wrote there is kept. A master that failed its
+  checks goes beside as `<name>-rejected.mp4`, the good one stays. A spot fix, a figure cut-out or a cover that stopped
+  half way leaves the one before. A new outline deletes only its own parts.
+- **Only this video's files go into the Remotion project.** An insert or a brand picture named by a path outside the video's
+  or the brand's folder is refused.
+- **Rights.** Rights taken back in a meme's note are taken back in the index, a ban in a library's catalog is not lifted by
+  an edit, and a meme the brand said no to is not prepared.
+- **Camera.** Memes and the speaker's window take the face where the camera puts it, not where it was filmed.
+- **What you approved is what is shown.** A counter of 3.5 % no longer ends on 4 %. The second on the cover sheet is the
+  second of that frame. Scenes still waiting for a file do not count as filling the video. A no-speech reel is not staged
+  without its text. A short call to action is held for the last two seconds.
+- **Brand.** Two logo files of one name are both kept, a style's own local fonts reach the video, a redrawn mascot with the
+  same layout is staged again, a mascot taken off leaves no import behind. A wide meme stays under the brand's size.
+- **Settings.** `tone_override` works for one video only, not as a default. A brand called `123` or a label “2026” stays text.
+- **Other.** `status` names renders and clips that are gone; `kit.py check` and `doctor.py` name missing kit files; a starter
+  project that stopped half way is finished by the same command; `callouts` keep off the series label.
+
+## 1.43.0
+
+The plugin now knows what each file of a video was made from, and says so before you spend time on an old one. Nothing
+needs a change in your files: the marks appear with the next cut, face scan, stage and render.
+
+- **An outdated assembly is not rendered.** When the brand's colors, the words, the plan, the camera, the faces or the
+  settings changed after the last `stage`, `kit.py render` stops before the 8–10 minutes of work and names what changed
+  and the command to run. `--stale-props` renders it anyway. Answers that change no frame (the music, an accepted flaw)
+  do not count.
+- **A brand color you changed reaches the video.** `stage` used to take the older copy of the brand in the Remotion
+  project; now it asks for `brand.py stage` first.
+- **A failed render is not mastered.** When the last render failed, the file on disk is an earlier version of the video:
+  the master refuses it.
+- **A failed cut leaves the previous one whole.** The new `final.mp4` is checked first and only then replaces the old one,
+  together with its words.
+- **One answer to “what kind of video is this”.** A `final.mp4` left from an earlier cut no longer gives its sound to a
+  “scenes only” video or its faces to a narration; a plan made for another kind of cut is named with the command that
+  fixes it. Going back from scenes over a voice to a talking head also takes off the “speaker off camera” setting.
+- **Faces and picture flaws measured on an earlier cut are named** in the plan check; a corrected word or another color
+  does not ask for a new measurement. The cover warns when the render is older than the last stage.
+- **Where did I stop?** `passport.py edit/<id>` shows the kind of the video, every step with “ok”, “stale” or “not known”,
+  and the next command.
+
+## 1.42.0
+
+- **Moving a project keeps your work.** After the project folder was renamed or copied to another computer, the plugin
+  took every recording for a new one: the transcript was made again over the words you had corrected, the clips of a series
+  were cut again, and an online transcription was paid twice. Now a recording is recognized by its size and time, not by its
+  folder.
+- **A transcript is never replaced without a copy.** When a new transcription has other words (another recording, another
+  model, `--force`), the one before stays beside it as `<name>.prev.json`.
+
+## 1.41.0
+
+A review of the whole plugin. Nothing here needs a change in your files; two things look different, they come first.
+
+- **The strength of a LUT is what the number says.** `lut_mix: 0.3` now means 30 % of the LUT; it used to give 70 %, and
+  0.99 gave almost none. A video with a LUT changes its color when you cut it again, also when you never set a
+  strength (the usual 0.6 looked like 40 % and is 60 % now). To keep the old look, set the rest of 1 (`0.4` for the
+  usual one). A LUT at full strength stays as it was.
+- **An add-on from a project you received is not run by itself.** A project's settings name the folder of the online
+  add-on, and the plugin ran whatever was there. Now it loads only an add-on installed beside it or linked on this
+  computer, and says so otherwise.
+- **Your recordings are not written over.** A voice recording that lay in the video's folder as `voice.wav`, a cutaway
+  named like the finished cut or like a source, a narration made twice: the cut now stops and names the file. Two
+  cameras with files of one name no longer share a transcript.
+- **A video that lost its voice does not get mastered.** When the render has no sound but the cut has speech, the master
+  stops (`--voice-removed` if you took the voice out on purpose).
+- **Series.** A replaced recording no longer leaves clips cut from the old one, corrections in a clip's transcript
+  survive a repeat of `extract`, and a sound-only recording is refused at the start, not after the transcript.
+- **Trial frames stay apart.** `kit.py render --frames` writes its own file instead of replacing the finished video.
+- **Sound stays on the picture.** Recordings whose sound starts later than the picture, WAV files at 22.05 kHz and
+  cuts at another speed no longer drift; a music pause and a “button” next to each other no longer leave a sound in the
+  silence.
+- **The plan follows a new cut.** Inserts placed by a phrase or by the beat of the music move with it; what stays at its
+  old second (hidden subtitles, zones, camera) is named. The check sees an outdated assembly before the render, designed
+  scenes left in the plan after you turned them off, a counter without a number, text under the subtitles, lists longer
+  than the card.
+- **Faces.** A face was noted up to 0.1 s before the frame it was on, so a change of angle could get the next person's
+  zone. After a new cut the plugin now says that the faces have to be measured again. A check of a moment without a
+  measurement is no longer “ok”, and a video without subtitles is not faulted for a chin in their place.
+- **Footage.** A damaged clip no longer hangs `picture.py scan`, and the part that did not decode is named. A search that
+  finds nothing no longer leaves the previous clip to pick; a pick that fails keeps the clip that was ready; picking
+  again with another `--start` keeps the chosen clip. Files with non-Latin names can be told apart on the contact sheet
+  (a list lies next to it). `describe` keeps an earlier `--exclude` (`--include` takes it back).
+- **Pointers.** A tracked label starts on its exact frame and is gone by the next shot when the object was lost before
+  it; a rough cut that is not 30 fps is refused with the way to fix it.
+- **Subtitles.** A translation stays with its speaker after a new cut; SRT files in Chinese, Japanese and Thai are split
+  into lines.
+- **Brand.** A logo without a raster picture is no longer taken for nothing, a file is taken for a LUT only by the whole
+  word in its name, `meme_size` of the brand works, and `--set field=null` really clears the field.
+
 ## 1.40.2
 
 - **Speech rate next to a price.** The measured pace of a segment with a number in digits came out a little slow:

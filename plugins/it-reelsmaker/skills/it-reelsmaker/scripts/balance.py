@@ -63,7 +63,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cut import load_cut, lut_inputs, video_graph
-from reels_common import (PHOTO_EXT, edit_dir, editing_json, local_media_args, photo_file, project_root, rel,
+from reels_common import (PHOTO_EXT, edit_dir, editing_json, local_media_args, photo_file, photo_input, project_root, rel,
                           utf8_stdio, warn)
 
 TILE_W = 360            # px: each frame's width in the measured still
@@ -140,6 +140,35 @@ def frames_key(cut):
     return sig, json.dumps({"ranges": rng, "picture": cut["picture"], "own_look": own}, sort_keys=True, ensure_ascii=False)
 
 
+def inputs_key(cut, e, project, speed=None):
+    """What the measured pixels came from besides the settings: the size of every source file and the LUT image itself
+    (another take under the same name, a brand LUT that changed), the places with a look of their own, and, with a
+    picture block, the speed (it moves the seconds a shot shows). Review 2026-12-19: none of these started a new
+    measurement."""
+    import hashlib
+    from cut import norm_look, resolve
+    files, own = {}, []
+    for name, sv in (cut.get("sources") or {}).items():
+        sv = sv if isinstance(sv, dict) else {"file": sv}
+        p = resolve(sv.get("file") or "", project, e)
+        files[name] = p.stat().st_size if p.is_file() else None
+        own += [name] if sv.get("look") else []
+    look = cut.get("look") if isinstance(cut.get("look"), dict) else {}
+    lut = norm_look(look, e, project)["lut"] if look.get("lut") else None
+    return json.dumps({"files": files, "lut": hashlib.sha1(Path(lut).read_bytes()).hexdigest()[:12] if lut else None,
+                       "own_look": sorted(own), "speed": [cut.get("speed"), speed] if cut.get("picture") else None},
+                      sort_keys=True, ensure_ascii=False)
+
+
+def inputs_same(mark, look, now):
+    """Does the mark's measurement still stand for these inputs? A mark made before 1.41 has none: it stands, except
+    under a LUT at partial strength, which was laid on at the opposite strength then."""
+    if "inputs" in mark:
+        return mark["inputs"] == now
+    from cut import LUT_MIX
+    return not look.get("lut") or float(look.get("lut_mix", LUT_MIX)) >= 0.999
+
+
 def sound_only_source(sv):
     """A recorded voice (sound, no picture): it has no frame to measure."""
     return sv["info"].get("w") is None and bool(sv["info"].get("has_audio"))
@@ -214,9 +243,15 @@ def frame_input(sv, t):
     return [*seek(sv, t), "-i", photo_file(sv["path"])]
 
 
+def upright(sv):
+    """The filter that turns a phone photo upright where this ffmpeg does not do it itself, as cut.py shows it ("")."""
+    return photo_input(sv["path"])[1] if Path(sv["path"]).suffix.lower() in PHOTO_EXT else ""
+
+
 def frame_size(sv):
-    """The frame size after cut.py's scaling of this source."""
-    return (1080, 1920) if sv["scale"] else (sv["info"].get("w") or 1080, sv["info"].get("h") or 1920)
+    """The frame size after cut.py's scaling of this source (cut.py load_cut: a cutaway takes the speaker's frame, which
+    is 1920x1080 in a framed video, not always 1080x1920)."""
+    return sv["size"]
 
 
 def ref_source(label, spec, source_id, sec, t, c):
@@ -248,7 +283,7 @@ def write_still(c, spec, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     f = out_dir / f"still-{source_id}-{t:.2f}.png"
     ffmpeg([*frame_input(sv, t), "-frames:v", "1", "-vf",
-            ",".join(filter(None, [sv["scale"], "setsar=1"])), f])
+            ",".join(filter(None, [upright(sv), sv["scale"], "setsar=1"])), f])
     return (f, *frame_size(sv))
 
 
@@ -281,7 +316,7 @@ def make_still(c, times, tmp):
     files = []
     for k, (name, t) in enumerate(times):
         sv = c["sources"][name]
-        vf = ",".join(filter(None, [sv["scale"], f"scale={TILE_W}:-2:flags=area", "setsar=1"]))
+        vf = ",".join(filter(None, [upright(sv), sv["scale"], f"scale={TILE_W}:-2:flags=area", "setsar=1"]))
         f = tmp / f"frame{k}.png"
         ffmpeg([*frame_input(sv, t), "-frames:v", "1", "-vf", vf, f])
         files.append(f)
@@ -299,7 +334,7 @@ def make_patches(c, refs, tmp):
         sv = c["sources"][r["source"]]
         x, y, w, h = r["box"]
         f = tmp / f"patch{k}.png"
-        vf = ",".join(filter(None, [sv["scale"], "setsar=1", f"crop={w}:{h}:{x}:{y}"]))
+        vf = ",".join(filter(None, [upright(sv), sv["scale"], "setsar=1", f"crop={w}:{h}:{x}:{y}"]))
         ffmpeg([*frame_input(sv, r["t"]), "-frames:v", "1", "-vf", vf, f])
         files.append(f)
         offsets.append(x0)
@@ -634,6 +669,15 @@ def as_json(label, correct, m, p=None):
     return out
 
 
+def stamp(e, project, speed, mode, result):
+    """cut.json -> balance: what this look was measured for (cut.py auto_balance compares it)."""
+    with editing_json(e / "cut.json", {}) as cut:
+        if cut.get("balance") is not False:
+            srcs, rngs = frames_key(cut)
+            cut["balance"] = {"look": look_key(cut.get("look")), "sources": srcs, "ranges": rngs,
+                              "inputs": inputs_key(cut, e, project, speed), "mode": mode, "result": result}
+
+
 def main():
     utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -649,6 +693,8 @@ def main():
                          "sunset are not one balance) and write into cut.json -> sources.NAME.look.correct; a --ref "
                          "on a picture-only source implies it")
     ap.add_argument("--write", action="store_true", help="put the suggested correction into cut.json -> look.correct")
+    ap.add_argument("--speed", type=float, help="the speed cut.py builds with (its own --speed): the picture shots and "
+                                                "their frames depend on it")
     ap.add_argument("--json", action="store_true", help="print the measurements and the suggestion as JSON")
     a = ap.parse_args()
     if not 1 <= a.frames <= 12:
@@ -656,7 +702,7 @@ def main():
     say = (lambda *x: None) if a.json else print
     project = project_root()
     e = edit_dir(a.edit, project)
-    c = load_cut(e, project)
+    c = load_cut(e, project, a.speed)
     if a.still:
         f, fw, fh = write_still(c, a.still, e / "verify")
         print(f"{rel(f, project)}: {fw}x{fh}, the frame a --ref box is measured in (X, Y, W, H in these pixels)")
@@ -675,6 +721,10 @@ def main():
     if place is not None:  # measured with the place's own look (merged over the video's), written into it
         c = dict(c, **(c["sources"][place].get("look") or {}))
     wins = picture_windows(c, place)
+    if not wins and not refs and place is None and a.write:  # cut.py's own call: every place was measured apart
+        stamp(e, project, a.speed, "auto", "own looks")
+        say("every place on screen has a look of its own: nothing to balance for the whole video")
+        return
     if not wins and not refs:
         sys.exit("no frames to measure: " + (f"{place} is not on screen" if place else
                                              "every place on screen has a look of its own: measure each with --source NAME"))
@@ -807,11 +857,7 @@ def main():
             say(f"written: cut.json -> look.correct; rebuild the rough cut: cut.py {a.edit}")
     if a.write and place is None:  # what this look was measured for, whatever the outcome: cut.py measures again only when the look changes
         result = "written" if out["written"] else "refused" if refused else "unchanged"
-        with editing_json(e / "cut.json", {}) as cut:
-            if cut.get("balance") is not False:
-                srcs, rngs = frames_key(cut)
-                cut["balance"] = {"look": look_key(cut.get("look")), "sources": srcs, "ranges": rngs,
-                                  "mode": "ref" if refs else "auto", "result": result}
+        stamp(e, project, a.speed, "ref" if refs else "auto", result)
     if a.json:
         print(json.dumps(out, ensure_ascii=False, indent=1))
 

@@ -63,7 +63,7 @@ def test_cut_writes_the_picture_track_as_a_copy_of_the_sound(project):
     assert cap["shots"] == want and edl["shots"] == want
     assert "picture_id" not in cap  # a copy has no picture fingerprint
     # the sound records keep their shape: speech checks and speech_mask --edl read only them
-    assert list(cap) == ["duration", "segments", "shots", "words", "leveling"]
+    assert list(cap) == ["duration", "segments", "shots", "words", "leveling", "media"]  # media: which final.mp4 (passport.py)
     assert [list(r) for r in edl["ranges"]] == [["source", "start", "end", "speed", "beat"]] * 3
 
 
@@ -137,7 +137,7 @@ def test_picture_defects_are_sorted_by_the_picture_source(project, monkeypatch):
     monkeypatch.setattr(defects, "scan", lambda video, step: {"step": step, "samples": []})
     monkeypatch.setattr(fc, "model_path", lambda: Path("yunet.onnx"))
 
-    def spy(data, segs, words=(), turn=None, blur=None):
+    def spy(data, segs, words=(), turn=None, blur=None, off=()):
         seen["segs"] = segs
         return [], {"on_camera": False, "with_face": 0, "samples": 0}
     monkeypatch.setattr(defects, "find", spy)

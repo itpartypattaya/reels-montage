@@ -351,6 +351,18 @@ def resolve(dur, bpm, stop=None, resume=None, btn=None, pauses=(), blocks=None):
         raise MusicError(f"--resume ({by['resume']['at']:g} s) must come after --stop ({by['stop']['at']:g} s)")
     if "button" in by and any(m["at"] >= by["button"]["at"] for m in marks if m["kind"] in ("stop", "resume")):
         raise MusicError("--button is the last accent: stop and resume come before it")
+    # a marker inside another's silence: beats.json called it silent while the button played there (review 2026-12-19)
+    quiet = [("stop", by["stop"]["at"], by["resume"]["at"] if "resume" in by else by["button"]["at"] if "button" in by else dur)] \
+        if "stop" in by else []
+    for m in (m for m in marks if m["kind"] == "pause"):
+        hit = next((q for q in quiet if m["at"] < q[2] and q[1] < m["end"]), None)
+        if hit:
+            raise MusicError(f"--pause {m['at']:g}-{m['end']:g} s overlaps the {hit[0]} at {hit[1]:g}-{hit[2]:g} s: the music "
+                             f"is silent there already; give one silence that covers both")
+        if "button" in by and m["end"] > by["button"]["at"]:
+            raise MusicError(f"--pause {m['at']:g}-{m['end']:g} s runs into the --button at {by['button']['at']:g} s, the last "
+                             f"accent: end the pause before it")
+        quiet.append(("pause", m["at"], m["end"]))
     return sorted(marks, key=lambda m: m["at"])
 
 
@@ -387,7 +399,7 @@ def compose(dur, bpm, style, seed, marks):
             heard.append((kr, k2))
             silence.append({"from": stop, "to": resume, "why": "stop"})
         else:
-            silence.append({"from": stop, "to": round(dur, 3), "why": "stop"})
+            silence.append({"from": stop, "to": btn if btn is not None else round(dur, 3), "why": "stop"})
     for m in [m for m in marks if m["kind"] == "pause"]:
         a, b, ka, kb2 = m["at"], m["end"], m["beat"], m["end_beat"]
         heard = [(x0, x1) for y0, y1 in heard for x0, x1 in ((y0, min(y1, ka)), (max(y0, kb2), y1)) if x1 > x0]
@@ -499,9 +511,13 @@ def edit_request(a):
             except ValueError:
                 sys.exit(f"music marker {kind}: {ref!r} is not a block id or role of script.json, nor a second")
         marks[kind], ids[kind] = b["start"], b["id"]
-    pauses = list(a.pause or (m.get("markers") or {}).get("pause") or [])
+    given = a.pause or (m.get("markers") or {}).get("pause") or []
+    pauses = []
+    for p in [given] if isinstance(given, str) else given:  # "6.9-7.8", or a text block: silence while it is on screen
+        b = blocks.get(str(p)) or next((x for x in (tm or {}).get("blocks") or [] if x["role"] == str(p)), None)
+        pauses.append(f"{b['start']}-{round(b['start'] + b['dur'], 3)}" if b else p)
     return (e / "music.wav", e / "beats.json", round(base + tail, 3), float(bpm), a.style or m.get("style") or "groove",
-            a.seed if a.seed is not None else int(m.get("seed") or 1), marks, ids, pauses, tail)
+            a.seed if a.seed is not None else int(1 if m.get("seed") is None else m["seed"]), marks, ids, pauses, tail)
 
 
 def main():

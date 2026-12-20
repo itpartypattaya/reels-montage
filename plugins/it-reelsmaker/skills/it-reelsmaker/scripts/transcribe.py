@@ -8,7 +8,9 @@
     python scripts/transcribe.py audio edit/4821 IMG_4821.MOV                               # only the aligned WAV, for your own transcriber
     python scripts/transcribe.py rate edit/4821 [--source front]                            # speech rate of the rough cut
 
-The transcript is cached: a second run with the same source prints "cached" and does nothing (--force redoes it).
+The transcript is cached: a second run with the same source prints "cached" and does nothing (--force redoes it). A
+project folder that was renamed or copied to another computer keeps its transcripts. One that other words replace stays
+beside them as <source stem>.prev.json (-2, -3, ...).
 The audio goes into edit/<id>/audio16k-<source stem>.wav (16 kHz mono; speech_mask.py reads the same file). Everything runs on this
 computer: the audio never leaves it.
 
@@ -55,11 +57,12 @@ Needs faster-whisper (`pip install faster-whisper`). The model is not downloaded
 computer yet, the script prints the one command that downloads it. Defaults: medium, int8, CPU (~2.5 min per 96 s of
 audio on a laptop); small is faster and less accurate; large does not fit a laptop with 8 GB.
 """
-import argparse, json, os, re, sys, uuid, wave
+import argparse, json, math, os, re, sys, uuid, wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import ANALYSIS_AF, audio_offset, edit_dir, load_json, locked, probe, project_root, run, save_json, utf8_stdio, warn
+from reels_common import (ANALYSIS_AF, audio_offset, edit_dir, file_identity, load_json, locked, probe, project_root, run,
+                          same_file, save_json, utf8_stdio, warn)
 
 SNIP_MAX = 5.0
 # a sample of speech with fillers and repeats, in the transcript's own language: Whisper follows its style; a prompt in
@@ -114,13 +117,36 @@ def resolve_src(arg, project, e):
     sys.exit(f"no source file {arg} (looked in the current folder, {project} and {e})")
 
 
+def other_source(identity, src):
+    """The path of ANOTHER recording that this transcript or WAV was made from (two cameras, IMG_0001.MOV in two
+    folders), or None: the same file, a newer version of it, a copy of it, or the other one is no longer there."""
+    p = identity.get("path") if isinstance(identity, dict) else None
+    if not p or not Path(p).is_file() or os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(src)):
+        return None
+    return None if same_file(identity, src) or same_file(file_identity(p), src) else str(p)
+
+
+def own_name(e, src, force):
+    """Stops when edit/<id> holds the transcript or the analysis WAV of another recording with this file name: they were
+    written over without a word, the corrected words with them, and the cut showed one camera's words over the other
+    (review 2026-12-19). --force: this file takes the name."""
+    for f, key in ((e / "transcripts" / f"{src.stem}.json", "source_identity"), (e / f"audio16k-{src.stem}.json", None)):
+        doc = load_json(f) if f.is_file() else None
+        other = other_source((doc.get(key) if key else doc) if isinstance(doc, dict) else None, src)
+        if other and not force:
+            sys.exit(f"{f.relative_to(e).as_posix()} in {e.name} belongs to another recording with the same file name: {other}. "
+                     f"Copy this one under a name of its own ({src.stem}-2{src.suffix}) and use that copy here and in "
+                     f"cut.json, or --force to replace the other one's transcript")
+
+
 def extract_audio(src, out, start=None, end=None):
     """16 kHz mono WAV on the video timeline (second t of the WAV = second t of the video, which cut.py cuts by),
-    optionally a piece [start, end) of the source. A seek before -i already aligns the streams; the whole track goes
-    through ANALYSIS_AF (a phone MOV's audio can start ~0.1 s after the video)."""
+    optionally a piece [start, end) of the source. Both go through ANALYSIS_AF (a phone MOV's audio can start ~0.1 s
+    after the video): after a seek, second 0 is the piece's start, and a piece from before the first sound began with
+    that sound, its words early by the gap (review 2026-12-19)."""
     out.parent.mkdir(parents=True, exist_ok=True)
     cut = (["-ss", f"{start:.3f}", "-to", f"{end:.3f}"] if start is not None else [])
-    af = [] if start is not None else ["-af", ANALYSIS_AF]
+    af = ["-af", ANALYSIS_AF]
     tmp = out.with_name(f".{out.stem}.{os.getpid()}.{uuid.uuid4().hex}.wav")
     try:
         run(["ffmpeg", "-v", "error", "-y", *cut, "-i", src, "-vn", "-ac", "1", "-ar", "16000", *af, "-c:a", "pcm_s16le", tmp])
@@ -202,6 +228,7 @@ def check_doc(doc):
     if not isinstance(doc, dict) or not isinstance(doc.get("words"), list):
         return ['no "words" list']
     out, prev = [], -1.0
+    out += [f"words[{k}] is not an object: {w!r}" for k, w in enumerate(doc["words"]) if not isinstance(w, dict)]
     words = [w for w in doc["words"] if isinstance(w, dict) and w.get("type", "word") == "word"]
     if not words:
         out.append("no words")
@@ -209,7 +236,8 @@ def check_doc(doc):
         if not str(w.get("text", "")).strip():
             out.append(f"word {k}: empty text")
         # numbers, not "1.2" in quotes: float() took the text, and cut.py then failed on it (review 2026-11-17 #20)
-        if not all(isinstance(w.get(x), (int, float)) and not isinstance(w.get(x), bool) for x in ("start", "end")):
+        if not all(isinstance(w.get(x), (int, float)) and not isinstance(w.get(x), bool) and math.isfinite(w[x])
+                   for x in ("start", "end")):
             out.append(f"word {k}: start/end missing or not numbers")
             continue
         s, e = float(w["start"]), float(w["end"])
@@ -230,13 +258,18 @@ def check_doc(doc):
 
 def source_wav(e, src, force=False):
     """edit/<id>/audio16k-<stem>.wav on the video timeline, (re)made when missing, forced or made from another file
-    → (wav, identity, audio offset). Call under locked(wav)."""
-    identity = {"path": str(src.resolve()), "size": src.stat().st_size, "mtime_ns": src.stat().st_mtime_ns}
+    → (wav, identity, audio offset). Call under locked(wav).
+    The identity is the one already recorded for this file, the transcript's first (the WAV is a cache and can be gone):
+    after a move the path in it is the old one, and whoever compares it with the transcript's finds them equal."""
     off = audio_offset(src)
-    stamp_doc = {**identity, "timeline": "video", "audio_offset": off}
     wav = e / f"audio16k-{src.stem}.wav"
     stamp = wav.with_suffix(".json")
-    if not wav.exists() or force or load_json(stamp) != stamp_doc:
+    made = load_json(stamp)
+    doc = load_json(e / "transcripts" / f"{src.stem}.json")
+    known = (doc.get("source_identity") if isinstance(doc, dict) else None, made)
+    identity = next(({k: x.get(k) for k in ("path", "size", "mtime_ns")} for x in known if same_file(x, src)), file_identity(src))
+    stamp_doc = {**identity, "timeline": "video", "audio_offset": off}
+    if not wav.exists() or force or not same_file(made, src) or {**made, **identity} != stamp_doc:
         extract_audio(src, wav)
         save_json(stamp, stamp_doc)
     return wav, identity, off
@@ -246,6 +279,7 @@ def cmd_audio(a):
     project = project_root()
     e = edit_dir(a.edit, project, create=True)
     src = resolve_src(a.source, project, e)
+    own_name(e, src, a.force)
     with locked(e / f"audio16k-{src.stem}.wav", stale=86400):
         wav, _, off = source_wav(e, src, a.force)
     (e / "transcripts").mkdir(exist_ok=True)  # the folder the transcript is saved into
@@ -258,11 +292,12 @@ def cmd_full(a):
     project = project_root()
     e = edit_dir(a.edit, project, create=True)
     src = resolve_src(a.source, project, e)
+    own_name(e, src, a.force)
+    a.language = whisper_language(a.language) or a.language  # "ru-RU", "rus", "RU" -> "ru", as cmd_snip does
     out = e / "transcripts" / f"{src.stem}.json"
-    identity = {"path": str(src.resolve()), "size": src.stat().st_size, "mtime_ns": src.stat().st_mtime_ns}
     wav = e / f"audio16k-{src.stem}.wav"
     old = load_json(out) if out.exists() and not a.force else None
-    if isinstance(old, dict) and old.get("source_identity") == identity:
+    if isinstance(old, dict) and same_file(old.get("source_identity"), src):
         # a model or a language asked for that the cached transcript was not made with: transcribe again (it was
         # "cached" with the other one, and --model large-v3 changed nothing, review 2026-11-17 #22)
         made = f"faster-whisper {a.model} {a.compute}"
@@ -280,6 +315,7 @@ def cmd_full(a):
         lang, text, words = words_of(model, wav, a.language)
     doc = {"language_code": lang, "text": text, "words": words, "source": src.name, "source_identity": identity,
            "model": f"faster-whisper {a.model} {a.compute}", "timeline": "video", "audio_offset": off}
+    keep_before(out, words)
     save_json(out, doc)
     problems = [p for p in check_doc(doc) if not p.startswith("note:")]
     notes = [p for p in check_doc(doc) if p.startswith("note:")]
@@ -355,11 +391,23 @@ def splice_words(doc, snip_words, t0, t1):
     return [w for _, w in sorted(seq, key=lambda x: x[0])], removed, added
 
 
-def backup_path(f, doc):
-    """<stem>.presplice.json, or -2, -3, ... when a different earlier backup is there; None: the same state is kept."""
+def keep_before(out, words):
+    """A transcript about to be replaced by other words stays beside it as <stem>.prev.json (-2, -3, ...): words put
+    right by hand are in no other file."""
+    cur = load_json(out) if out.is_file() else None
+    if not isinstance(cur, dict) or cur.get("words") == words:
+        return
+    b = backup_path(out, cur, "prev")
+    if b:
+        save_json(b, cur)
+        warn(f"the transcript before this one (its corrections too) is kept as {b.name}")
+
+
+def backup_path(f, doc, kind="presplice"):
+    """<stem>.<kind>.json, or -2, -3, ... when a different earlier backup is there; None: the same state is kept."""
     k = 1
     while True:
-        b = f.with_name(f"{f.stem}.presplice{'' if k == 1 else f'-{k}'}.json")
+        b = f.with_name(f"{f.stem}.{kind}{'' if k == 1 else f'-{k}'}.json")
         if not b.exists():
             return b
         if load_json(b) == doc:
@@ -406,6 +454,10 @@ def cmd_splice(a):
             sys.exit(f"{t0:.2f}-{t1:.2f} s: no words in the window, neither in {f.name} nor in the snip: nothing to do")
         new = {**doc, "words": words, "splices": (doc.get("splices") or []) + [
             {"snip": sp.name, "from": round(t0, 3), "to": round(t1, 3), "removed": len(removed), "added": len(added)}]}
+        if words == (doc.get("words") or []):  # the same splice again: no second record and no second backup
+            print(f"{f}: {t0:.2f}-{t1:.2f} s already has these words: nothing to do")
+            return
+        new["text"] = " ".join(str(w.get("text", "")) for w in words if isinstance(w, dict) and w.get("type", "word") == "word")
         problems = [p for p in check_doc(new) if not p.startswith("note:")]
         if problems:
             sys.exit(f"the spliced transcript fails the check, nothing saved: {'; '.join(problems)}")
@@ -461,7 +513,8 @@ def cmd_rate(a):
     e = edit_dir(a.edit)
     cap = load_json(e / "captions.json")
     # a narration cut (a sound-only recording, cut_voice.py) is voice.wav, not final.mp4 (Codex review of PR #43)
-    sound = e / str(((cap or {}).get("voice") or {}).get("file") or "voice.wav") if (cap or {}).get("voice") else e / "final.mp4"
+    from passport import reel_mode
+    sound = reel_mode(e).track
     if not cap or not sound.exists():
         sys.exit(f"{e}: no captions.json or {sound.name}: build the rough cut first (cut.py)")
     envelope, hf = sm.load_envs(str(sound))

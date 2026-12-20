@@ -36,7 +36,8 @@ from math import log10, sqrt
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import edit_dir, load_json, local_media_args, project_root, save_json, utf8_stdio, warn
+from passport import media_note, media_of, picture_of
+from reels_common import edit_dir, load_json, local_media_args, project_root, publish, utf8_stdio, warn
 
 HOP = 0.010          # s: analysis window, as in speech_mask.py
 MIN_SPEECH = 1.0     # s of speech: less than this in a piece -> its source's level
@@ -324,7 +325,7 @@ def main():
     a = ap.parse_args()
     e = edit_dir(a.edit, project_root())
     cap = load_json(e / "captions.json")
-    final = e / "final.mp4"
+    final = picture_of(e, "and its voice.wav was leveled by cut.py")
     if not isinstance(cap, dict) or not final.is_file():
         sys.exit(f"no rough cut in {e}: run cut.py first")
     segs = [(s["source"], s["out_start"], s["out_dur"]) for s in cap.get("segments", [])]
@@ -341,9 +342,12 @@ def main():
                                          "1:a", "-c", "copy", "-movflags", "+faststart", str(tmp)]), capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit(f"ffmpeg mux failed: {r.stderr.strip()[-300:]}")
-    os.replace(tmp, final)
+    known = media_note(e) is None
     cap["leveling"] = rep
-    save_json(e / "captions.json", cap)
+    if known:  # a file replaced by hand before stays named as such
+        media = cap.get("media")
+        cap["media"] = {**(media if isinstance(media, dict) else {}), **media_of(tmp), "file": final.name}
+    publish([(e / "captions.json", cap)], tmp, final)
     print(describe(rep))
     if len(rep.get("sources", {})) > 1:
         after = [v["after_db"] for v in rep["sources"].values() if v["after_db"] is not None]

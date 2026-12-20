@@ -15,6 +15,7 @@ import {
 import { Brand, alpha } from "./brand";
 import { FlashAt } from "./LightFlash";
 import { useMedia } from "./Sample";
+import { spanFrames } from "./series";
 
 export type Transition = "cut" | "whip" | "fade" | "flash" | "slide";
 export type Insert = {
@@ -112,7 +113,7 @@ export type InsertArea = { win: { x: number; y: number; w: number; h: number }; 
 const Clip: React.FC<{ ins: Insert; brand: Brand; framed?: InsertArea | null }> = ({ ins, brand, framed }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const n = Math.round(ins.dur * fps);
+  const n = spanFrames(ins.start, ins.dur, fps);
   const l = look(frame, n, ins.transition_in, ins.transition_out);
   const fx: React.CSSProperties = {
     opacity: l.opacity,
@@ -172,7 +173,7 @@ const Clip: React.FC<{ ins: Insert; brand: Brand; framed?: InsertArea | null }> 
 const layer = (inserts: Insert[], brand: Brand, pick: (i: Insert) => boolean, fps: number, framed?: InsertArea | null) =>
   inserts.filter(pick).map((ins) => (
     <React.Fragment key={ins.id}>
-      <Sequence from={Math.round(ins.start * fps)} durationInFrames={Math.max(1, Math.round(ins.dur * fps))} layout="none">
+      <Sequence from={Math.round(ins.start * fps)} durationInFrames={spanFrames(ins.start, ins.dur, fps)} layout="none">
         <Clip ins={ins} brand={brand} framed={framed} />
       </Sequence>
       {ins.transition_in === "flash" ? <FlashAt t={ins.start} brand={brand} /> : null}

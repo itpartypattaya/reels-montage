@@ -93,13 +93,14 @@ A narration with no picture (every source is sound only: a phone recording, .m4a
 same cut.json into edit/<id>/voice.wav instead of final.mp4 (no look, balance or extract); a second run with nothing
 changed prints "cached" (--force rebuilds). Details: cut_voice.py.
 """
-import argparse, json, math, sys, unicodedata
+import argparse, json, math, os, sys, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from level import describe as describe_level, level_audio
-from pic_track import copy_shots
-from reels_common import (brand_file, edit_dir, inside, load_config, load_json, probe, project_root, run, safe_slug, save_json,
+from passport import media_of
+from pic_track import copy_shots, one_mark
+from reels_common import (brand_file, edit_dir, file_mark, inside, load_config, load_json, probe, project_root, publish, run, safe_slug,
                           significant, speaker_of, take_words, utf8_stdio, warn)
 
 FADE = 0.03
@@ -122,6 +123,48 @@ def resolve(p, project, e):
         if (base / p).exists():
             return base / p
     return project / p
+
+
+def one_transcript_each(e, sources, sound):
+    """Two recordings with one file name (two cameras, IMG_0001.MOV in two folders) share transcripts/IMG_0001.json by
+    default: one camera's words then lay over the other's picture (review 2026-12-19)."""
+    from transcribe import other_source
+    seen = {}
+    for name in sources:
+        sv = sources[name]
+        if name not in sound or not sv["by_name"]:  # a transcript named in cut.json is the person's own choice
+            continue
+        twin = next((n for n, (p, t) in seen.items() if same_path(t, sv["transcript"]) and not same_path(p, sv["path"])), None)
+        other = other_source((load_json(sv["transcript"], {}) or {}).get("source_identity"), sv["path"])
+        if twin or other:
+            sys.exit(f"cut.json: source {name!r} ({sv['path'].name}) would take the words of another recording"
+                     + (f" ({twin!r} has the same file name)" if twin else f" ({other})")
+                     + f" from {sv['transcript'].name}: copy one of the files under a name of its own "
+                     f"({sv['path'].stem}-{name}{sv['path'].suffix}), transcribe it and point the source to it")
+        seen[name] = (sv["path"], sv["transcript"])
+
+
+def same_path(a, b):
+    """The same place on disk, whether or not the file is there yet (letter case as the system treats it)."""
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def keep_originals(e, sources, audio, extras):
+    """The build never writes over a file it reads. A recording kept as edit/<id>/voice.wav was replaced by the shorter
+    narration cut from it, and an extract named like a source (or "final") replaced that file (review 2026-12-19)."""
+    out = {"voice.wav" if audio else "final.mp4": e / ("voice.wav" if audio else "final.mp4")}
+    for name in extras:
+        p = extract_path(e, name)
+        twin = next((k for k, q in out.items() if same_path(p, q)), None)
+        if twin or p.stem.lower() == "final":
+            sys.exit(f"cut.json: extract {name!r} would write over {twin or 'final.mp4'}: give it another name")
+        out[f"extract {name}"] = p
+    for name, sv in sources.items():
+        hit = next((k for k, p in out.items() if same_path(p, sv["path"])), None)
+        if hit or same_path(sv["path"].parent, e / "clips"):
+            sys.exit(f"cut.json: source {name!r} is {sv['path']}, a file this build writes itself ({hit or 'clips/'}): the "
+                     f"original would be lost. Move or rename the recording (for example "
+                     f"{(e / 'src' / ('original-' + sv['path'].name)).as_posix()}) and point the source to it")
 
 
 def load_cut(e, project, speed_arg=None):
@@ -154,7 +197,8 @@ def load_cut(e, project, speed_arg=None):
             sys.exit(f"cut.json: source {name!r}: speed {sp} is outside 0.5..2.0")
         tr = sv.get("transcript")
         tr = resolve(tr, project, e) if tr else e / "transcripts" / f"{path.stem}.json"
-        sources[name] = {"path": path, "speed": sp, "transcript": tr, "info": probe(path), "own_look": sv.get("look")}
+        sources[name] = {"path": path, "speed": sp, "transcript": tr, "info": probe(path), "own_look": sv.get("look"),
+                         "by_name": not sv.get("transcript")}
         sound_only_checks(name, path, sources[name]["info"])
         if sv.get("look") is not None and not isinstance(sv["look"], dict):
             sys.exit(f"cut.json: source {name!r}: look is an object like the video's look (correct, lut, lut_mix, grade)")
@@ -187,6 +231,7 @@ def load_cut(e, project, speed_arg=None):
     except cut_picture.PictureError as x:
         sys.exit(f"cut.json: {x}")
     sound = {r["source"] for r in ranges}
+    one_transcript_each(e, sources, sound)
     # a narration with no picture anywhere: voice.wav (cut_voice.py); a voice over a picture of its own (a picture
     # block, or sound-only and video sources together): final.mp4 through cut_picture.py
     audio = not picture and all(sv["info"].get("w") is None for sv in sources.values())
@@ -199,6 +244,7 @@ def load_cut(e, project, speed_arg=None):
         own = sv.pop("own_look")
         sv["look"] = norm_look({**look, **own}, e, project, f"sources.{name}.look") if own and not audio else None
         sv["look_id"] = look_id(sv["look"]) if sv["look"] else None
+    keep_originals(e, sources, audio, cut.get("extract") or {})
     scale = cut.get("scale", "auto")
     if scale not in ("auto", "none"):
         sys.exit("cut.json: scale must be \"auto\" or \"none\"")
@@ -222,6 +268,9 @@ def load_cut(e, project, speed_arg=None):
         if sources[name]["info"].get("w") and (sources[name]["info"]["w"], sources[name]["info"]["h"]) != (gw, gh):
             sources[name]["scale"] = (f"scale={gw}:{gh}:force_original_aspect_ratio=increase:flags=lanczos,"
                                       f"crop={gw}:{gh}")
+    for name, sv in sources.items():  # the frame after the scaling (balance.py: a still, a --ref box)
+        sv["size"] = ((gw, gh) if name in shown_only else (1080, 1920)) if sv["scale"] else \
+            (sv["info"].get("w") or 1080, sv["info"].get("h") or 1920)
     extras = cut.get("extract") or {}
     if audio and extras:
         sys.exit(f"cut.json: extract {', '.join(extras)}: the sources are sound only, there is no picture to extract")
@@ -423,23 +472,31 @@ def video_graph(c, src, speed, out_label="v"):
     chain.append(f"fps={c['fps']}:start_time=0")
     if src["scale"]:
         chain.append(src["scale"])
-    return look_chain(src.get("look") or c, "[0:v]" + ",".join(chain), out_label)
+    return look_chain(src.get("look") or c, "[0:v]" + ",".join(chain), out_label, matrix=(src.get("info") or {}).get("matrix"))
 
 
-def look_chain(c, head, out_label="v", lut_in="[1:v]"):
+def look_chain(c, head, out_label="v", lut_in="[1:v]", matrix=None):
     """The look after a filter chain (head) that ends in the frame to color: look.correct, the LUT at lut_mix (the
     HALD image on input lut_in), look.grade, then setsar and yuv420p -> [out_label]. One function for the rough cut,
     balance.py's still and footage.py's cutaways from the same shoot: they share one color (T2: a cutaway prepared
-    with its own LUT step came out a different color from the cut around it)."""
+    with its own LUT step came out a different color from the cut around it). The range is always the video one: the
+    pieces are joined without encoding, and a full-range phone clip or a photo changed the format in the middle of the
+    file (ffmpeg restarts its filters there: a contact sheet lost the first ten seconds). The same for the color matrix: a
+    source that names another one than bt709 (matrix: probe's; Android phones, old cameras, HDR) is converted, with the same
+    colors on screen; one that names none is left alone (pic_track.one_mark)."""
     if c.get("correct"):
         head += "," + c["correct"]
-    tail = (f",{c['grade']}" if c.get("grade") else "") + f",setsar=1,format=yuv420p[{out_label}]"
+    other = matrix not in (None, "", "unknown", "bt709", "gbr")
+    tail = (f",{c['grade']}" if c.get("grade") else "") + ",setsar=1,scale=out_range=tv" + (":out_color_matrix=bt709" if other else "") \
+        + ",format=yuv420p" + (",setparams=colorspace=bt709" if other else "") + f"[{out_label}]"
     if not c.get("lut"):
         return head + tail
     mix = max(0.0, min(1.0, c.get("lut_mix", LUT_MIX)))
     if mix >= 0.999:
         return head + f"[p];[p]{lut_in}haldclut" + tail
-    return head + f",split[a][b];[b]{lut_in}haldclut[l];[a][l]blend=all_mode=normal:all_opacity={mix:.2f}" + tail
+    # blend's opacity is the weight of its FIRST input: the graded picture goes first. With the untouched one first the
+    # strength worked backwards (0.6 gave 40 % of the LUT, 0.99 almost none; review 2026-12-19)
+    return head + f",split[a][b];[b]{lut_in}haldclut[l];[l][a]blend=all_mode=normal:all_opacity={mix:.2f}" + tail
 
 
 def lut_inputs(c):
@@ -573,8 +630,12 @@ def timeline(c, words, said=None):
                     mine[-1]["text"] += (" " if unicodedata.category(t[0]) == "Pd" else "") + t
                 continue
             who = speaker_in(w, r)
-            mine.append({"text": prefix + text, "src": round(w["start"], 3), "start": round((w_from - s) / speed + offset, 3),
-                         "end": round((w_to - s) / speed + offset, 3), "seg": i, **({"speaker": who} if who else {})})
+            # a piece is a whole number of frames, so with a speed-up it can end a little before (e - s) / speed: the
+            # last word then ran past its piece, over the next one's first word or the video's end (review 2026-12-19)
+            t1 = min((w_to - s) / speed, d)
+            t0 = min((w_from - s) / speed, max(0.0, t1 - 0.5 / fps))
+            mine.append({"text": prefix + text, "src": round(w["start"], 3), "start": round(t0 + offset, 3),
+                         "end": round(t1 + offset, 3), "seg": i, **({"speaker": who} if who else {})})
             texts.append(w["text"])
             prefix = ""
         captions += mine
@@ -716,12 +777,13 @@ def hidden_at_edges(c, words, captions, skip=()):
 
 
 def encode_segment(c, g, out):
+    from cut_voice import SOUND_START
     sv = c["sources"][g["source"]]
     s, e, n, speed = g["_s"], g["_e"], g["_n"], sv["speed"]
     d = n / c["fps"]
     inputs = ["-ss", f"{s:.15g}", "-t", f"{e - s + 0.2:.15g}", "-i", sv["path"], *lut_inputs(sv.get("look") or c)]
     if sv["info"].get("has_audio"):
-        a_in = "[0:a]aformat=sample_rates=48000:channel_layouts=stereo," + (f"atempo={speed}," if speed != 1.0 else "")
+        a_in = f"[0:a]{SOUND_START},aformat=sample_rates=48000:channel_layouts=stereo," + (f"atempo={speed}," if speed != 1.0 else "")
     else:
         k = 2 if (sv.get("look") or c)["lut"] else 1
         inputs += ["-f", "lavfi", "-t", f"{d + 0.1:.4f}", "-i", "anullsrc=r=48000:cl=stereo"]
@@ -734,12 +796,13 @@ def encode_segment(c, g, out):
          "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", out])
 
 
-def join(e, parts, segments, level=True):
-    """Video and audio joined separately (see the module docstring), then muxed into final.mp4. With level, the joined
-    audio is leveled first (level.py); returns its report (None without leveling or when it could not run)."""
+def join(e, parts, segments, level=True, out=None):
+    """Video and audio joined separately (see the module docstring), then muxed into out (default final.mp4). With level,
+    the joined audio is leveled first (level.py); returns its report (None without leveling or when it could not run)."""
     clips = e / "clips"
     lst = clips / "list.txt"
-    lst.write_text("".join(f"file '{p.name}'\n" for p in parts), encoding="utf-8")
+    shown = one_mark(parts) if len({g["source"] for g in segments}) > 1 else parts  # one camera: one format already
+    lst.write_text("".join(f"file '{p.name}'\n" for p in shown), encoding="utf-8")
     vtmp, atmp = clips / "video_only.mp4", clips / "audio_only.m4a"
     run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-map", "0:v", "-c", "copy", vtmp])
     from cut_voice import join_audio  # in batches: ~190 segments in one run passed the Windows command-line limit
@@ -758,8 +821,20 @@ def join(e, parts, segments, level=True):
         except RuntimeError as x:
             warn(f"speech leveling skipped: {x}")
     run(["ffmpeg", "-v", "error", "-y", "-i", vtmp, "-i", audio, "-map", "0:v", "-map", "1:a", "-c", "copy",
-         "-movflags", "+faststart", e / "final.mp4"])
+         "-movflags", "+faststart", out or e / "final.mp4"])
     return report
+
+
+def accept(c, e, built, frames):
+    """The new rough cut is checked and the extracts made before anything of the one before is replaced (the caller's
+    publish). It was written straight into final.mp4: a failed extract or check left the new picture with the old words,
+    or a broken file with new ones (2026-12-19). -> captions.json's "media"."""
+    problems = check_final(built, c["fps"], frames)
+    if problems:
+        print("final.mp4 check FAILED: " + "; ".join(problems) + f". The new file is {built}; the rough cut before it is untouched")
+        sys.exit(1)
+    extract(c, e)
+    return {**media_of(built), "file": "final.mp4", "sources": {n: file_mark(sv["path"]) for n, sv in c["sources"].items()}}
 
 
 def check_final(f, fps, expected_frames=None):
@@ -809,7 +884,7 @@ def extract(c, e):
         print(f"extract: {out.name} ({t - s:.2f} s from {src})")
 
 
-def auto_balance(e):
+def auto_balance(e, speed=None):
     """The white balance is measured before the build (balance.py --write), so one cut.py run gives the graded rough cut
     (review 2026-10-17: cut.py, balance.py --write, cut.py built it twice). balance.py records in cut.json -> balance
     which look (LUT, its strength, grade, the rest of the correction) it measured, whatever the outcome; cut.py
@@ -817,7 +892,7 @@ def auto_balance(e):
     not measured on every build (review 2026-10-18). A --ref measurement is never redone by itself: a changed look only
     says so. A balance gain with no record (by hand, or before 1.14) is kept. "balance": false turns it off."""
     import subprocess
-    from balance import frames_key, is_gain_mixer, look_key, split_filters
+    from balance import frames_key, inputs_key, inputs_same, is_gain_mixer, look_key, split_filters
     raw = load_json(e / "cut.json", {}) or {}
     mark = raw.get("balance")
     look = raw.get("look") if isinstance(raw.get("look"), dict) else {}
@@ -825,7 +900,8 @@ def auto_balance(e):
         return
     if isinstance(mark, dict):
         srcs, rngs = frames_key(raw)
-        same = mark.get("look") == look_key(look) and mark.get("sources") == srcs
+        same = (mark.get("look") == look_key(look) and mark.get("sources") == srcs
+                and inputs_same(mark, look, inputs_key(raw, e, project_root(), speed)))
         if mark.get("mode") == "ref":  # a reference object at a source second: the kept ranges do not matter
             if not same:
                 warn("the look, the sources or the scale changed since the --ref white balance: measure it again, "
@@ -835,7 +911,8 @@ def auto_balance(e):
             return
     elif any(is_gain_mixer(f) for f in split_filters(look.get("correct") or "")):
         return
-    r = subprocess.run([sys.executable, str(Path(__file__).with_name("balance.py")), str(e), "--write"],
+    r = subprocess.run([sys.executable, str(Path(__file__).with_name("balance.py")), str(e), "--write",
+                        *(["--speed", str(speed)] if speed else [])],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     lines = [x for x in r.stdout.splitlines() if x.strip()]
     print("white balance (balance.py, before the build; \"balance\": false in cut.json turns it off):")
@@ -861,7 +938,7 @@ def main():
     e = edit_dir(a.edit, project)
     own = has_own_picture(e)
     if not own and not a.dry_run and not a.no_balance and not sound_only(e, project):
-        auto_balance(e)  # the picture is the sound's ranges: balance.py reads them from cut.json itself
+        auto_balance(e, a.speed)  # the picture is the sound's ranges: balance.py reads them from cut.json itself
     c = load_cut(e, project, a.speed)
     words = load_words(c)
     said = []
@@ -874,7 +951,7 @@ def main():
         except cut_picture.PictureError as x:
             sys.exit(f"cut.json: {x}")
         if own and not a.dry_run and not a.no_balance and not sound_only(e, project):
-            auto_balance(e)  # it measures the frames of these picture shots (balance.py resolves them the same way)
+            auto_balance(e, a.speed)  # it measures the frames of these picture shots (balance.py resolves them the same way)
             reload_looks(c, e, project)
             shots, video_total = cut_picture.resolve(c, segments, captions, total)
     keeps, keep_problems = mark_keep(c, said, captions)
@@ -947,11 +1024,11 @@ def main():
         out = clips / f"seg_{g['i']:02d}.mp4"
         encode_segment(c, g, out)
         parts.append(out)
-    leveling = join(e, parts, segments, c["level"] and not a.no_level)
+    built = clips / "final_new.mp4"
+    leveling = join(e, parts, segments, c["level"] and not a.no_level, built)
     if leveling:
         print(describe_level(leveling))
-    extract(c, e)
-    expected_frames = sum(g["_n"] for g in segments)
+    media = accept(c, e, built, sum(g["_n"] for g in segments))
     for g in segments:
         for k in ("_s", "_e", "_n", "_fps"):
             g.pop(k)
@@ -961,18 +1038,15 @@ def main():
     speeds = {n: sv["speed"] for n, sv in c["sources"].items()}
     look = ", ".join(filter(None, [c["correct"], f"haldclut {Path(c['lut']).name} {round(c['lut_mix'] * 100)}%" if c["lut"] else "",
                                    c["grade"]]))
-    save_json(e / "edl.json", {"version": 1, "sources": {n: str(sv["path"]) for n, sv in c["sources"].items()},
-                               "speed": c["speed"], "speeds": speeds, "grade": look or "none",
-                               "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
-                                           "speed": g["speed"], "beat": g["beat"]} for g in segments],
-                               "shots": shots, "total_duration_s": round(total, 3)})
-    save_json(e / "captions.json", {"duration": round(total, 3), "segments": segments, "shots": shots, "words": captions,
-                                    **({"speakers": speakers_of(captions)} if speakers_of(captions) else {}),
-                                    **({"leveling": leveling} if leveling else {})})
-    problems = check_final(e / "final.mp4", c["fps"], expected_frames)
-    if problems:
-        print("final.mp4 check FAILED: " + "; ".join(problems))
-        sys.exit(1)
+    edl = {"version": 1, "sources": {n: str(sv["path"]) for n, sv in c["sources"].items()},
+           "speed": c["speed"], "speeds": speeds, "grade": look or "none",
+           "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
+                       "speed": g["speed"], "beat": g["beat"]} for g in segments],
+           "shots": shots, "total_duration_s": round(total, 3)}
+    cap = {"duration": round(total, 3), "segments": segments, "shots": shots, "words": captions,
+           **({"speakers": speakers_of(captions)} if speakers_of(captions) else {}),
+           **({"leveling": leveling} if leveling else {}), "media": media}
+    publish([(e / "edl.json", edl), (e / "captions.json", cap)], built, e / "final.mp4")
     print(f"final.mp4 ready: {round(total, 3)} s; captions.json, edl.json written. Next: python scripts/speech_mask.py --edl "
           f"{(e / 'edl.json').as_posix()}")
 
@@ -989,10 +1063,11 @@ def build_own_picture(c, e, segments, captions, shots, total, video_total, level
     edl.json -> picture_sources (speech_mask.py --edl opens only the sound)."""
     import cut_picture
     from pic_track import picture_id
-    leveling, frames = cut_picture.build(c, e, segments, shots, video_total, level)
+    built = e / "clips" / "final_new.mp4"
+    leveling, frames = cut_picture.build(c, e, segments, shots, video_total, level, built)
     if leveling:
         print(describe_level(leveling))
-    extract(c, e)
+    media = accept(c, e, built, frames)
     for g in segments:
         for k in ("_s", "_e", "_n", "_fps"):
             g.pop(k)
@@ -1001,22 +1076,18 @@ def build_own_picture(c, e, segments, captions, shots, total, video_total, level
     speeds = {n: sv["speed"] for n, sv in c["sources"].items() if n not in only}
     look = ", ".join(filter(None, [c["correct"], f"haldclut {Path(c['lut']).name} {round(c['lut_mix'] * 100)}%" if c["lut"] else "",
                                    c["grade"]]))
-    save_json(e / "edl.json", {"version": 1, "sources": {n: str(sv["path"]) for n, sv in c["sources"].items() if n not in only},
-                               "picture_sources": {n: str(c["sources"][n]["path"]) for n in c["sources"] if n in only},
-                               "speed": c["speed"], "speeds": speeds, "grade": look or "none",
-                               "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
-                                           "speed": g["speed"], "beat": g["beat"]} for g in segments],
-                               "shots": pic, "total_duration_s": round(video_total, 3)})
+    edl = {"version": 1, "sources": {n: str(sv["path"]) for n, sv in c["sources"].items() if n not in only},
+           "picture_sources": {n: str(c["sources"][n]["path"]) for n in c["sources"] if n in only},
+           "speed": c["speed"], "speeds": speeds, "grade": look or "none",
+           "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
+                       "speed": g["speed"], "beat": g["beat"]} for g in segments],
+           "shots": pic, "total_duration_s": round(video_total, 3)}
     cap = {"duration": round(video_total, 3), "segments": segments, "shots": pic, "words": captions,
            **({"clock_id": c["clock"]["id"]} if c.get("clock") else {}),  # the text timing the picture was cut on
            **({"speakers": speakers_of(captions)} if speakers_of(captions) else {}),
-           **({"leveling": leveling} if leveling else {})}
+           **({"leveling": leveling} if leveling else {}), "media": media}
     pid = picture_id(cap)
-    save_json(e / "captions.json", {**cap, **({"picture_id": pid} if pid else {})})
-    problems = check_final(e / "final.mp4", c["fps"], frames)
-    if problems:
-        print("final.mp4 check FAILED: " + "; ".join(problems))
-        sys.exit(1)
+    publish([(e / "edl.json", edl), (e / "captions.json", {**cap, **({"picture_id": pid} if pid else {})})], built, e / "final.mp4")
     if not segments:  # a no-speech reel: nothing spoken to check at the edges
         print(f"final.mp4 ready: {round(video_total, 3)} s ({len(pic)} picture shots, no speech: the text is the clock); "
               f"captions.json (no words), edl.json written. Next: python scripts/visual_plan.py init edit/{e.name} "

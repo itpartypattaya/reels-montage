@@ -51,7 +51,7 @@ try:  # the core's modules: an older core lacks some of them, which would otherw
     from transcribe import check_doc, resolve_src, source_wav
 except ImportError as exc:
     sys.exit(f"the cloud transcript needs it-reelsmaker >= 1.5.0 (update the core plugin): {exc}")
-from reels_online import UA, api_key, err_text, offline, open_url, read_json_response
+from reels_online import UA, api_key, err_text, offline, open_url, read_json_response, standing_choice
 
 OPENAI_URL = "https://api.openai.com/v1/audio/transcriptions"
 GROQ_URL = "https://api.groq.com/openai/v1/audio/transcriptions"  # OpenAI-compatible: the same multipart request
@@ -96,6 +96,11 @@ def audio_type(f):
     return "audio/mpeg" if Path(f).suffix.lower() == ".mp3" else "audio/wav"
 
 
+def upload_name(f):
+    """The name the provider sees: never the recording's own, which may hold a client's name."""
+    return "audio" + Path(f).suffix.lower()
+
+
 PACK_KBPS = (32, 24, 16)  # mono mp3 rates for 16 kHz speech (MPEG-2 layer III rates), the best that fits is used
 PACK_MARGIN = 0.97        # the container and the bit reservoir: aim a little under the limit
 
@@ -128,7 +133,7 @@ def provider_call(name, wav, key, model, language=None, prompt=None, words=False
         fields.append(("language", language))
     if prompt:
         fields.append(("prompt", prompt))
-    body, ctype = multipart(fields, [("file", Path(wav).name, Path(wav).read_bytes(), audio_type(wav))])
+    body, ctype = multipart(fields, [("file", upload_name(wav), Path(wav).read_bytes(), audio_type(wav))])
     return post(p["url"], body, {"Authorization": f"Bearer {key}", "Content-Type": ctype}, 600,
                 lambda url: str(url).startswith(p["host"]))
 
@@ -164,7 +169,7 @@ def openai_call(wav, key, model, language=None, prompt=None, words=False):
         fields.append(("language", language))
     if prompt:
         fields.append(("prompt", prompt))
-    body, ctype = multipart(fields, [("file", Path(wav).name, Path(wav).read_bytes(), audio_type(wav))])
+    body, ctype = multipart(fields, [("file", upload_name(wav), Path(wav).read_bytes(), audio_type(wav))])
     return post(OPENAI_URL, body, {"Authorization": f"Bearer {key}", "Content-Type": ctype}, 600, openai_host_ok)
 
 
@@ -291,15 +296,19 @@ def lay_text(words, text):
         lo = seq[k - 1]["end"] if k else (max(0.0, seq[e]["start"] - 0.3 * n) if e < len(seq) else 0.0)
         hi = seq[e]["start"] if e < len(seq) else lo + 0.3 * n
         if hi - lo < 0.06 * n and k:  # no gap: the cloud word sits in the previous word's tail
-            lo = max(seq[k - 1]["start"], hi - 0.2 * n)
-            seq[k - 1]["end"] = round(max(seq[k - 1]["start"], lo), 3)
+            room = max(0.0, hi - seq[k - 1]["start"])  # and that word keeps a share of its own
+            lo = hi - min(0.2 * n, room * n / (n + 1))
+            seq[k - 1]["end"] = round(lo, 3)
         elif hi - lo < 0.06 * n and e < len(seq):
             # before the first matched word with no room (the local model put that word at 0.00): the cloud words take
             # the head of it, short, and it starts after them; before, they got 0.00-0.00 (T2: a phrase at the start)
             first = seq[e]
             lo, hi = first["start"], first["start"] + min(0.2 * n, max(0.08 * n, (first["end"] - first["start"]) / 2))
+            after = next((w["start"] for w in seq[e + 1:] if "start" in w), None)
+            if after is not None:  # a short first word: it must still start before the next one
+                hi = min(hi, lo + max(0.0, after - lo) * n / (n + 1))
             first["start"] = round(hi, 3)
-            first["end"] = round(max(first["end"], hi + 0.06), 3)
+            first["end"] = round(max(first["end"], hi + 0.06 if after is None else min(hi + 0.06, after)), 3)
         lo = max(0.0, lo)
         step = max(0.0, hi - lo) / n
         for q in range(n):
@@ -323,22 +332,24 @@ def wav_seconds(wav):
 
 
 def approved(e, provider):
-    """--yes is not needed when the person chose this provider in the project defaults or the video's reel.json."""
+    """--yes is not needed when the person chose this provider in the project defaults or the video's reel.json (a
+    brand's setting does not count: it comes with the profile and nobody agreed to a price with it)."""
     try:
-        s = load_config(e)[0]
+        s, prov = load_config(e)[:2]
     except Exception:
         return False
-    return provider in (str(s.get("transcription_provider") or "").lower(),
-                        str(s.get("transcription_fallback") or "").lower())
+    return any(str(s.get(k) or "").lower() == provider and standing_choice(prov, k)
+               for k in ("transcription_provider", "transcription_fallback"))
 
 
 def fallback_name(e, provider):
-    """The fallback provider named in the settings (transcription_fallback), when it is another known one."""
+    """The fallback provider the person named in the settings (transcription_fallback), when it is another known one."""
     try:
-        fb = str(load_config(e)[0].get("transcription_fallback") or "").lower()
+        s, prov = load_config(e)[:2]
     except Exception:
         return None
-    return fb if fb in PROVIDERS and fb != provider else None
+    fb = str(s.get("transcription_fallback") or "").lower()
+    return fb if fb in PROVIDERS and fb != provider and standing_choice(prov, "transcription_fallback") else None
 
 
 def fallback_of(e, provider):
@@ -355,6 +366,25 @@ def long_starts(doc):
     return {round(float(w["start"]), 2) for w in (doc or {}).get("words", []) if isinstance(w, dict)
             and w.get("type", "word") == "word" and isinstance(w.get("start"), (int, float))
             and isinstance(w.get("end"), (int, float)) and w["end"] - w["start"] > 1.0}
+
+
+def same_request(old, a):
+    """Was this transcript asked for in the language and with the prompt named now? One not named is not compared."""
+    lang = lambda x: str(x or "").lower().split("-")[0]
+    return ((not a.language or lang(old.get("language_code")) == lang(a.language))
+            and (not a.prompt or old.get("prompt") == a.prompt))
+
+
+def keep_old(out, stem, providers):
+    """Before the cloud transcript replaces what is there: the local one is kept as <stem>.local.json, and one that
+    differs from the kept copy (corrected by hand), or of another kind, is set aside."""
+    old = load_json(out) or {}
+    model = str(old.get("model", ""))
+    keep = out.with_name(f"{stem}.local.json")
+    if model.startswith("faster-whisper") and not keep.exists():
+        shutil.copyfile(out, keep)
+    elif not model.startswith(tuple(providers)) and not (model.startswith("faster-whisper") and load_json(keep) == old):
+        set_aside(out, stem)
 
 
 def set_aside(out, stem):
@@ -377,7 +407,8 @@ def local_words(e, src, identity, a):
     out = e / "transcripts" / f"{src.stem}.json"
     for f in (keep, out):
         d = load_json(f) or {}
-        if d.get("source_identity") == identity and str(d.get("model", "")).startswith("faster-whisper"):
+        if (d.get("source_identity") == identity and str(d.get("model", "")).startswith("faster-whisper")
+                and same_request(d, SimpleNamespace(language=a.language, prompt=None))):
             if f is out:
                 shutil.copyfile(out, keep)
             return d
@@ -406,6 +437,8 @@ def cmd_run(a):
     if a.words == "cloud" and not p["words_model"]:
         warn(f"{a.provider}: {p['no_words']}")
         return 2
+    if hasattr(core, "own_name"):  # another recording with this file name has its transcript here (core 1.41)
+        core.own_name(e, src, a.force)
     with locked(e / f"audio16k-{src.stem}.wav", stale=86400):
         wav, identity, off = source_wav(e, src)
     secs = wav_seconds(wav)
@@ -414,13 +447,14 @@ def cmd_run(a):
     price = secs / 60 * (p["words_usd_min"] if cloud_words else p["text_usd_min"])
     label = f"{a.provider} {model}" + ("" if cloud_words else " text + faster-whisper timing")
     old = load_json(out) or {}
-    if out.exists() and not a.force and old.get("source_identity") == identity and old.get("model") == label:
+    fresh = out.exists() and not a.force and old.get("source_identity") == identity and same_request(old, a)
+    if fresh and old.get("model") == label:
         print(f"cached: {out} ({label}; --force to transcribe again)")
         return 0
     # the fallback's text, made when the main provider failed, is a finished transcript of the same source: a second run
     # does not send the audio to both again (Codex review); --force tries the main provider anew
     fbn = None if cloud_words else fallback_name(e, a.provider)
-    if (fbn and out.exists() and not a.force and old.get("source_identity") == identity
+    if (fbn and fresh
             and old.get("model") == f"{fbn} {PROVIDERS[fbn]['text_model']} text + faster-whisper timing"):
         print(f"cached: {out} ({old['model']}, the fallback; --force to try {a.provider} again)")
         return 0
@@ -509,6 +543,9 @@ def cmd_run(a):
         timed = [{"text": str(w.get("word", "")).strip(), "start": round(float(w["start"]), 3),
                   "end": round(float(w["end"]), 3), "type": "word"}
                  for w in raw.get("words") or [] if str(w.get("word", "")).strip()]
+        if text and not timed:  # laid on nothing, the words would get made-up times from 0.00
+            warn(f"{label}: the answer has no word times; kept the raw answer, the transcript is unchanged. Local: {LOCAL}")
+            return 2
         words, rep = lay_text(timed, text)
         lang = a.language or LANG_CODES.get(str(raw.get("language") or "").lower(), raw.get("language") or "")
     else:
@@ -520,6 +557,8 @@ def cmd_run(a):
         lang = a.language or base.get("language_code") or ""
     doc = {"language_code": lang, "text": text, "words": words, "source": src.name, "source_identity": identity,
            "model": label, "timeline": "video", "audio_offset": off}
+    if a.prompt:
+        doc["prompt"] = a.prompt
     problems = check_doc(doc)
     errors = [x for x in problems if not x.startswith("note:")]
     if errors:
@@ -529,8 +568,8 @@ def cmd_run(a):
             save_json(out, base)
         return 2
     # what is there now: the local run above may have set the old file aside and written its own (review 2026-11-17)
-    if not str((load_json(out) or {}).get("model", "")).startswith(("faster-whisper", a.provider, used)):
-        set_aside(out, src.stem)
+    if out.exists():
+        keep_old(out, src.stem, {a.provider, used})
     save_json(out, doc)
     for n in problems:
         # the same long words on the same times: the local run has just named them, once is enough (the note came twice)

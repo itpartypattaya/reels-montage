@@ -17,6 +17,7 @@ import json, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from passport import picture_of
 from reels_common import FACE_MARGIN, SUB_BAND, UI_SAFE, load_defaults, probe, run, warn
 
 W, H = 1080, 1920
@@ -32,6 +33,9 @@ def layout(settings=None, doc=None):
     L.setdefault("face_margin", FACE_MARGIN)
     L.setdefault("edge_margin", 60)
     L.setdefault("slots", ["top-left", "top-right", "top-center", "mid-left", "mid-right", "low-left", "low-right"])
+    bt = (settings or {}).get("brand_tone") or {}
+    top = (bt.get("memes") or {}).get("size_max")  # the brand's own ceiling, in pixels (vp_scenes.tone_issues checks by it)
+    L["brand_max"] = L["sizes"].get(top) if not (settings or {}).get("tone_override") else None
     L["size"] = (settings or {}).get("meme_size") or (doc.get("settings") or {}).get("meme_size") or "m"
     return L
 
@@ -98,7 +102,7 @@ def choose(L, aspect, faces, keep, size=None, slot=None):
     for sz in order[start:]:
         side = L["sizes"][sz]
         if aspect < 0.6 or aspect > 1.67:  # a narrow or wide meme with the same long side comes out tiny
-            side = min(L["max_side"], round(side * 1.3))
+            side = max(side, min(L["max_side"], L.get("brand_max") or L["max_side"], round(side * 1.3)))
         w, h = fit(aspect, side)
         forced = slot not in (None, "", "auto")
         slots = [slot] if forced else list(L["slots"])
@@ -114,7 +118,7 @@ def choose(L, aspect, faces, keep, size=None, slot=None):
 
 
 def frames(edit, t0, t1, outdir):
-    src = Path(edit) / "final.mp4"
+    src = picture_of(edit, "so there are no faces to keep a meme off")
     outdir.mkdir(parents=True, exist_ok=True)
     paths = []
     for k, t in enumerate((t0 + 0.05, (t0 + t1) / 2, max(t0, t1 - 0.05))):

@@ -12,6 +12,7 @@ anywhere in the public repository (every tracked file's name and content, plugin
 people, private paths.
 """
 import argparse
+import ast
 import json
 import re
 import subprocess
@@ -32,6 +33,22 @@ CORE_NETWORK = re.compile(
     r"|[\"'](?:ssh|scp|curl|wget)[\"']",
     re.M,
 )
+NETWORK_MODULES = {"requests", "urllib", "httpx", "aiohttp", "socket", "ftplib", "smtplib", "paramiko", "http.client"}
+
+
+def network_import(text):
+    """(line, module) of the first network import of a Python file, in any form: `import json, requests` and
+    `from http import client` too, which a search at the start of a line misses."""
+    for node in ast.walk(ast.parse(text)):
+        names = ([a.name for a in node.names] if isinstance(node, ast.Import) else
+                 [node.module, *(f"{node.module}.{a.name}" for a in node.names)]
+                 if isinstance(node, ast.ImportFrom) and node.module and not node.level else [])
+        for n in names:
+            if n in NETWORK_MODULES or n.split(".")[0] in NETWORK_MODULES or n.startswith("http.client."):
+                return node.lineno, n
+    return None
+
+
 MAX_TEXT = 256 * 1024
 MAX_FILES = 512
 CORE_FORBIDDEN = re.compile(
@@ -197,7 +214,11 @@ def check_plugin(pdir, private_terms):
         size = len(raw.replace(b"\r\n", b"\n"))  # as the repository stores it: a Windows checkout adds CRs
         if size > MAX_TEXT:
             warnings.append(f"{rel}: {size} bytes > 256 KiB (held for review)")
-        text = f.read_text(encoding="utf-8")
+        try:
+            text = f.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            errors.append(f"{rel}: not UTF-8 text")
+            continue
         if ext == ".json":
             try:
                 json.loads(text)
@@ -266,6 +287,14 @@ def check_plugin(pdir, private_terms):
             if n:
                 line = text[: n.start()].count("\n") + 1
                 errors.append(f"{rel}:{line}: network access in the core: {n.group(0).strip()!r}")
+            elif ext == ".py":
+                try:
+                    hit = network_import(text)
+                except SyntaxError as e:
+                    errors.append(f"{rel}:{e.lineno}: not valid Python: {e.msg}")
+                else:
+                    if hit:
+                        errors.append(f"{rel}:{hit[0]}: network access in the core: imports {hit[1]}")
         scan = text.lower().replace(public_email, "") if public_email else text.lower()
         for term in private_terms:
             if term.lower() in scan:
@@ -327,7 +356,8 @@ def main():
     args = ap.parse_args()
     terms = []
     if args.private_terms:
-        terms = [t.strip() for t in args.private_terms.read_text(encoding="utf-8").splitlines() if t.strip() and not t.startswith("#")]
+        terms = [t.strip() for t in args.private_terms.read_text(encoding="utf-8-sig").splitlines()
+                 if t.strip() and not t.strip().startswith("#")]
     for pdir in sorted(p for p in PLUGINS.iterdir() if p.is_dir()):
         check_plugin(pdir, terms)
     if terms:

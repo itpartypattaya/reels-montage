@@ -128,16 +128,51 @@ def phrases_of(cap, keep_words=False):
     return out
 
 
+def pair_up(new, was):
+    """The phrases with the same words, now and in the earlier list -> [(phrase, its earlier entry or None)], for the
+    phrases that have an earlier entry at all. As many as before: one each, in order. One of them was cut out or added:
+    when their translations differ, only the speaker tells whose is whose ("I was ready" by a man and by a woman); a
+    phrase it does not settle is translated again, it does not take another line's words (review 2026-12-19)."""
+    if not was:
+        return []
+    count = lambda xs, get: {s: [x for x in xs if get(x) == s] for s in {get(x) for x in xs}}  # noqa: E731
+    a, b = count(new, lambda p: p.get("speaker")), count(was, lambda o: o[3])
+    if len(new) == len(was) and {s: len(v) for s, v in a.items()} != {s: len(v) for s, v in b.items()}:
+        return list(zip(new, was))  # the speaker labels were corrected, the lines are the same
+    out = []
+    for who, ps in a.items():
+        mine = b.get(who) or (was if len(b) == 1 else [])
+        same = len({o[1] for o in mine}) <= 1
+        if len(ps) == len(mine):
+            out += zip(ps, mine)
+        elif same and mine:
+            out += [(p, mine[min(k, len(mine) - 1)]) for k, p in enumerate(ps)]
+        elif len({o[1] for o in was}) == 1:
+            out += [(p, was[0]) for p in ps]
+        else:
+            out += [(p, None) for p in ps]
+    return out
+
+
 def take_translations(ps, old):
     """The translations of an earlier phrase list (old: [{src, text}] in order) for the phrases ps, matched by their
     words in order (the same phrase said twice may be translated twice differently: one each). A phrase that is
     several old ones joined (the short-phrase rule, a re-cut) gets their translations joined, when all have one."""
-    pool = [[str(p.get("src", "")), str(p.get("text") or "").strip(), False] for p in old]
+    pool = [[str(p.get("src", "")), str(p.get("text") or "").strip(), False, p.get("speaker")] for p in old]
+    exact = {}
     for p in ps:
-        hit = next((o for o in pool if not o[2] and o[0] == p["src"]), None)
-        if hit:
-            hit[2] = True
-            p["text"] = hit[1]
+        exact.setdefault(p["src"], []).append(p)
+    for src, new in exact.items():
+        was = [o for o in pool if o[0] == src]
+        for p, o in pair_up(new, was):
+            p["text"] = o[1] if o else ""
+            if o:
+                o[2] = True
+        if len(new) < len(was) and was:  # fewer of them now: what is left over belongs to no other phrase
+            for o in was:
+                o[2] = True
+    for p in ps:
+        if "text" in p:
             continue
         p["text"] = ""
         for i in range(len(pool)):
@@ -217,7 +252,7 @@ def check(e, f, cap):
     errs, warns = [], []
     ps = take_translations(phrases_of(cap), doc.get("phrases", []))
     for k, p in enumerate(ps):
-        t = p["text"].replace("|", "")
+        t = plain(p["text"]).strip()  # "| |" holds no word: not a translation
         if not t:
             errs.append(f"{p['id']} is not translated: {p['src']}" + ("" if doc.get("captions") == fingerprint(cap) else
                         f" (the rough cut changed: subs.py phrases {e} --lang {doc.get('lang')} lists what to translate)"))
@@ -301,15 +336,17 @@ def srt_time(t):
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
-def two_lines(t, width=WIDTH):
+def two_lines(t, width=WIDTH, units_=None):
     """A subtitle in at most two lines of `width`: the most even split that fits, rather after a comma, a colon or a
     sentence end; never after a short function word or a number torn from its word (reels_common.no_break, the same
-    rules as glue() on the cards). T3: lines of 54-59 characters and "more than five / years"."""
-    if len(t) <= width or " " not in t:
+    rules as glue() on the cards). T3: lines of 54-59 characters and "more than five / years". units_: the words
+    themselves, for a script written without spaces (Chinese, Thai): their "|" boundaries are where a line may break."""
+    parts, best = units_ or [{"text": w, "glue": False} for w in t.split()], None
+    if len(t) <= width or len(parts) < 2:
         return [t]
-    wlist, best = t.split(), None
-    for k in range(1, len(wlist)):
-        l1, l2 = " ".join(wlist[:k]), " ".join(wlist[k:])
+    wlist = [u["text"] for u in parts]
+    for k in range(1, len(parts)):
+        l1, l2 = joined(parts[:k]), joined(parts[k:])
         over = max(0, len(l1) - width) + max(0, len(l2) - width)
         # rather after punctuation, or before a conjunction or a preposition (a new clause starts there)
         bonus = 8 if l1[-1] in ",;:.!?…" else 4 if bare(wlist[k]) in SHORT_WORDS else 0
@@ -319,8 +356,8 @@ def two_lines(t, width=WIDTH):
     return best[1]
 
 
-def fits(t, width=WIDTH):
-    return all(len(x) <= width for x in two_lines(t, width))
+def fits(units_, width=WIDTH):
+    return all(len(x) <= width for x in two_lines(joined(units_), width, units_))
 
 
 def joined(units_):
@@ -332,8 +369,7 @@ def pieces(units_, width=WIDTH):
     (a sentence end, then a colon, a semicolon or a dash, then a comma) where both halves fit and neither is a scrap
     of a few characters; the most even such split; never inside what glue() keeps together, nor inside a cut.json
     "keep" group unless the group alone does not fit."""
-    t = joined(units_)
-    if len(units_) < 2 or fits(t, width) or " " not in t:
+    if len(units_) < 2 or fits(units_, width):
         return [units_]
     best = None
     for k in range(1, len(units_)):
@@ -341,7 +377,7 @@ def pieces(units_, width=WIDTH):
         end = units_[k - 1]["text"].rstrip()[-1:]
         strength = 3 if end in ".!?…" else 2 if end in ";:—–" else 1 if end == "," else 0
         score = (in_keep(units_[k - 1], units_[k]), no_break(units_[k - 1]["text"], units_[k]["text"]),
-                 not (fits(a, width) and fits(b, width)),
+                 not (fits(units_[:k], width) and fits(units_[k:], width)),
                  min(len(a), len(b)) < 16, -strength, abs(len(a) - len(b)))
         if best is None or score < best[0]:
             best = (score, k)
@@ -374,7 +410,7 @@ def cmd_srt(a):
             # held a moment after the last word, like the kit's subtitles; a piece of a long phrase until the next piece
             end = parts[j + 1][0]["start"] if j + 1 < len(parts) else min(nxt, p["end"] + 0.4)
             blocks.append(f"{len(blocks) + 1}\n{srt_time(start)} --> {srt_time(end)}\n"
-                          + "\n".join(two_lines(joined(part))) + "\n")
+                          + "\n".join(two_lines(joined(part), units_=part)) + "\n")
     out.write_text("\n".join(blocks), encoding="utf-8")
     print(f"{out}: {len(blocks)} subtitle(s)")
 

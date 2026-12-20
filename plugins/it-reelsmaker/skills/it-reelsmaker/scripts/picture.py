@@ -53,14 +53,16 @@ without them.
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import VIDEO_EXT, edit_dir, load_json, probe, project_root, save_json, utf8_stdio  # noqa: E402
+from reels_common import ANALYSIS_AF, VIDEO_EXT, edit_dir, load_json, probe, project_root, save_json, utf8_stdio  # noqa: E402
 
-ALGO = 4          # the measurement's version: a new one measures every clip again
+ALGO = 5          # the measurement's version: a new one measures every clip again
 SIZE = 480        # px: the long side of the analysed frame
 FPS = 15          # analysed frames a second
 FACE_STEP = 0.5   # s between the face samples
@@ -258,7 +260,10 @@ def measure_picture(path, a, b, w, h, fps=FPS, faces=True):
     pre, dur = window_args(a, b)
     cmd = ["ffmpeg", "-v", "error", "-nostdin", *pre, "-i", str(path), *dur, "-map", "0:v:0", "-an", "-sn", "-dn",
            "-vf", f"fps={fps},scale={w}:{h}:flags=area,format=bgr24", "-f", "rawvideo", "pipe:1"]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # the errors go to a file: a damaged clip prints more of them than a pipe holds, and ffmpeg would wait for a reader
+    # while this loop waits for its frames
+    errf = tempfile.TemporaryFile()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errf)
     n = w * h * 3
     sh, cam = Shifts(w, h), BlockShifts(w, h)
     cols = {k: [] for k in ("t", "mean", "lo", "hi", "diff", "hist", "corr", "dx", "dy", "ok", "wx", "wy",
@@ -302,8 +307,10 @@ def measure_picture(path, a, b, w, h, fps=FPS, faces=True):
             prev_g, prev_h, prev_c, k = g, hist, c, k + 1
     finally:
         proc.stdout.close()
-        err = proc.stderr.read().decode("utf-8", "replace")
         proc.wait()
+        errf.seek(0)
+        err = errf.read().decode("utf-8", "replace")
+        errf.close()
     if proc.returncode != 0 and not cols["t"]:
         sys.exit(f"ffmpeg could not decode {path}: {err.strip()[-300:]}")
     fdata = {"step": FACE_STEP, "frame": [w, h], "samples": fsamples} if det is not None else None
@@ -316,8 +323,8 @@ def measure_sound(path, a, b):
     measured alone (its own noise floor)."""
     import numpy as np
     pre, dur = window_args(a, b)
-    proc = subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", *pre, "-i", str(path), *dur, "-vn", "-ac", "1", "-ar",
-                             str(SR), "-f", "s16le", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", *pre, "-i", str(path), *dur, "-vn", "-ac", "1", "-af",
+                             ANALYSIS_AF, "-f", "s16le", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     nfft, hop = 400, SR // 100
     win = np.hanning(nfft).astype(np.float32)
     fr = np.fft.rfftfreq(nfft, 1.0 / SR)
@@ -706,7 +713,12 @@ def sound_hints(snd, facing=()):
 
 def candidates(m):
     """-> {"candidates", "unassessed", "faces"} of one measurement; every candidate "unchecked"."""
-    cs, notes = picture_hints(m) if m.get("frames") else ([], [])
+    seen = (m.get("frames") or {}).get("t") or []
+    cs, notes = picture_hints(m) if seen else ([], [])
+    end = seen[-1] + 1 / m["fps"] if seen else m["window"][0]
+    if m.get("frames") and end < m["window"][1] - 1.0:  # a copy cut short, a damaged file, sound longer than the picture
+        notes.append({"what": "picture", "start": round(end, 2), "end": m["window"][1],
+                      "why": "no frames were decoded there: a damaged or cut-off file, or the sound runs on longer"})
     facing, finfo = (), None
     if m.get("faces"):
         fc_, fn, finfo = face_hints(m["faces"], end=m["window"][1])
@@ -787,7 +799,7 @@ def edit_sources(e, project):
             continue
         p = resolve(f, project, e)
         if p.suffix.lower() in VIDEO_EXT and p.is_file():
-            by.setdefault(str(p.resolve()).lower(), (p, []))[1].append(name)
+            by.setdefault(os.path.normcase(p.resolve()), (p, []))[1].append(name)
     return by
 
 
@@ -841,7 +853,7 @@ def cmd_scan(a):
         m, cached = measure(f, window, a.size, FPS, faces=not a.no_faces, sound=not a.no_sound, fresh=a.fresh,
                             project=project)
         res = candidates(m)
-        names = (by.get(str(f.resolve()).lower()) or (None, []))[1]
+        names = (by.get(os.path.normcase(f.resolve())) or (None, []))[1]
         for name in names:
             if shots is not None:
                 to_reel(res["candidates"], shots, name, (cap or {}).get("duration"))
