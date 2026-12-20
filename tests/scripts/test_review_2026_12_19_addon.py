@@ -413,7 +413,7 @@ def test_a_lost_frame_on_the_server_stops_the_cut_out(server, tmp_path):
     line = next((x for x in job.splitlines() if "ls in" in x), "true")  # the check alone: no rembg on the test machine
     run = lambda: subprocess.run(["sh", "-c", line], cwd=tmp_path, capture_output=True, text=True)  # noqa: E731
     r = run()
-    assert r.returncode in server.JOB_ERR and "2 of 3" in r.stderr.replace("  ", " ")
+    assert r.returncode in server.JOB_ERR and "2 of 3" in " ".join(r.stderr.split())  # wc pads its number on macOS
     (tmp_path / "out" / "2.png").write_bytes(b"x")
     assert run().returncode == 0
 
