@@ -103,7 +103,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from level import describe as describe_level, level_audio
 from passport import media_of
 from pic_track import copy_shots, one_mark
-from reels_common import (IMAGE_EXT, brand_file, edit_dir, file_mark, inside, load_config, load_json, probe, project_root, publish, run, safe_slug,
+from reels_common import (PHOTO_EXT, brand_file, edit_dir, file_mark, inside, load_config, load_json, probe, project_root, publish, run, safe_slug,
                           significant, speaker_of, take_words, utf8_stdio, warn)
 
 FADE = 0.03
@@ -463,6 +463,24 @@ def scale_filter(info, mode, name):
     return "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920"
 
 
+def key_lead(path, info, s):
+    """How many seconds before second s a file that has to be opened at a key frame is opened, else 0. ffmpeg seeks an MPEG-TS (a stream,
+    a TV or camcorder recording) to the second itself, wherever the key frames are: nothing before the next one can be
+    decoded, and with rare ones the piece came out empty. Half a second of margin before the key frame."""
+    if s <= 0 or (info or {}).get("format") not in ("mpegts", "mpeg"):
+        return 0.0
+    t0, back = info.get("start") or 0.0, 10.0
+    while back < s:
+        r = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-read_intervals",
+                 f"{t0 + s - back:.6f}%{t0 + s:.6f}", "-of", "json", path])
+        keys = [t for p in json.loads(r.stdout or "{}").get("packets", []) if "K" in p.get("flags", "") and "pts_time" in p
+                and (t := float(p["pts_time"]) - t0) <= s]
+        if keys:
+            return min(s, s - max(keys) + 0.5)
+        back *= 4
+    return s
+
+
 def still_before(path, info, s, step):
     """How many seconds before second s the frame on screen at s begins, when the next one comes later than the first output
     frame (step: its length in source seconds); else 0. A screen recording keeps a frame only when something changed:
@@ -472,6 +490,9 @@ def still_before(path, info, s, step):
     then an older one, and the seek starts earlier than it has to."""
     if s <= 0:
         return 0.0
+    lead = key_lead(path, info, s)
+    if lead:  # the frames from the key frame on are all read, the one on screen at s too
+        return lead
     t0 = info.get("start") or 0.0
     r = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-read_intervals",
              f"{t0 + s:.6f}%{t0 + s + 1:.6f}", "-of", "json", path])
@@ -514,7 +535,7 @@ def to_sdr(path, info):
                  f"the colors of the rough cut are pale, and the white balance and a LUT work on them. Install a full ffmpeg "
                  f"build (one with libzimg), or export the file as SDR, and build again")
         return ""
-    photo = Path(path).suffix.lower() in IMAGE_EXT  # through RGB: zscale refuses an odd width in yuv420p
+    photo = Path(path).suffix.lower() in PHOTO_EXT  # through RGB: zscale refuses an odd width in yuv420p
     # a video of the bt709 matrix with an HDR curve: an extract by an older cut.py, which changed the matrix alone
     matrix = "gbr" if photo else "bt709" if info.get("matrix") == "bt709" else "bt2020nc"
     return (("format=gbrp12le," if photo else "")

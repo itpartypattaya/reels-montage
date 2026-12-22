@@ -51,7 +51,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import failed_render, no_speech, reel_mode
-from reels_common import load_json, local_media_args, project_root, put_in_place
+from reels_common import load_json, local_media_args, packets_end, project_root, put_in_place
 
 TARGET, TP = -14.0, -1.0
 TP_PROC = -1.5   # loudnorm target with headroom for AAC: the encoder adds ~0.2 dB or more to the true peak
@@ -78,7 +78,9 @@ def dur(p, stream="v"):
     out = run(["ffprobe", "-v", "error", "-select_streams", f"{stream}:0", "-show_entries", "stream=duration",
                "-of", "csv=p=0", p]).stdout.strip().strip(",")
     if out == "N/A" or (not out and stream == "v"):
-        out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p]).stdout
+        out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p]).stdout.strip()
+        if out == "N/A" or not out:  # a browser's recording: the length is where its last packet ends
+            out = packets_end(p, f"{stream}:0") or out
     if stream == "a":
         try:
             return float(out)

@@ -77,6 +77,8 @@ def check_ffmpeg():
     add("ffmpeg: libx264", "required", "libx264" in enc, "", "an ffmpeg build with libx264 (the packages above have it)")
     add("ffmpeg: loudnorm, haldclut", "required", "loudnorm" in flt and "haldclut" in flt, "",
         "a full ffmpeg build (the packages above have it)")
+    add("ffmpeg: zscale (HDR video and photos in their own colors)", "optional", " zscale " in flt and " tonemap " in flt, "",
+        "a full ffmpeg build with libzimg; without it export HDR footage as SDR")
     # the option, not the version number (a nightly build says N-117000-g...): frame picks, the cover and the trackers
     # pass -fps_mode, which came in ffmpeg 5.1 (Ubuntu 22.04 has 4.4)
     add("ffmpeg 5.1+ (-fps_mode)", "required", "-fps_mode" in out(["ffmpeg", "-hide_banner", "-h", "full"]),

@@ -259,7 +259,7 @@ turns it upright. The scripts read the tag themselves and use the same upright p
 ffmpeg builds apply the tag and some do not: the scripts ask ffprobe and turn the photo themselves only when ffmpeg
 will not. `roi` and `focus` are always given on the upright photo, as it looks on the sheet. HEIC and HEIF (an iPhone's
 default) are read through an upright JPEG the scripts make once in `_footage_index/heic/` (ffmpeg 7.1 or newer joins
-the photo's tiles and turns it); a scene given a HEIC gets that JPEG. An older ffmpeg, or a photo cut off mid-copy, is
+the photo's tiles and turns it); a scene given a HEIC gets that JPEG, and an HDR one (HLG or PQ) is converted to ordinary colors in it. An older ffmpeg, or a photo cut off mid-copy, is
 a stop with the photo's name: export it as JPEG (iPhone: Settings -> Camera -> Formats -> Most Compatible, or share as
 JPEG).
 

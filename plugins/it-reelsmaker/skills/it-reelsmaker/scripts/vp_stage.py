@@ -1,9 +1,9 @@
 """The visual plan's stage command: the plan and the brand become the props of the Remotion project. Part of visual_plan.py, with no command line
 of its own: the other scripts take these names from visual_plan."""
-import filecmp, shutil, sys
+import filecmp, os, sys
 from pathlib import Path
 
-from reels_common import (at_home, project_of, CORNER_BOX, FRAMED_RADIUS, FRAMED_SUB_GAP, SUB_BLOCK_H, UI_SAFE, edit_dir, framed_at,
+from reels_common import (at_home, project_of, CORNER_BOX, FRAMED_RADIUS, FRAMED_SUB_GAP, SUB_BLOCK_H, UI_SAFE, copy_over, edit_dir, framed_at,
                           framed_source, framed_sub_area, inside, load_json, project_root, put_in_place, safe_slug, save_json, ui_safe, voice_mode, warn)
 from vp_core import (END_CARD_S, editing_plan, finish_of, jround, load_plan, no_footage, plan_path)
 from vp_camera import (camera_shots, subtitle_top, subtitles_in)
@@ -22,7 +22,9 @@ def refresh(src, dst):
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(f"{dst.stem}.new{dst.suffix}")
     try:
-        shutil.copy2(src, tmp)
+        copy_over(src, tmp)
+        if there:
+            os.chmod(dst, 0o644)  # a read-only copy of an earlier version cannot be replaced on Windows
         put_in_place(tmp, dst)
     finally:
         tmp.unlink(missing_ok=True)

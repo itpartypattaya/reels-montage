@@ -36,10 +36,10 @@ def _nals(annexb):
     return out
 
 
-def _hvcc(params):
-    """An hvcC box from the VPS, SPS and PPS (Main profile, 8 bits, 4:2:0)."""
-    head = bytes([1, 0x01]) + struct.pack(">I", 0x60000000) + bytes([0x90, 0, 0, 0, 0, 0]) + bytes([93])
-    head += struct.pack(">H", 0xF000) + bytes([0xFC, 0xFD, 0xF8, 0xF8]) + struct.pack(">H", 0) + bytes([0x0F])
+def _hvcc(params, deep=False):
+    """An hvcC box from the VPS, SPS and PPS (Main profile, 8 bits, 4:2:0; deep: Main 10, 10 bits)."""
+    head = bytes([1, 0x02 if deep else 0x01]) + struct.pack(">I", 0x20000000 if deep else 0x60000000) + bytes([0x90, 0, 0, 0, 0, 0]) + bytes([93])
+    head += struct.pack(">H", 0xF000) + bytes([0xFC, 0xFD, 0xFA, 0xFA] if deep else [0xFC, 0xFD, 0xF8, 0xF8]) + struct.pack(">H", 0) + bytes([0x0F])
     arrays = b""
     for nal in params:
         typ = (nal[0] >> 1) & 0x3F
@@ -47,15 +47,22 @@ def _hvcc(params):
     return _box(b"hvcC", head + bytes([len(params)]) + arrays)
 
 
-def make_heic(path, tiles, tile_w, tile_h, rotation=0):
+HDR = {"hlg": "arib-std-b67", "pq": "smpte2084"}
+
+
+def make_heic(path, tiles, tile_w, tile_h, rotation=0, hdr=None):
     """tiles: colors of the tiles, left to right in one row, as stored; rotation: irot, anticlockwise quarter turns
-    (an iPhone photo taken upright is stored on its side with 3). Returns the path."""
+    (an iPhone photo taken upright is stored on its side with 3). hdr: "hlg" or "pq", a camera's 10-bit photo (bt2020, white at
+    203 nits). Returns the path."""
     tmp = Path(tempfile.mkdtemp(prefix="heif-"))
     datas, params = [], None
     for j, color in enumerate(tiles):
         raw = tmp / f"t{j}.hevc"
-        ffmpeg("-f", "lavfi", "-i", f"color=c={color}:size={tile_w}x{tile_h}:rate=1:duration=1", "-frames:v", "1",
-               "-c:v", "libx265", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error:keyint=1:annexb=1",
+        more = (["-vf", "format=gbrp,setparams=colorspace=gbr:color_primaries=bt709:color_trc=bt709:range=pc,format=gbrpf32le,"
+                        f"zscale=t=linear:npl=203,zscale=p=bt2020:t={HDR[hdr]}:m=2020_ncl:r=tv:npl=203,format=yuv420p10le"] if hdr else [])
+        mark = f":colorprim=bt2020:transfer={HDR[hdr]}:colormatrix=bt2020nc:range=limited:crf=4" if hdr else ""
+        ffmpeg("-f", "lavfi", "-i", f"color=c={color}:size={tile_w}x{tile_h}:rate=1:duration=1", "-frames:v", "1", *more,
+               "-c:v", "libx265", "-pix_fmt", "yuv420p10le" if hdr else "yuv420p", "-x265-params", "log-level=error:keyint=1:annexb=1" + mark,
                "-f", "hevc", raw)
         nals = _nals(raw.read_bytes())
         ps = [x for x in nals if ((x[0] >> 1) & 0x3F) in (32, 33, 34)]
@@ -79,7 +86,7 @@ def make_heic(path, tiles, tile_w, tile_h, rotation=0):
         iinf = _full(b"iinf", 0, 0, struct.pack(">H", len(infe)) + b"".join(infe))
         dimg = _box(b"dimg", struct.pack(">HH", GRID, cols) + b"".join(struct.pack(">H", i) for i in ids))
         iref = _full(b"iref", 0, 0, dimg)
-        ipco = _box(b"ipco", _hvcc(params) + _full(b"ispe", 0, 0, struct.pack(">II", tile_w, tile_h))
+        ipco = _box(b"ipco", _hvcc(params, bool(hdr)) + _full(b"ispe", 0, 0, struct.pack(">II", tile_w, tile_h))
                     + _full(b"ispe", 0, 0, struct.pack(">II", out_w, out_h)) + _box(b"irot", bytes([rotation & 3])))
         assoc = [struct.pack(">HB", GRID, 2) + bytes([3, 0x80 | 4])]  # the grid: its size, its rotation (essential)
         assoc += [struct.pack(">HB", i, 2) + bytes([0x80 | 1, 2]) for i in ids]  # a tile: hvcC, its size
