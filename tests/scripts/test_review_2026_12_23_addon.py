@@ -69,7 +69,8 @@ def test_a_request_that_never_left_does_not_block_the_inserts(paid, monkeypatch,
 @pytest.mark.parametrize("ex", [
     TimeoutError("timed out"), ConnectionResetError("reset"), ConnectionRefusedError("refused while reading the answer"),
     http.client.RemoteDisconnected("closed without response"), urllib.error.URLError(TimeoutError("timed out")),
-    urllib.error.URLError(ConnectionResetError("reset")), urllib.error.HTTPError("https://queue.fal.run/x", 502, "Bad Gateway", {}, None)])
+    urllib.error.URLError(ConnectionResetError("reset")), urllib.error.HTTPError("https://queue.fal.run/x", 502, "Bad Gateway", {}, None)],
+    ids=lambda ex: type(ex).__name__)  # pytest asks the error for a name, and Python 3.9 stops on an HTTPError without a body
 def test_a_request_that_may_have_arrived_stays_maybe_paid(paid, monkeypatch, ex):
     gen, plan, run = paid
     calls = []

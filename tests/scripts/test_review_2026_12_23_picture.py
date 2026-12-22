@@ -30,11 +30,15 @@ def phone(path, kind="sdr", rate=30):
     return path
 
 
-def colors(f, t=0.2):
-    """The middle of each patch as a player shows it by the file's own marks."""
-    r = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", str(f), "-frames:v", "1", "-vf",
-                        "crop=iw:ih/4,scale=9:1:flags=area,format=rgb24", "-f", "rawvideo", "-"], capture_output=True, check=True)
-    return [tuple(r.stdout[k * 9 + 3:k * 9 + 6]) for k in range(3)]
+def colors(f, t=0.2, y=None):
+    """The middle of each patch (at height y, else the middle) as a player shows it by the file's own marks. Single pixels of the
+    whole frame: ffmpeg before 7 shifts the colors of a frame shrunk to a few pixels (red 191 for 204), whatever is in it."""
+    v = probe_streams(f)["video"]
+    w, h = v["width"], v["height"]
+    r = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", str(f), "-frames:v", "1", "-vf", "format=rgb24",
+                        "-f", "rawvideo", "-"], capture_output=True, check=True)
+    row = (h // 2 if y is None else y) * w
+    return [tuple(r.stdout[(row + w * (2 * k + 1) // 6) * 3:][:3]) for k in range(3)]
 
 
 def marks(f):
@@ -266,7 +270,8 @@ def test_a_screen_recording_in_the_picture_block_shows_each_frame_at_its_time(pr
 def test_a_file_whose_clock_does_not_start_at_zero(tmp_path):
     # a piece of a longer recording begins at 1.4 s of its own clock: the frame on screen is looked for on that clock
     import footage
-    f = recording(tmp_path / "a.mkv", "-output_ts_offset", "1.4")
+    # without sound: ffmpeg before 9 starts the sound 23 ms before the picture, and the file's seconds count from there
+    f = recording(tmp_path / "a.mkv", "-an", "-output_ts_offset", "1.4")
     assert float(probe_streams(f)["video"]["start_time"]) > 1
     footage.prepare(f, tmp_path / "o.mp4", 0.6, 2.3)
     assert screen(tmp_path / "o.mp4") == "." * 6 + "#" * 12

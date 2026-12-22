@@ -10,7 +10,7 @@ from test_mascot import mascot_project, validate as check
 from test_plan import load_plan
 from test_review_2026_12_23 import read, talk
 from test_review_2026_12_23_brand_series import WHITE, logos, new_brand, picture, srt
-from test_review_2026_12_23_picture import alike, broll, marks, needs_zscale, new_clip, phone, recording, screen, search, simple_cut
+from test_review_2026_12_23_picture import alike, broll, colors, marks, needs_zscale, new_clip, phone, recording, screen, search, simple_cut
 from test_review_2026_12_23_plan import overlay, vp
 from test_review_2026_12_23_third import music
 
@@ -81,13 +81,6 @@ def test_a_logo_put_in_its_role_leaves_the_spare_name(project):
 
 # --- the reading by a third model ----------------------------------------------------------------------------------------
 
-def strip(f, y, t=0.1):
-    """The colors of a 100 px strip of the frame at height y, as a player shows them."""
-    r = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", str(f), "-frames:v", "1", "-vf",
-                        f"crop=iw:100:0:{y},scale=9:1:flags=area,format=rgb24", "-f", "rawvideo", "-"], capture_output=True, check=True)
-    return [tuple(r.stdout[k * 9 + 3:k * 9 + 6]) for k in range(3)]
-
-
 @needs_ffmpeg
 @needs_zscale
 @pytest.mark.parametrize("kw", [{"fit": "contain"}, {"fit": "contain", "strict": True, "move": "none"},
@@ -103,9 +96,11 @@ def test_a_wide_hdr_clip_moves_and_stands_on_its_own_colors(project, kw):
         out = project / f"{kind}-shot.mp4"
         footage.prepare(wide, out, 0.3, 0.2, **kw)
         assert marks(out) == {"bt709"} or kind == "sdr"
-        got[kind] = strip(out, 910), strip(out, 200)
+        got[kind] = colors(out, 0.1), colors(out, 0.1, y=200)
     alike(got["hlg"][0], got["sdr"][0])
-    assert all(abs(a - b) <= 20 for g, w in zip(got["hlg"][1], got["sdr"][1]) for a, b in zip(g, w)), got
+    # the backdrop is as much darker than the white of its own clip (HDR white itself is a little below the SDR one)
+    dark = {k: max(back[1]) / max(front[1]) for k, (front, back) in got.items()}
+    assert dark["hlg"] == pytest.approx(dark["sdr"], abs=0.03), got
 
 
 @needs_ffmpeg
