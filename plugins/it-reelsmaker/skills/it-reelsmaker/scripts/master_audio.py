@@ -534,8 +534,9 @@ def no_speech_music(a, D):
     -> True: music made in code (no fades of the master), None: a plain track, no music, or no folder, False: refused."""
     # a cover can lie in any folder: only a reel's own names the reel; else it is the one this render was made for
     named = [d for d in video_dirs(a) if any((d / f).is_file() for f in ("reel.json", "visual_plan.json", "captions.json", "cut.json"))]
-    made = reels_of(a.input)
-    dirs = named or (made if len(made) == 1 else [])  # two reels name this file: whose it is, is not known
+    dirs = named or reels_of(a.input)
+    if not named and len(dirs) > 1:  # two reels name this file: whose it is, is not known
+        dirs = []
     silent = next((x for x in dirs if no_speech(x)), None)
     if not dirs:
         return None
