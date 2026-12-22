@@ -2,6 +2,17 @@
 
 What changed in IT Reelsmaker Online. The newest version is on top.
 
+## 1.8.2
+
+- **Money.** Without the internet an order is no longer marked “maybe paid”: nothing was sent, and the same command works when the
+  connection is back. An order never follows the service to another address, so it is not sent twice. The number of a paid order is
+  shown and kept even when the plan cannot be written or the answer lacks its addresses.
+- **Paid clips.** A web page, an error text or an empty file that arrives instead of a Magnific clip is not kept as the clip; the paid
+  link stays, and picking the clip again is free.
+- **Transcripts.** Another cloud transcript does not replace the one you corrected by hand: it is set aside with a warning.
+- **Translation.** An answer cut off halfway keeps the phrases that arrived whole, and the next run asks only for the rest.
+- **Cut-out on a server** works with rembg installed for one user, and a server without Pillow is named before the frames are sent.
+
 ## 1.8.1
 
 - **Money.** A declined insert is not sent to paid generation. An old clip with the insert's name no longer closes a paid job

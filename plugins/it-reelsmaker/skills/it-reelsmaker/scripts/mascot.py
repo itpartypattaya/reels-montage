@@ -322,7 +322,7 @@ def parse_speaks(v):
 
 
 def cmd_plan(a):
-    from vp_core import editing_plan, ensure_plan, resolve_at
+    from vp_core import editing_plan, ensure_plan, resolve_at, word_pin
     e = edit_dir(a.edit)
     ensure_plan(e)
     cap = load_json(e / "captions.json", {}) or {}
@@ -335,9 +335,11 @@ def cmd_plan(a):
             sys.exit(f"--pose {p}: unknown pose {pose!r} (the dictionary: {', '.join(vm.POSES)})")
         adds.append((at, pose))
     with editing_plan(e) as plan:
+        # its box of the last stage frees up: the checks count the mascot itself where it stands now, and stage writes the new box; a
+        # meme on the place it left was refused, and so was the stage that would have freed it (review 2026-12-22)
+        plan["keep_clear"] = [k for k in plan.get("keep_clear", []) if not k.get("mascot")]
         if a.off:
             plan.pop("mascot", None)
-            plan["keep_clear"] = [k for k in plan.get("keep_clear", []) if not k.get("mascot")]  # its box frees up
             print("mascot: off (taken out of the plan)")
             return
         m = plan.setdefault("mascot", {"x": None, "y": None, "scale": None, "facing": 1, "from": 0.0, "to": None,
@@ -346,7 +348,7 @@ def cmd_plan(a):
             m["track"] = []
         for at, pose in adds:
             t = round(resolve_at(at, plan, cap), 3)
-            m["track"] = [x for x in m["track"] if str(x.get("at")) != at] + [{"at": at, "t": t, "pose": pose}]
+            m["track"] = [x for x in m["track"] if str(x.get("at")) != at] + [{"at": at, "t": t, "pose": pose, **word_pin(at, plan, cap)}]
         m["track"].sort(key=lambda x: float(x.get("t") or 0))
         for k in ("from", "to"):
             if getattr(a, k.replace("from", "start")) is not None:

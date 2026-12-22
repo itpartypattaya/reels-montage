@@ -219,6 +219,13 @@ def _script(e):
             _mark(doc, "timing").get("blocks")]
 
 
+def _seen(x):
+    """The plan without the words' seconds of the recording ("at_src"): validate writes them for the next re-cut, no frame shows them."""
+    if isinstance(x, dict):
+        return {k: _seen(v) for k, v in x.items() if k != "at_src"}
+    return [_seen(v) for v in x] if isinstance(x, list) else x
+
+
 def staged_parts(e, lang):
     """What a stage of edit/<id> with subtitles in lang would be made from now: {part: fingerprint} (PARTS). Left out on
     purpose: what stage writes itself (finish, the subtitle band, the scenes' zones), an accepted defect, a measured motion."""
@@ -242,7 +249,7 @@ def staged_parts(e, lang):
     subtitled = used and m.planned != "silent"
     return {"lang": lang if subtitled and lang else None,
             "script": _hash(_script(e)) if m.planned == "silent" else None,
-            "plan": _hash([m.planned, plan.get("duration"), own, plan.get("mascot"), plan.get("hide_subtitles"), matte,
+            "plan": _hash([m.planned, plan.get("duration"), _seen(own), _seen(plan.get("mascot")), plan.get("hide_subtitles"), matte,
                            _anchors(timed, plan, cap)]),
             "files": _hash({f: file_mark(e / f) for f in files}),
             "captions": _hash({k: cap.get(k) for k in CAPTIONS_LOOK}) if used else None,
@@ -515,6 +522,8 @@ def chain(e):
         again = f" --out {_q(Path(str(rec['out'])).as_posix())}" if rec.get("out") else ""
         if stage_state(e, props)[0] == "stale":
             first = stage_command(e, props) + ", then "
+    if rec.get("comp") not in (None, "ReelKit"):  # a composition of the reel's own: the kit's plain one was drawn over it
+        version = f" --comp {_q(str(rec['comp']))}{version}"
     out.append(("render", rs, why, f"{first}check.py {ed}{version}, then kit.py render {ed}{version}{again}"))
     cover = e / "cover.jpg"
     old = cover.is_file() and _older(cover, e / "render.json")
@@ -539,13 +548,16 @@ def main():
     m = reel_mode(e)
     print(f"{e.name}: cut: {KINDS[m.cut]}; plan: {PLANS.get(m.planned, m.planned)}; the viewer hears: "
           + (m.heard.name if m.heard else "no sound of a cut") + ("" if m.speech else ", no speech"))
-    todo = None
+    todo = maybe = None
     for step, state, why, cmd in chain(e):
         print(f"  {step:<20} {SAYS[state]:<12} {why or ''}".rstrip())
         if todo is None and (state in ("stale", "failed", "missing") or state is None and step not in OPTIONAL):
             todo = cmd if step != "plan" or not m.conflict else m.conflict
         elif todo is None and state == "partial":
             todo = f"{why}. Look it through; fine as it is: the cover and the master"
+        elif maybe is None and state == "older" and step not in OPTIONAL:
+            maybe = f"{cmd} ({step}: maybe stale, {why}); if it already shows that, the master"
+    todo = todo or maybe
     print(f"next: {todo}" if todo else "next: nothing is stale; the master is made from the render and the cover (master_audio.py)")
 
 

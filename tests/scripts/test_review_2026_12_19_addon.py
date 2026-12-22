@@ -161,6 +161,7 @@ def test_a_stock_clip_is_saved_only_in_its_folder(online, tmp_path, monkeypatch)
 
 def test_a_dropped_magnific_download_does_not_ask_for_a_second_paid_link(online, tmp_path, monkeypatch):
     import stock
+    clip = b"\x00\x00\x00\x18ftypmp42clip"  # an MP4's first bytes: a plain text is refused as an error page
     asked, tries = [], [ConnectionResetError("cut"), None]
     monkeypatch.setattr(stock, "http_json", lambda url, **k: asked.append(url) or {"data": {"url": "https://cdn.test/a.mp4"}})
 
@@ -169,15 +170,15 @@ def test_a_dropped_magnific_download_does_not_ask_for_a_second_paid_link(online,
         if ex:
             raise ex
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"clip")
+        dest.write_bytes(clip)
         return dest
     monkeypatch.setattr(stock, "download", download)
     p = next(x for x in stock.PROVIDERS if x.name == "magnific")
     c = {"provider": "magnific", "id": "77"}
     with pytest.raises(ConnectionResetError):
         p.fetch(c, tmp_path / "raw")
-    assert p.fetch(c, tmp_path / "raw").read_bytes() == b"clip"
-    assert p.fetch(c, tmp_path / "raw").read_bytes() == b"clip"  # and a third pick takes the file that is here
+    assert p.fetch(c, tmp_path / "raw").read_bytes() == clip
+    assert p.fetch(c, tmp_path / "raw").read_bytes() == clip  # and a third pick takes the file that is here
     assert len(asked) == 1
 
 

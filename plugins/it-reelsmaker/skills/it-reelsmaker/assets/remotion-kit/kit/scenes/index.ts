@@ -2,7 +2,7 @@
 // your own Reel<id>.tsx can import individual scenes the same way as BrollLayer/MemeLayer.
 export * from "./types";
 export * from "./tones";
-export { SAFE_ZONE, FULL_RECT, SceneLayer, effectiveMode, playableScenes, sceneActivity, sceneHideIntervals, sceneStage, speakerRectAt, speakerTarget } from "./SceneLayer";
+export { SAFE_ZONE, FULL_RECT, SceneLayer, effectiveMode, lightField, playableScenes, sceneActivity, sceneHideIntervals, sceneStage, speakerRectAt, speakerTarget } from "./SceneLayer";
 export type { SceneFrameBox, SpeakerRect } from "./SceneLayer";
 export { Brackets, Label, TextBlock, contrast, fmtNumber, surfaces, wordTimes } from "./parts";
 export { Hook } from "./Hook";

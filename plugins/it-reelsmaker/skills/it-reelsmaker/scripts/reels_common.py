@@ -252,6 +252,10 @@ def _settings_file(start):
     return None
 
 
+def has_reels(p):
+    return (p / "edit").is_dir() or (p / "brands").is_dir()
+
+
 def project_root(start=None):
     """The editing project folder: project_root from it-reelsmaker.json in the current folder or above; else the
     nearest folder upwards with edit/ or brands/; else the current folder."""
@@ -260,9 +264,16 @@ def project_root(start=None):
     if f:
         root = (load_json(f, {}) or {}).get("project_root")
         if root and not str(root).startswith("${"):
-            return (f.parent / root).resolve()
+            to = (f.parent / root).resolve()
+            if to == f.parent or not has_reels(f.parent):
+                return to
+            # the file lies in a project of its own: the folder was copied or renamed after the full path was written, and the
+            # work went into the old one without a word (review 2026-12-22)
+            warn_once(f"{f}: project_root points to {to}, but this folder is a project itself (edit/ or brands/): working here. "
+                      f"Set project_root to \".\" there")
+            return f.parent
     for q in [p, *p.parents]:
-        if (q / "edit").is_dir() or (q / "brands").is_dir():
+        if has_reels(q):
             return q
     return p
 
@@ -290,9 +301,17 @@ def at_home(e):
 
 
 def project_settings(project=None):
-    """it-reelsmaker.json of the project ({} if there is none)."""
-    project = project or project_root()
-    return load_json(Path(project) / SETTINGS_FILE, {}) or {}
+    """it-reelsmaker.json of the project ({} if there is none), over the one in the folder Claude is opened in that points to this
+    project: its remotion_dir and assets_dir were not read (review 2026-12-22). Relative paths are the project folder's."""
+    project = Path(project or project_root()).resolve()
+    outer = {}
+    for q in dict.fromkeys(q for p in (Path.cwd(), project) for q in [p, *p.parents]):
+        doc = (load_json(q / SETTINGS_FILE, {}) or {}) if q != project and (q / SETTINGS_FILE).is_file() else {}
+        root = doc.pop("project_root", None)
+        if root and not str(root).startswith("${") and not has_reels(q) and (q / root).resolve() == project:
+            outer = doc
+            break
+    return {**outer, **(load_json(project / SETTINGS_FILE, {}) or {})}
 
 
 def library_dirs(project, s):
@@ -338,7 +357,7 @@ def inside(root, p, what="path"):
 
 def is_project(project):
     project = Path(project)
-    return bool((project / "edit").is_dir() or (project / "brands").is_dir() or (project / SETTINGS_FILE).is_file())
+    return has_reels(project) or (project / SETTINGS_FILE).is_file()
 
 
 def edit_dir(arg, project=None, create=False):
@@ -587,6 +606,12 @@ def parse_value(v, flag=False):
         return v
 
 
+def is_switch(k):
+    """A setting that is on or off, the add-on's too. As a word "off" is not empty, and that is "on" once it is read back."""
+    return (k in SETTING_KEYS_BOOL + ["tone_override"] or k.startswith("use_") or k.endswith("_now")
+            or k in (getattr(online(), "SETTING_KEYS_BOOL", None) or ()))
+
+
 def parse_sets(items):
     out = {}
     for it in items or []:
@@ -597,9 +622,7 @@ def parse_sets(items):
         if k in RENAMED:
             warn(f"{k} is now {RENAMED[k]} (1.15): set as {RENAMED[k]}")
             k = RENAMED[k]
-        # an add-on's switches by their names too: without it "off" was saved as a word, and a word is "on" once it is back
-        out[k] = parse_value(v, flag=k in SETTING_KEYS_BOOL + ["tone_override"] or k.startswith("use_") or k.endswith("_now")
-                             or k in (getattr(online(), "SETTING_KEYS_BOOL", None) or ()))
+        out[k] = parse_value(v, flag=is_switch(k))
         if k in SETTING_KEYS_TEXT and isinstance(out[k], (int, float)) and not isinstance(out[k], bool):
             out[k] = v.strip()  # a brand called 123, a label "2026"
     return out
@@ -1087,8 +1110,10 @@ def load_config(edit=None, overrides=None, project=None):
     if settings.pop("tone_override", None):  # going past the brand's tone is a decision about one video, never a default
         prov.pop("tone_override", None)
         warn_once("tone_override in the defaults is not used: it is for one video (reelcfg.py save edit/<id> --set tone_override=true)")
-    reel = renamed(load_json(Path(edit) / "reel.json", {}) if edit else {})
-    overrides = renamed(overrides or {})
+    # "off" written by hand is off for every step below (a profile took tone_override "off" for a yes, review 2026-12-23)
+    switched = lambda d: {k: parse_value(v, flag=True) if isinstance(v, str) and is_switch(k) else v for k, v in renamed(d).items()}  # noqa: E731
+    reel = switched(load_json(Path(edit) / "reel.json", {}) if edit else {})
+    overrides = switched(overrides or {})
     slug = overrides.get("brand") or reel.get("brand") or settings.get("brand")
     bdir, brand = find_brand(slug, project) if slug else (None, None)
     if slug and brand is None:
@@ -1123,6 +1148,9 @@ def load_config(edit=None, overrides=None, project=None):
         settings[k], prov[k] = v, "reel.json"
     for k, v in overrides.items():
         settings[k], prov[k] = v, "override"
+    for k, v in settings.items():  # "off" written by hand, or by brand.py change up to 1.46 (review 2026-12-23)
+        if isinstance(v, str) and is_switch(k):
+            settings[k] = parse_value(v, flag=True)
     settings["brand"] = slug
     settings["use_generated_footage"] = settings.get("use_code_scenes")  # the old name, read by the add-on <= 1.4.5
     settings["brand_tone"] = rules
@@ -1247,19 +1275,21 @@ ANALYSIS_AF = "aresample=16000:async=1:first_pts=0"
 
 
 def probe(p):
-    """w, h, dur, fps, has_audio, vcodec, pix_fmt, matrix (color_space; the phone rotation tag applied; a HEIC: of its upright JPEG, an
-    unreadable one: nothing known)."""
+    """w, h, dur, fps, has_audio, vcodec, pix_fmt, matrix (color_space), transfer (color_transfer), start (the file's first second on
+    its own clock; the phone rotation tag applied; a HEIC: of its upright JPEG, an unreadable one: nothing known)."""
     if Path(p).suffix.lower() in HEIF_EXT:
         try:
             p = photo_file(p)
         except UnreadablePhoto:
-            return {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None, "matrix": None}
+            return {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None, "matrix": None,
+                    "transfer": None, "start": 0.0}
     r = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(p)], check=False)
     try:
         d = json.loads(r.stdout or "{}")
     except Exception:
         d = {}
-    info = {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None, "matrix": None}
+    info = {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None, "matrix": None,
+            "transfer": None, "start": 0.0}
     for s in d.get("streams", []):
         if s.get("codec_type") == "video" and (s.get("disposition") or {}).get("attached_pic"):
             continue  # cover art of a recording (a phone memo, an mp3): a sound-only file, not a one-frame video
@@ -1272,7 +1302,8 @@ def probe(p):
             if rot in (90, 270):
                 w, h = h, w
             info.update(w=w, h=h, vcodec=s.get("codec_name"), pix_fmt=s.get("pix_fmt"),
-                        sar=s.get("sample_aspect_ratio") or "1:1", matrix=s.get("color_space"))
+                        sar=s.get("sample_aspect_ratio") or "1:1", matrix=s.get("color_space"),
+                        transfer=s.get("color_transfer"))
             fr = s.get("avg_frame_rate") or s.get("r_frame_rate") or "0/1"
             try:
                 a, b = fr.split("/")
@@ -1283,6 +1314,8 @@ def probe(p):
                 info["dur"] = float(s["duration"])
         elif s.get("codec_type") == "audio":
             info["has_audio"] = True
+    if d.get("format", {}).get("start_time") not in (None, "N/A"):
+        info["start"] = float(d["format"]["start_time"])
     if info["dur"] is None and d.get("format", {}).get("duration"):
         try:
             info["dur"] = float(d["format"]["duration"])

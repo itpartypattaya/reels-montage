@@ -90,7 +90,7 @@ ended it. The same version of the algorithm, the same parameters and the same se
   each block runs on to the next beat after its reading is done, never ends earlier. Without `--bpm` the blocks keep
   their reading length and the markers land on the beat nearest to each block's start.
 - Scenes may be placed by `--at beat:N` (the N-th heard beat, from 1), `--at marker:button` or `--at block:<id>`.
-- `visual_plan.py validate` reads `edit/<id>/beats.json`: it must belong to `music.wav` (the hash), last as long as
+- `visual_plan.py validate` reads `edit/<id>/beats.json` (an error in a no-speech reel, a warning in the other formats): it must belong to `music.wav` (the hash), last as long as
   the video with its end card, and its markers must serve blocks of the script at their present times; otherwise run
   `music.py --edit` again (with `--end`, when the stage changes the ending: its refusal names the command).
 - "Beat" (`references/scenes.md`): music made in code counts as burned-in music with rights.
@@ -98,12 +98,15 @@ ended it. The same version of the algorithm, the same parameters and the same se
 ## The master
 
 `master_audio.py <render> -o <master> --music edit/<id>/music.wav --edit edit/<id>`: the WAV's beats.json is found
-next to it (`beats.json` naming it, or `<name>.beats.json`). The master refuses music whose hash or length is not
-this video's and music silent where beats.json has it playing; it adds no fades of its own (the music shaped its
-start, stops, button and end); after the scene sounds (`--sfx`) the whole mix is brought back to −14 LUFS with the
-true peak under −1 dBFS, checked on the finished AAC. The silence after a button or in a pause is meant, never "the
-music ran out". A licensed track under a no-speech reel must last to the end of the video (another stretch with
-`--music-start`, a longer track, a repeat agreed with the person, or `music.source: none`).
+next to it (`beats.json` naming it, or `<name>.beats.json`). In every reel, with speech or without, once `--edit`,
+`--cover` or the reel's own `render.json` names its folder: a brief that chose `code` or `own` is not mastered without `--music` (`app`, `none` or no
+answer about the music: it is). The master refuses music whose hash or length is not this video's and music silent
+where beats.json has it playing; it adds no fades of its own (the music shaped its start, stops, button and end);
+after the scene sounds (`--sfx`) the whole mix is brought back to −14 LUFS with the true peak under −1 dBFS, checked
+on the finished AAC. The silence after a button or in a pause is meant, never "the music ran out". A licensed track
+under a no-speech reel must last to the end of the video (another stretch with `--music-start`, a longer track, a
+repeat agreed with the person, or `music.source: none`); under a voice a track that ends early fades out at its own
+end, with a warning.
 
 ## Words
 

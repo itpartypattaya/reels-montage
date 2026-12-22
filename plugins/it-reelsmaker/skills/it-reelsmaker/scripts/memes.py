@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reels_common import (GIF_EXT, IMAGE_EXT, VIDEO_EXT, edit_dir, editing_json, effective, library_dirs, load_config, load_json, media_kind,
                           online, probe, project_root, rel, run, score, terms, utf8_stdio, warn)
 from vp_core import meets
+from library_catalog import ALPHA_PIX, webm_alpha
 from footage import put_insert, rights_blocked, save_credit, verdict_columns
 
 RIGHTS_OK = {"own", "licensed", "cc", "library"}  # library: the asset library, rights per the catalog's verdict
@@ -38,6 +39,31 @@ CREDIT_KEYS = ("attribution", "license", "license_version", "license_url", "crea
 
 def is_blocked(m):
     return m.get("rights") == "blocked" or rights_blocked(m.get("verdicts"), m.get("verdict_why", ""), m.get("rights_block"))
+
+
+def load_index(project, s=None):
+    """The meme index with the rights as the libraries' catalogs have them now: a ban given after `memes.py index` counted only
+    after the next one, and a picture that is also a meme of its own came in under that name (review 2026-12-23)."""
+    return catalog_rights(load_json(index_path(project), {}) or {}, project, load_config(None)[0] if s is None else s)
+
+
+def catalog_rights(idx, project, s):
+    for lib in library_dirs(project, s):
+        root = (project / lib).resolve()
+        cat = {e["path"]: e for e in (load_json(root / "_catalog" / "catalog.json", []) or [])}
+        for m in idx.values() if cat else ():
+            p = (project / m["path"]).resolve()
+            c = cat.get(p.relative_to(root).as_posix()) if p.is_relative_to(root) else None
+            if c:
+                m.update({"verdicts": verdict_columns(c), "verdict_why": c.get("why", ""), "rights_block": bool(c.get("rights_block"))})
+                if rights_blocked(m["verdicts"], m["verdict_why"], m["rights_block"]):
+                    if m.get("rights") != "blocked":
+                        m["rights_before"] = m.get("rights")  # for the day the ban is lifted there
+                    m["rights"] = "blocked"
+                elif m.get("rights") == "blocked" and (m.get("library") or "rights_before" in m):
+                    m["rights"] = "library" if m.get("library") else m["rights_before"]
+                    m.pop("rights_before", None)
+    return idx
 
 
 def memes_root(project):
@@ -98,6 +124,7 @@ def cmd_index(a):
     # 2) the merge into the index runs under the lock, on the fresh file (memes.py change edits from another run are kept)
     with editing_json(index_path(project), {}) as idx:
         merge_index(idx, project, s, scanned)
+        catalog_rights(idx, project, s)
     write_sheets(project, root, idx)
 
 
@@ -242,7 +269,7 @@ def refused_by(brand, m):
 
 
 def search(query, project, brand=None, limit=5, emotion=None):
-    idx = load_json(index_path(project), {})
+    idx = load_index(project)
     strict = (brand or {}).get("memes_policy") == "strict"
     res, excluded = [], 0
     for mid, e in idx.items():
@@ -290,7 +317,8 @@ def cmd_search(a):
 
 
 def prepare_meme(src, out_base, mode, dur, audio=False):
-    """popup: an image -> PNG with the long side <= 460 px (alpha kept); a GIF or video -> MP4 <= 460 px, looped to dur.
+    """popup: an image -> PNG with the long side <= 460 px (alpha kept); a GIF or video -> MP4 <= 460 px, looped to dur, one with a
+    transparent background -> WebM with alpha (MP4 has none: the sticker came out in a solid rectangle).
     cutaway: a 1080×1920 MP4, the whole meme centered on a blurred background made from itself."""
     from PIL import Image
     kind = media_kind(src)
@@ -305,12 +333,21 @@ def prepare_meme(src, out_base, mode, dur, audio=False):
         out.parent.mkdir(parents=True, exist_ok=True)
         im.save(out)
         return out
-    out = out_base.with_suffix(".mp4")
+    dec, clear = [], False
+    if mode == "popup":
+        v = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-of", "json", src]).stdout)["streams"][0]
+        if webm_alpha(v):
+            dec = ["-c:v", webm_alpha(v)]
+        if dec or ALPHA_PIX.search(v.get("pix_fmt") or ""):  # every GIF says it has alpha: look for a pixel that is see-through
+            r = run(["ffmpeg", "-v", "error", *dec, "-t", f"{dur:.3f}", "-i", src, "-vf",
+                     "format=rgba,alphaextract,signalstats,metadata=print:key=lavfi.signalstats.YMIN:file=-", "-f", "null", "-"])
+            clear = any(float(x) < 250 for x in re.findall(r"YMIN=([\d.]+)", r.stdout))
+    out = out_base.with_suffix(".webm" if clear else ".mp4")
     out.parent.mkdir(parents=True, exist_ok=True)
-    inp = ["-loop", "1", "-t", f"{dur:.3f}", "-i", src] if kind == "image" else ["-stream_loop", "-1", "-t", f"{dur:.3f}", "-i", src]
+    inp = ["-loop", "1", "-t", f"{dur:.3f}", "-i", src] if kind == "image" else [*dec, "-stream_loop", "-1", "-t", f"{dur:.3f}", "-i", src]
     if mode == "popup":
         vf = ("scale=w='min(460,iw)':h='min(460,ih)':force_original_aspect_ratio=decrease:flags=lanczos,"
-              "scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=30,format=yuv420p")
+              f"scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=30,format={'yuva420p' if clear else 'yuv420p'}")
         args = ["-vf", vf]
     else:
         args = ["-filter_complex",
@@ -319,16 +356,17 @@ def prepare_meme(src, out_base, mode, dur, audio=False):
                 "[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v]", "-map", "[v]"]
         if audio and kind == "video":
             args += ["-map", "0:a?"]
-    aud = ["-c:a", "aac", "-b:a", "160k"] if audio and kind == "video" else ["-an"]
-    run(["ffmpeg", "-v", "error", "-y", *inp, *args, "-t", f"{dur:.3f}", "-r", "30", "-c:v", "libx264", "-crf", "18",
-         *aud, "-movflags", "+faststart", out])
+    aud = ["-c:a", "libopus" if clear else "aac", "-b:a", "160k"] if audio and kind == "video" else ["-an"]
+    enc = (["-c:v", "libvpx-vp9", "-auto-alt-ref", "0", "-b:v", "0", "-crf", "24"] if clear  # VP9 with alt-ref frames drops the alpha
+           else ["-c:v", "libx264", "-crf", "18", "-movflags", "+faststart"])
+    run(["ffmpeg", "-v", "error", "-y", *inp, *args, "-t", f"{dur:.3f}", "-r", "30", *enc, *aud, out])
     return out
 
 
 def cmd_prepare(a):
     from visual_plan import current_settings, load_plan
     project = project_root()
-    idx = load_json(index_path(project), {})
+    idx = load_index(project)
     m = idx.get(a.id)
     if not m:
         sys.exit(f"no meme {a.id}")
@@ -391,6 +429,7 @@ def cmd_place(a):
         if len(cam) != 3:
             sys.exit(f"--cam {a.cam}: expected z,cx,cy")
     L = ml.layout(s, doc)
+    L["subtitles_band"] = ml.sub_band(e, plan, s, doc)  # where validate will look for the subtitles; None: they are off
     t0, t1 = i["start"], i["start"] + i["dur"]
     keep = [k for k in plan.get("keep_clear", []) if meets(k, t0, t1)]
     paths = ml.frames(e, t0, t1, e / "inserts" / f"_{i['id']}")

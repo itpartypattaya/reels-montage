@@ -15,7 +15,7 @@ python "${CLAUDE_SKILL_DIR}/scripts/<name>.py" <command> [args]
   in PATH. Pillow (`pip install Pillow`) for contact sheets, covers, brand logos and meme previews; OpenCV
   (`pip install opencv-python-headless`) only for face measurement.
 - Run from the project folder: the scripts find it as the current folder or above (the nearest folder with `edit/` or
-  `brands/`, or `it-reelsmaker.json -> project_root`). `edit/<id>` arguments are relative to it. The plugin reads no
+  `brands/`, or `it-reelsmaker.json -> project_root`; a file inside a project never leads out of it: a copied folder works on itself; the relative paths in it are the project folder's). `edit/<id>` arguments are relative to it. The plugin reads no
   environment variables: every setting is in `it-reelsmaker.json` or an argument.
 - The scripts write only into the project (and the Remotion project you name), never into the plugin folder: an
   update replaces it. Your own defaults go into `{{PROJECT_ROOT}}/reel-defaults.json` (`reelcfg.py defaults`; layers:

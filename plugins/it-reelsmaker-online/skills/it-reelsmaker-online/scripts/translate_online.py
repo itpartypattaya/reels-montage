@@ -112,8 +112,18 @@ def parse(text, ids):
     try:
         got = json.loads(m.group(0) if m else "")["phrases"]
         rows = [(x["id"], x["text"]) for x in got]
-    except Exception:
-        return {}, ["the answer is not the expected JSON"]
+        cut = []
+    except Exception:  # an answer cut at the model's length limit: the phrases that came whole are paid for and kept
+        rows = []
+        for m in re.finditer(r'\{\s*"(?:id|text)"', text or ""):
+            try:
+                x = json.JSONDecoder().raw_decode(text, m.start())[0]
+                rows.append((x["id"], x["text"]))
+            except (ValueError, KeyError):
+                continue
+        if not rows:
+            return {}, ["the answer is not the expected JSON"]
+        cut = [f"the answer was cut off or broken: only {len(rows)} phrase(s) came whole"] if set(ids) - {i for i, _ in rows if isinstance(i, str)} else []
     out, twice = {}, set()
     for i, t in rows:
         if not isinstance(i, str) or not isinstance(t, str):  # a null text is no translation, not the word None
@@ -125,7 +135,7 @@ def parse(text, ids):
         out.pop(i)
     probs = [f"two different translations for {i}" if i in twice else f"no translation for {i}" for i in ids if not out.get(i)]
     probs += [f"an unknown id {i}" for i in out if i not in ids]
-    return {i: t for i, t in out.items() if i in ids and t}, probs
+    return {i: t for i, t in out.items() if i in ids and t}, cut + probs
 
 
 def cmd_run(a):

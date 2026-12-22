@@ -79,7 +79,7 @@ When an insert is not needed:
 
 ## Priority and fallback
 
-**B-roll:** project → library → code scene → otherwise main footage (status `skipped`). With the online-sources add-on `it-reelsmaker-online` installed, online sources join the priority chain.
+**B-roll:** project → library → code scene (status `pending` until there is a clip) → otherwise main footage (status `skipped`). With the online-sources add-on `it-reelsmaker-online` installed, online sources join the priority chain.
 
 **Memes:** your own folder and library → no meme (online memes cleared for commercial use come only with the online-sources add-on `it-reelsmaker-online`). Memes are not generated unless that was asked for separately.
 
@@ -117,7 +117,7 @@ Spans shorter than 1.2 s merge with their neighbors.
  "status": "planned|ready|pending|skipped", "fallback": "main footage", "credit": {}}
 ```
 
-It is handy to anchor the insert to a word: “start of the 1st occurrence of the word ‘resume’”. Then it doesn't drift after a re-cut.
+It is handy to anchor the insert to a word: “start of the 1st occurrence of the word ‘resume’”. Then it doesn't drift after a re-cut: the plan remembers the word's second in the recording, so an insert on the second “so” stays on its phrase when an earlier “so” is cut out (its number in `at` changes). A phrase that is cut out stops `validate` with the insert's name; “check them” names the inserts it could place only by number.
 
 **The only source of settings is the video's `reel.json`.** The settings snapshot in the plan is read-only, for the person, and updates itself; the plan check, search and generation read the current `reel.json`.
 
@@ -196,7 +196,7 @@ File names (`IMG_xxxx`) say nothing, so descriptions are written once:
 1. **Index.** For each file: size, duration, and 3 frames (15/50/85 %) on a contact sheet.
 2. **Descriptions.** The agent looks at the sheets and writes a description and tags for each file in `footage_index.json`.
 
-After that, search runs on the words of the descriptions. An angle from the same shoot that didn't make the edit is ready-made B-roll. `plan-search` scores each insert by its `query` (its `what` when the query finds nothing) the same way `search` does; an insert with no candidate at `--min-score` 0.5 is marked `skipped` with the way back: describe the file (`footage.py describe <file> "…"` works on a file the index doesn't know yet), then `plan-search --retry`, or other words with `plan-search --insert b01 --query "…"`. `index --dir <folder>` writes its own contact sheets (`_footage_index/<folder>-sheet-NN.jpg`) and leaves the project's shared sheets alone.
+After that, search runs on the words of the descriptions. An angle from the same shoot that didn't make the edit is ready-made B-roll. `plan-search` scores each insert by its `query` (its `what` when the query finds nothing) the same way `search` does; an insert with no candidate at `--min-score` 0.5 is marked `skipped`, or `pending` with source `generated` while code scenes are on (the default), with the same way back: describe the file (`footage.py describe <file> "…"` works on a file the index doesn't know yet), then `plan-search --retry`, or other words with `plan-search --insert b01 --query "…"`. `index --dir <folder>` writes its own contact sheets (`_footage_index/<folder>-sheet-NN.jpg`) and leaves the project's shared sheets alone.
 
 **Library.** Vertical videos from the asset library catalog (SKILL.md, section 11) whose verdict for the brand is not “no”.
 
@@ -210,7 +210,7 @@ After that, search runs on the words of the descriptions. An angle from the same
 | slow motion | `setpts=(PTS-STARTPTS)/speed` |
 | brand look | LUT at strength 0.7 via `split` + `haldclut` + `blend=all_opacity=0.7` |
 
-Geometry (`cover`/`contain`, focus point) and color correction apply in every branch, photos included. **Short source:** check the length before and after ffmpeg. Up to 0.5 s short, the tail is held as a freeze frame with a warning; more than that is an error (the insert is `skipped` with a reason), not “done” with a short clip.
+Geometry (`cover`/`contain`, focus point) and color correction apply in every branch, photos included. **HDR video** (a phone's HLG or PQ) is converted to ordinary bt709 colors before the correction and the LUT, in `cut.py` and `balance.py` too; an ffmpeg without the `zscale` filter leaves it as it is and says what to do (a full ffmpeg build, or an SDR export of the clip). **Screen recordings** keep a frame only when something changed: a start inside a still stretch shows the frame that was on screen then. **Short source:** check the length before and after ffmpeg. Up to 0.5 s short, the tail is held as a freeze frame with a warning; more than that is an error (the insert is `skipped` with a reason), not “done” with a short clip.
 
 ## Code scenes
 
@@ -234,7 +234,7 @@ A clip made by hand in any editor goes in as `edit/<id>/generated/<id>.mp4` and 
 ## Memes
 
 **Sources.**
-- **Your own folder** `<project>/memes/`: images, GIFs, short videos. Next to a file you can put a sidecar `<name>.json` with the fields `description`, `tags`, `emotion`, `use_when`, `rights`, `source`.
+- **Your own folder** `<project>/memes/`: images, GIFs, short videos. A sticker keeps its transparent background: `memes.py prepare` makes a pop-up PNG of an image and a WebM with alpha of a GIF or a video (an MP4 when nothing in it is transparent). Next to a file you can put a sidecar `<name>.json` with the fields `description`, `tags`, `emotion`, `use_when`, `rights`, `source`.
 - **Asset library.** Suitable reaction memes are tagged in the catalog in a separate `memes.json` file, so that a catalog rebuild doesn't overwrite it. The tags hold a description, an emotion and “when it fits”; rights come from the catalog verdict. Emotion pictograms, statues and “thumbs up/down” work well.
 - **Online:** only with the online-sources add-on `it-reelsmaker-online`, CC images cleared for commercial use, with attribution.
 

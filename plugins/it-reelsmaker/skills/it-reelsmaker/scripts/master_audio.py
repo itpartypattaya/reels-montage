@@ -73,25 +73,31 @@ def run(args):
 
 def dur(p, stream="v"):
     """Duration of the VIDEO track (stream="a": the audio track): a render's audio can be a fraction of a second longer
-    than the video, and the master is cut to the video. No audio track: None."""
+    than the video, and the master is cut to the video. No audio track: None. WebM and MKV give a track no length of its
+    own (N/A): the file's is taken."""
     out = run(["ffprobe", "-v", "error", "-select_streams", f"{stream}:0", "-show_entries", "stream=duration",
                "-of", "csv=p=0", p]).stdout.strip().strip(",")
+    if out == "N/A" or (not out and stream == "v"):
+        out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p]).stdout
     if stream == "a":
         try:
             return float(out)
         except ValueError:
             return None
-    if not out or out == "N/A":
-        out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p]).stdout
     return float(out)
+
+
+def levels(p):
+    """RMS of every 50 ms of the sound, dBFS (digital silence: -inf)."""
+    r = run(["ffmpeg", "-hide_banner", "-nostats", "-i", p, "-vn", "-ac", "1", "-af",
+             "aresample=48000,asetnsamples=2400,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level",
+             "-f", "null", "-"])
+    return [float(x) for x in re.findall(r"RMS_level=(-?[\d.]+|-inf)", r.stderr)]
 
 
 def noise_floor(p):
     """Noise floor: the 10th percentile of RMS over 50 ms windows (the pauses between words), dBFS."""
-    r = run(["ffmpeg", "-hide_banner", "-nostats", "-i", p, "-vn", "-ac", "1", "-af",
-             "asetnsamples=2400,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level",
-             "-f", "null", "-"])
-    v = sorted(float(x) for x in re.findall(r"RMS_level=(-?[\d.]+)", r.stderr) if x not in ("-inf",))
+    v = sorted(x for x in levels(p) if x != float("-inf"))
     return v[int(len(v) * 0.10)] if v else -90.0
 
 
@@ -159,18 +165,23 @@ def report(line, fails):
     return 1 if fails else 0
 
 
+DROP_LU = 2.0     # a smaller rise of the 3 s loudness is the track breathing, not a drop (a 4 dB step gives 2.4)
+
+
 def find_drops(track):
-    """Drop candidates: the sharpest rise of short-term loudness (3 s window) within 1.5 s."""
+    """Drop candidates: the sharpest rises of short-term loudness (3 s window) within 1.5 s, each named by the second the
+    track gets loud: the 3 s window is at its steepest ~1.4 s after it."""
     r = run(["ffmpeg", "-hide_banner", "-nostats", "-i", track, "-af", "ebur128=metadata=1,"
              "ametadata=print:key=lavfi.r128.S", "-f", "null", "-"])
     pts = [float(x) for x in re.findall(r"pts_time:([\d.]+)", r.stderr)]
-    s = [float(x) for x in re.findall(r"lavfi\.r128\.S=(-?[\d.]+)", r.stderr)]
+    # a window of digital silence is printed as nan: skipped, it shifted every later second of the track
+    s = [-120.0 if x in ("nan", "-inf") else float(x) for x in re.findall(r"lavfi\.r128\.S=(-?[\d.]+|nan|-inf)", r.stderr)]
     pairs = list(zip(pts, s))
     cands = []
     for k, (t, v) in enumerate(pairs):
         prev = [pv for pt, pv in pairs[max(0, k - 150):k] if t - pt <= 1.5]
         # during the first 4 s the S window is still filling, and a rise "from silence" is an intro, not a drop
-        if prev and v > -60 and t >= 4 and min(prev) > -45:
+        if prev and v > -60 and t >= 4 and min(prev) > -45 and v - min(prev) >= DROP_LU:
             cands.append((v - min(prev), t, v))
     cands.sort(reverse=True)
     picked = []
@@ -179,8 +190,19 @@ def find_drops(track):
             picked.append((rise, t, v))
         if len(picked) == 3:
             break
+    if not picked:
+        print(f"no drop: the short-term loudness never rises by {DROP_LU:g} LU within 1.5 s after the first 4 s; choose the "
+              f"stretch by ear (--music-start)")
+        return
+    power = [10 ** (x / 10) for x in levels(track)]
     for rise, t, v in sorted(picked, key=lambda x: x[1]):
-        print(f"drop candidate ~{t:.1f} s: rise of {rise:.1f} LU to {v:.1f} LUFS(S)")
+        # the second after the point against the second before it: a second holds a whole beat, so a gap between two
+        # beats is not taken for the quiet part. A gap right before the drop scores nearly the same: the latest point wins.
+        # Up to 1 s later too: a build-up is at its steepest before the drop it leads to
+        gain = {k: sum(power[k:k + 20]) / len(power[k:k + 20]) / max(sum(power[k - 20:k]) / 20, 1e-9)
+                for k in range(int((t - 2) * 20), min(int((t + 1) * 20), len(power)))}
+        at = max(k for k in gain if gain[k] >= 0.8 * max(gain.values())) / 20
+        print(f"drop candidate ~{at:.2f} s: rise of {rise:.1f} LU to {v:.1f} LUFS(S)")
 
 
 def main():
@@ -373,7 +395,7 @@ def master_no_voice(a, tmp, D, why):
     """A render without sound (the "scenes only" format): loudnorm fails on silence (measured_I = −inf).
     Without --music and --sfx: skipped with a message, the file is copied as is; with --music: the music is mastered
     to −14 LUFS; scene sounds (--sfx) go onto the music, or onto silence, NO_VOICE_BELOW dB under its peak.
-    A no-speech reel (its folder's reel.json -> voice: none): the music the brief chose must be there and cover the
+    The music the brief chose must be there, and in a no-speech reel (its folder's reel.json -> voice: none) cover the
     video (no_speech_music); with music, the mix after the scene sounds is brought to −14 LUFS again."""
     code_music = no_speech_music(a, D)
     if code_music is False:
@@ -502,24 +524,30 @@ def silences(p, floor=-50.0, least=0.5):
 
 
 def no_speech_music(a, D):
-    """A no-speech reel's music, checked before anything is written (references/music.md):
+    """The music of a reel whose folder is known (--edit, --cover, or its render.json), checked before anything is written (references/music.md):
     - the brief chose music (reel.json -> music.source code or own) and none is given: refused;
     - music made in code: its beats.json must be this WAV's (the hash), its length the video's (the end card included,
       it starts at 0), and its silences the ones it meant (stop, pause, button): anything else is missing music;
-    - a licensed track: it must last to the end of the video and not go silent before it (another stretch with
-      --music-start, a repeat agreed with the person, or a silence on purpose).
-    -> True: music made in code (no fades of the master), None: not a no-speech reel or a plain track, False: refused."""
-    d = no_speech_dir(a)
-    if d is None:
+    - a licensed track of a no-speech reel: it must last to the end of the video and not go silent before it (another
+      stretch with --music-start, a repeat agreed with the person, or a silence on purpose). Under a voice it may end
+      first: music_len names it.
+    -> True: music made in code (no fades of the master), None: a plain track, no music, or no folder, False: refused."""
+    # a cover can lie in any folder: only a reel's own names the reel; else it is the one this render was made for
+    named = [d for d in video_dirs(a) if any((d / f).is_file() for f in ("reel.json", "visual_plan.json", "captions.json", "cut.json"))]
+    made = reels_of(a.input)
+    dirs = named or (made if len(made) == 1 else [])  # two reels name this file: whose it is, is not known
+    silent = next((x for x in dirs if no_speech(x)), None)
+    if not dirs:
         return None
+    d = silent or next((x for x in dirs if reel_music(x)), dirs[0])
     src = reel_music(d).get("source")
     if not a.music:
         if src in ("code", "own"):
-            print(f"no-speech reel {d}: the brief chose music ({src}), but no --music is given: master with --music "
+            print(f"{d}: the brief chose music ({src}), but no --music is given: master with --music "
                   f"{(d / 'music.wav').as_posix() if src == 'code' else '<the licensed track>'} (or set reel.json -> "
                   f"music.source app / none). Nothing is written")
             return False
-        if src is None:
+        if src is None and silent:
             print("⚠ no-speech reel: reel.json has no answer about the music (music.source code, own, app or none): "
                   "mastered with the scene sounds only")
         return None
@@ -553,6 +581,8 @@ def no_speech_music(a, D):
               f"would be mastered as a licensed track, with fades over its own opening and ending. music.py --edit "
               f"{d.as_posix()} again (or set reel.json -> music.source own for a track of your own). Nothing is written")
         return False
+    if not silent:
+        return None
     start = music_start(a)
     mlen = max(0.0, (dur(a.music, "a") or 0.0) - start)
     if mlen < D - 0.05:
@@ -684,7 +714,8 @@ def master(a, tmp):
                 or master_no_voice(a, tmp, D, f"the render's audio is silence ({i0:.0f} LUFS)"))
     if i0 is None:
         sys.exit(f"measuring the input failed (ebur128): is there audio in {a.input}?")
-    if no_speech_music(a, D) is False:  # a no-speech render with some sound (a B-roll's own): its music still counts
+    code_music = no_speech_music(a, D)
+    if code_music is False:
         return 1
     nf = noise_floor(a.input)
     pre = "highpass=f=80"
@@ -709,6 +740,8 @@ def master(a, tmp):
         # end never came, and the music stopped dead mid-speech (review 2026-11-17 #18)
         mlen = music_len(a, start, D)
         fade = min(1.2, mlen)
+        # as in the no-voice master: music made in code has its own start and end
+        fades = "" if code_music else f",afade=t=in:d=0.5,afade=t=out:st={max(0, mlen - fade):.3f}:d={fade:.3f}"
         run(["ffmpeg", "-y", "-hide_banner", "-ss", f"{start:.3f}", "-t", f"{D + 2:.3f}", "-i", a.music,
              "-ar", "48000", "-ac", "2", mcut])
         loudnorm_2pass(mcut, mus, "", mtarget)
@@ -717,7 +750,7 @@ def master(a, tmp):
         # the main-line duck (--duck) goes after the sidechain, so the window is exactly that much below the bed
         duck = duck_filter(a.ducks, D)
         fc = (f"[0:a]apad=pad_dur=2,asplit=2[v][sc];"
-              f"[1:a]apad=pad_dur=2,afade=t=in:d=0.5,afade=t=out:st={max(0, mlen - fade):.3f}:d={fade:.3f}[m];"
+              f"[1:a]apad=pad_dur=2{fades}[m];"
               f"[m][sc]sidechaincompress=threshold=0.10:ratio=3:attack=20:release=380"
               + (f",{duck}" if duck else "") + "[md];"
               f"[v][md]amix=inputs=2:duration=first:normalize=0,atrim=0:{D:.3f}[a]")

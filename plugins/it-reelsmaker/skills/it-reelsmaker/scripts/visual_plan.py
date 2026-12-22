@@ -64,7 +64,7 @@ window joins it; reel.json -> subtitles_at: below puts the subtitle band on the 
 reels_common.framed_sub_area), scenes are overlay or full (full covers the window), and stage writes props.framed (the
 window, the label, the rough cut's size, the field color, where the subtitles go) so ReelKit draws the layout itself. validate checks that faces.json was
 measured in the source geometry and that the rough cut is horizontal.
-The "scenes only" format (init --scenes-only --duration N): no speech spans, --at in seconds only, every scene is full,
+The "scenes only" format (init --scenes-only --duration N): no speech spans, --at in seconds or on the code music (beat:9), every scene is full,
 scene coverage >= 95 %; transitions are cuts (the texts hand over at the join, as the kit draws it) and more than 4 frames
 of empty field at a join is a warning; stage --props: video "", empty captions with the duration, subtitles none.
 The "scenes + voice" format (init --scenes-voice, after cut.py cut a sound-only narration into voice.wav): reel.json ->
@@ -88,26 +88,30 @@ from pic_track import follows_sound
 # because the other scripts and the tests take them from visual_plan. Each module imports what it uses by
 # name, so a test that replaces a function patches it where the caller looks it up (vp_scenes.camera_at
 # for the scenes), not here.
-from vp_core import (ABSTRACT_RE, AND_RE, CTA_RE, EMO_RE, END_CARD_S, FILLER_RE, GEN_FIELDS, HEADROOM_BAND,
+from vp_core import (plain_word, SAID_NEAR, _said, _spoken, _number, _anchor_word, _word_at, follow_word, _find_said,
+                     ABSTRACT_RE, AND_RE, CTA_RE, EMO_RE, END_CARD_S, FILLER_RE, GEN_FIELDS, HEADROOM_BAND,
                      HEADROOM_MIN, KEEP_ON_INIT, KINDS, LIST_RE, NUM_RE, POINT_RE, QUOTE_RE, SCENE_MODES, SLOGAN_RE,
                      SOURCES, STATUSES, TRANSITIONS, UI_RE, WHY_OLD_FINISH, WINDOW_DEFAULT, WINDOW_SLOTS, _LIN,
                      _RU_AZ, _YE, _YO, _ru, auto_plan, build_plan, current_settings, cut_id, editing_plan, end_now,
                      end_tail, ensure_plan, enumeration, find_spoken, finish_of, fmt_t, format_label, is_inside,
                      item_time, jround, load_plan, near_match, no_footage, norm_words, meets, overlap, phrases, plan_duration,
-                     plan_path, read_need, refresh_plan, pin_span, resolve_at, scene_hints, snapshot, srgb_lum, NO_FOOTAGE,
+                     plan_path, read_need, refresh_plan, word_pin, resolve_at, scene_hints, snapshot, srgb_lum, NO_FOOTAGE,
                      SHAPES, VOICE_MAX_S, shape_error)  # noqa: F401
 from vp_camera import (camera_at, camera_off_on_moves, camera_shots, camera_view, chin_on_screen, plan_camera,
                        same_source, source_files, src_to_out, subtitle_top, subtitles_in)  # noqa: F401
-from vp_scenes import (CHAT_FROM, COVER_MODES, EXPERIMENTAL_MODES, EXPERIMENTAL_SCENES, INTERACTIONS, JOIN_EMPTY_MAX,
+from vp_scenes import (POINT_LANGS, DOT_GROUPS, number_text,
+                       CHAT_FROM, COVER_MODES, EXPERIMENTAL_MODES, EXPERIMENTAL_SCENES, INTERACTIONS, JOIN_EMPTY_MAX,
                        RUBRIC_BOX, SCENE_SOUNDS, SCENE_SOURCES, SCENE_TYPES, SPEAKER_WINDOW, SPLIT_BOX, UNDER_RUBRIC, SPLIT_CAM, VOICE_SUB_GAP,
                        WINDOW_SCENE_BOX, add_scene, subtitle_band_off_camera, voice_stage, check_scenes, comment_word, default_box, experimental, faces_seen,
                        hidden_windows, hides_subtitles, layout_frames, overlay_slots, public_copy, scene_box_issues, scene_export,
-                       roi_face, scene_face, scene_keep_entries, scene_text, scene_timeline, scene_tone, scenes_only_cover, span_frames,
+                       roi_face, scene_face, scene_keep_entries, scene_text, scene_timeline, scene_tone, scenes_only_cover, span_frames, number_language, read_music,
                        text_frames, text_full_on, text_zone, tone_issues, window_issues, with_zones, without_own, word_times,
                        decimals_of, rubric_span)  # noqa: F401
-from vp_defects import (COVER_PAD, INSERT_IN, cmd_accept, defect_issues, hidden_span, hides_face, load_defects,
+from vp_defects import (moves, hidden_stretches, hidden_by, names,
+                        COVER_PAD, INSERT_IN, cmd_accept, defect_issues, hidden_span, hides_face, load_defects,
                         same_defect, stranger_issues, COVER_AT, cover_on_strangers, stranger_marks, stranger_spans)  # noqa: F401
-from vp_callouts import (CALLOUT, CALLOUT_AT_ONCE, CALLOUT_GAP_S, CALLOUT_INK, CALLOUT_MAX_W, CALLOUT_MOVES,
+from vp_callouts import (HOOK_UNTIL,
+                         CALLOUT, CALLOUT_AT_ONCE, CALLOUT_GAP_S, CALLOUT_INK, CALLOUT_MAX_W, CALLOUT_MOVES,
                          CALLOUT_PEOPLE, CALLOUT_RING, CALLOUT_SEEN, CALLOUT_STILL, CALLOUT_TIMES, CALLOUT_VARIANTS,
                          DRIFT, HOOK_BOX, PERSON_DOWN, PERSON_SIDE, _WIDE, _frames, _patch, _point, _screen_box,
                          _seg_hits, _segs_cross, _stat, _text_w, add_callout, anchor_on_screen, callout_at,
@@ -115,11 +119,13 @@ from vp_callouts import (CALLOUT, CALLOUT_AT_ONCE, CALLOUT_GAP_S, CALLOUT_INK, C
                          callout_path, callout_side, callout_span, callout_times, callout_width, check_callouts,
                          drift_zoom, hook_lines, label_contrast, motion_note, parse_keys, path_at, path_frames,
                          path_issue, person_path, picture_motion, screen_to_frame, track_key, zoom_at)  # noqa: F401
-from vp_validate import (cmd_validate, follow_clock, follow_rough_cut, profile_issues, refresh_clock, silent_issues, stays_in_seconds,
+from vp_validate import (remember_words, _pin, camera_words, camera_stray, camera_strays,
+                         cmd_validate, follow_clock, follow_rough_cut, profile_issues, refresh_clock, silent_issues, stays_in_seconds,
                          voice_issues)  # noqa: F401
 from vp_stage import (cmd_export, copy_voice, refresh, series_marks, stage, with_tone)  # noqa: F401
 from vp_shade import (SHADE_LINES, SHADE_TARGET, SHADE_X, cmd_shade)  # noqa: F401
-from vp_script import (BPM_RANGE, ENDING_ROLES, SCRIPT_FPS, MAX_BLOCK_S, ROLES, ROLE_TYPE, TEXT_TYPES, beats_file, beats_issues,
+from vp_script import (item_offsets,
+                       BPM_RANGE, ENDING_ROLES, SCRIPT_FPS, MAX_BLOCK_S, ROLES, ROLE_TYPE, TEXT_TYPES, beats_file, beats_issues,
                        block_ids, block_type, clock_id, cmd_script, default_mode, load_script, read_frames, scene_issues, scene_of, script_id, script_issues, script_path,
                        script_state, script_steps, sha256_of, time_script, timing_of)  # noqa: F401
 
@@ -165,6 +171,7 @@ def cmd_init(a):
                                       f"(full or code scene, replacing B-roll, cutaway) or accept it")
         if (old or {}).get("accepted_defects"):
             plan["accepted_defects"] = old["accepted_defects"]
+        kept_on_its_words(e, old, plan, cap)
         save_json(plan_path(e), plan)
     eff, why, dur = plan["effective"], plan["fallback"], plan["duration"]
     print(f"plan: {plan_path(e)}: {len(plan['segments'])} spans, {fmt_t(dur)}"
@@ -183,6 +190,21 @@ def cmd_init(a):
                                                                                          "generate_now": "generate_now",
                                                                                          "online_memes": "use_online_memes"}[k]):
             print(f"  fallback: {k} - {r}")
+
+
+def kept_on_its_words(e, old, plan, cap):
+    """What a rebuilt plan keeps from the old one (KEEP_ON_INIT) follows a re-cut as validate moves it: the new plan is of the
+    new cut from the start, so validate had nothing to compare and the mascot pointed at another phrase (review 2026-12-23)."""
+    if not old or old.get("captions_id") in (None, cut_id(cap)):
+        return
+    from mascot_plan import follow
+    moved, unsure = follow(plan, cap)
+    if moved:
+        print(f"the mascot's poses moved with their words: {', '.join(moved)}"
+              + (f" (by the number of a repeated word, check them: {', '.join(unsure)})" if unsure else ""))
+    rest = stays_in_seconds(e, plan)
+    if rest:
+        print("these are seconds of the cut before and did not move, check each: " + "; ".join(rest))
 
 
 def drop_old_voice(e, old, cap):
@@ -256,6 +278,7 @@ def init_scenes_voice(a):
         plan.update({k: old[k] for k in KEEP_ON_INIT if k in (old or {})})
         plan["format"] = "scenes-voice"
         plan["captions_id"] = cut_id(cap)
+        kept_on_its_words(e, old, plan, cap)
         save_json(plan_path(e), plan)
     print(f"'scenes + voice' plan: {plan_path(e)}: {len(plan['segments'])} spans of the narration, {fmt_t(plan['duration'])}"
           f", brand {s['brand']}, scene tone {s.get('scene_tone')}")
@@ -290,7 +313,7 @@ def init_no_speech(a):
     with locked(plan_path(e)):
         old = load_json(plan_path(e))
         if old and old.get("inserts") and not a.force:
-            sys.exit(f"the plan already exists: {plan_path(e)} (--force rebuilds it; the inserts are lost)")
+            sys.exit(f"the plan already exists: {plan_path(e)} (--force makes the text's scenes again; the other inserts stay)")
         with editing_json(e / "reel.json", {}) as reel:
             reel.update(over)
         s, prov, cfg, bdir, brand = current_settings(e, old)
@@ -308,15 +331,48 @@ def init_no_speech(a):
             if s.get("rubric") and sc["mode"] == "overlay" and not sc.get("box"):  # below the series' label
                 sc["box"] = list(UNDER_RUBRIC)
             plan["inserts"].append(sc)
+        notes = keep_own_inserts(e, old, plan)
         plan["inserts"].sort(key=lambda i: i["start"])
         save_json(plan_path(e), plan)
     print(f"no-speech plan: {plan_path(e)}: {len(doc['blocks'])} text block(s) as scenes, {fmt_t(plan['duration'])}, "
           f"brand {s['brand']}")
-    for i in plan["inserts"]:
+    for i in [x for x in plan["inserts"] if x.get("script")]:
         print(f"  {i['id']} {i['script']:<14} {i['type']:<7} {i['mode']:<7} {fmt_t(i['start'])} +{i['dur']} s  "
               f"«{' / '.join(i['text']['lines'])[:60]}»")
     print("the text is the brief's, word for word (validate checks it); a box, a mode or an accent may be changed in "
           "script.json (then visual_plan.py script and init --no-speech --force). Next: validate, music (music.py --edit)")
+    for n in notes:
+        print(n)
+
+
+def keep_own_inserts(e, old, plan):
+    """A no-speech plan made again after an edit of the text: only the text's scenes come from script.json, so the cover, the
+    callouts, the B-roll and the mascot stay, on their blocks (an accent changed in one word took the approved cover out of
+    the plan without a word, review 2026-12-23). -> [what a person should know]."""
+    own = [i for i in (old or {}).get("inserts") or [] if not i.get("script")] if (old or {}).get("format") == "silent" else []
+    blocks, notes, gone = {b["id"] for b in plan["script_timing"]}, [], []
+    taken = {i["id"] for i in plan["inserts"]} | {i["id"] for i in own}
+    for i in own:
+        ats = [str(x.get("at") or "") for x in [i, *[y for y in i.get("items") or [] if isinstance(y, dict)], i.get("interaction") or {}]]
+        lost = next((at for at in ats if at.startswith("block:") and at[6:] not in blocks), None)
+        if lost:
+            gone.append(f"{i['id']} ({i['kind']}: {i.get('what', '')}; {lost} is not in script.json)")
+            continue
+        if any(x["id"] == i["id"] for x in plan["inserts"]):  # the text has more scenes now and one took its number
+            n = 1 + max(int(x[1:]) for x in taken if x[:1] == i["id"][:1] and x[1:].isdigit())
+            was, i["id"] = i["id"], f"{i['id'][:1]}{n:02d}"
+            taken.add(i["id"])
+            notes.append(f"{was} ({i['kind']} {i.get('type') or ''}) is {i['id']} now")
+        plan["inserts"].append(i)
+    follow_clock(plan)
+    if own:
+        fixed = [i["id"] for i in own if i in plan["inserts"] and i.get("type") != "cover" and not re.match(r"(block|beat|marker):", str(i.get("at") or ""))]
+        notes.insert(0, f"kept besides the text's scenes: {', '.join(i['id'] for i in own if i in plan['inserts']) or 'none'}"
+                     + (f"; placed by seconds, check them: {', '.join(fixed)}" if fixed else ""))
+    if gone:
+        notes.append(f"taken out, their block is gone: {'; '.join(gone)}: add them again where they belong now")
+    rest = stays_in_seconds(e, plan) if (old or {}).get("script_timing") not in (None, plan["script_timing"]) else []
+    return notes + (["these are seconds of the timing before and did not move, check each: " + "; ".join(rest)] if rest else [])
 
 
 def own_zones(old):
@@ -331,7 +387,7 @@ def meme_rights(meme_id):
     if not meme_id:
         return None
     import memes
-    m = (load_json(memes.index_path(project_root())) or {}).get(meme_id)
+    m = memes.load_index(project_root()).get(meme_id)
     if m is None:
         warn(f"--meme-id {meme_id}: not in the meme index (memes.py index); its rights stay unknown until memes.py prepare")
         return None
@@ -354,6 +410,7 @@ def cmd_add(a):
     e = edit_dir(a.edit)
     cap = load_json(e / "captions.json", {})
     with editing_plan(e) as plan:
+        read_music(e, plan, a, a.at)
         start = resolve_at(a.at, plan, cap)
         kind = a.kind
         pre = KINDS[kind]["prefix"]
@@ -361,7 +418,7 @@ def cmd_add(a):
         mode = a.mode or KINDS[kind]["modes"][0]
         seg = next((g for g in plan["segments"] if g["start"] <= start < g["end"]), None)
         ins = {"id": f"{pre}{n:02d}", "kind": kind, "segment": seg["id"] if seg else None, "start": round(start + a.offset, 3),
-               "at": a.at, **({"at_word": pin} if (pin := pin_span(a.at, plan, cap)) else {}),
+               "at": a.at, **word_pin(a.at, plan, cap),
                **({"offset": a.offset} if a.offset else {}), "dur": a.dur, "mode": mode, "what": a.what, "why": a.why, "query": a.query or "",
                "source": a.source, "candidate": None, "file": None, "src_in": 0.0,
                "transition_in": a.transition, "transition_out": a.transition_out or ("cut" if a.transition == "cut" else a.transition),
@@ -395,6 +452,7 @@ def cmd_md(a):
     s, eff, why = plan["settings"], plan["effective"], plan.get("fallback", {})
     ins = plan["inserts"]
     ext = online()  # the online part of the header and the download list only with the online add-on
+    lang = number_language(plan, load_json(e / "captions.json"), s)
     L = [f"# Visual plan: {plan['id']}", "",
          f"Brand **{plan['brand']}**, length {fmt_t(plan['duration'])}, intensity **{s['intensity']}**, "
          f"B-roll {'on' if eff.get('broll') else 'off'}, memes {'on' if eff.get('memes') else 'off'}, "
@@ -428,7 +486,7 @@ def cmd_md(a):
                        for i in over if i["kind"] == "broll") or "-"
         mm = "; ".join(f"**{i['id']}** {i['what']} ({i['dur']} s, {i['mode']}, {i['status']})"
                        for i in over if i["kind"] == "meme") or "-"
-        sn = "; ".join(f"**{i['id']}** {i.get('type')} {i['mode']}{experimental(i)}: {scene_text(i)} ({i['dur']} s, {i['status']})"
+        sn = "; ".join(f"**{i['id']}** {i.get('type')} {i['mode']}{experimental(i)}: {scene_text(i, lang)} ({i['dur']} s, {i['status']})"
                        for i in over if i["kind"] == "scene") or "-"
         sn = "; ".join([sn] * (sn != "-") + [f"**{i['id']}** callout “{' / '.join((i.get('text') or {}).get('lines') or [])}” "
                                              f"({i['dur']} s, {i['status']})" for i in over if i["kind"] == "callout"]) or "-"
@@ -444,7 +502,7 @@ def cmd_md(a):
             if i["kind"] == "scene":
                 src = i.get("source") or {}
                 L.append(f"- **{i['id']}** scene {i.get('type')} {fmt_t(i['start'])} +{i['dur']} s, {i['mode']}{experimental(i)}, tone "
-                         f"{scene_tone(i, s)}: {scene_text(i)}. What: {i['what']}. Why: {i['why']}. "
+                         f"{scene_tone(i, s)}: {scene_text(i, lang)}. What: {i['what']}. Why: {i['why']}. "
                          + (f"Source: {src.get('kind')}{' (' + src['ref'] + ')' if src.get('ref') else ''}. " if src else "")
                          + f"Transition {i.get('transition_in')}/{i.get('transition_out')}"
                          + (", subtitles hidden" if hides_subtitles(i, s) else "") + f". Status: {i['status']}")
@@ -726,8 +784,12 @@ def main():
     p.add_argument("--copy-video", action="store_true")
     p.set_defaults(fn=cmd_export)
     a = ap.parse_args()
-    if a.fn is cmd_validate:  # the reel's own settings and interface zone, wherever it runs (stage does the same)
+    # the reel's own settings and interface zone, wherever it runs (stage does the same)
+    if a.cmd in ("validate", "md", "add", "keep-clear", "shade"):
         a.edit = str(edit_dir(a.edit))
+        # the person's path is of the folder they are in; a file of that name in the reel's own folder comes first, as in add_scene
+        if getattr(a, "media", None) and not (Path(a.edit) / a.media).exists() and Path(a.media).exists():
+            a.media = str(Path(a.media).resolve())
         with at_home(a.edit):
             return a.fn(a)
     a.fn(a)

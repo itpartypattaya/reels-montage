@@ -51,7 +51,8 @@ with each shot's camera.
 ```
 A shot starts at `src` (a source second, stable when the speed changes; `"source": "cam-a.mov"` on a cut from several
 cameras whose seconds overlap; `seg` when that second appears twice in one file), or at
-`at` (a second or `word:<word>#n` of the finished video). `drift` is the push-in over the shot (+0.02–0.06), `whip`
+`at` (a second or `word:<word>#n` of the finished video; `camera.json` is yours and is not rewritten, so when a re-cut
+makes that number another phrase, `validate` names the shot and the number to put). `drift` is the push-in over the shot (+0.02–0.06), `whip`
 replaces the cut with a 7-frame move and a light motion blur, sin(πp)·6 px on screen at its peak whatever the zoom (it
 used to grow with the zoom, 7.8 px at ×1.3, and the faces went unreadable). The kit clamps the window to the frame (in the “framed” format, to the video inside its window). With no
 `camera.json` the template keeps its plain slow drift. While a card sits on the chest (hook, contrast, CTA), keep `cy`

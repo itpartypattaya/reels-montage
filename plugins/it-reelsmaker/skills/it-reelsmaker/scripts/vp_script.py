@@ -27,7 +27,7 @@ ROLES = ("hook", "setup", "label", "translation", "point", "punchline", "cta")
 ROLE_TYPE = {"hook": ("hook", "slam"), "label": ("hook", "slam"), "setup": ("quote", None),
              "translation": ("quote", None), "point": ("slogan", None), "punchline": ("slogan", None),
              "cta": ("cta", "tap")}
-TEXT_TYPES = ("hook", "quote", "slogan", "contrast", "cta")  # a block is text on screen; a list or a stat is its own scene
+TEXT_TYPES = ("hook", "quote", "slogan", "contrast", "cta", "stat", "list")  # a block is text on screen: a number and a list too
 ENDING_ROLES = ("punchline", "cta")  # the last block of a no-speech reel may hold the last 2 s (references/no-speaker.md)
 BPM_RANGE = (70, 140)
 SCRIPT_FPS = 30
@@ -68,7 +68,12 @@ def load_script(e):
         typ, _ = block_type(b)
         if typ not in TEXT_TYPES:
             sys.exit(f"{where} ({bid}): type {typ!r}: a script block is a text scene ({', '.join(TEXT_TYPES)}); "
-                     f"a list, a stat or a chat is a scene of its own (visual_plan.py add)")
+                     f"a chat or a screen has no place in the text's clock")
+        v, its = b.get("value"), b.get("items")
+        if typ == "stat" and not (isinstance(v, dict) and isinstance(v.get("to"), (int, float)) and not isinstance(v.get("to"), bool)):
+            sys.exit(f"{where} ({bid}): a stat needs its number: \"value\": {{\"to\": 12, \"suffix\": \"%\"}} (lines: what it is)")
+        if typ == "list" and not (isinstance(its, list) and 2 <= len(its) <= 6 and all(isinstance(x, str) and x.strip() for x in its)):
+            sys.exit(f"{where} ({bid}): a list needs its items: \"items\": 2-6 lines of the brief (lines: the title over them)")
         h = b.get("hold", 0.0)
         if not (isinstance(h, (int, float)) and not isinstance(h, bool) and 0 <= h <= 5):
             sys.exit(f"{where} ({bid}): hold {h!r}: seconds 0-5 the block stays after its reading")
@@ -91,7 +96,8 @@ def block_type(b):
 def script_id(doc):
     """The fingerprint of what sets the clock: each block's id, role, text and scene look."""
     keys = ("id", "role", "lines", "type", "variant", "mode", "tone", "label", "hold", "transition")
-    blob = json.dumps([{k: b.get(k) for k in keys} for b in doc["blocks"]], ensure_ascii=False, sort_keys=True)
+    # a number and a list only where there is one: a script timed before they were blocks stays timed
+    blob = json.dumps([{**{k: b.get(k) for k in keys}, **{k: b[k] for k in ("value", "items") if b.get(k)}} for b in doc["blocks"]], ensure_ascii=False, sort_keys=True)
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:12]
 
 
@@ -113,12 +119,25 @@ def scene_of(b, t, n=1):
             "segment": None,
             "start": t["start"], "dur": t["dur"], "at": f"block:{b['id']}", "tone": tone,
             "text": {"lines": list(b["lines"]), "accent": b.get("accent"), "label": b.get("label")},
-            "items": None, "value": None, "media": None, "interaction": None, "box": b.get("box"), "side": None,
+            "items": [{"text": x, "t": round(t["start"] + dt, 3)} for x, dt in zip(b["items"], t["items"])] if typ == "list" else None,
+            "value": dict(b["value"]) if typ == "stat" else None, "media": None, "interaction": None, "box": b.get("box"), "side": None,
             "source": {"kind": "brief", "ref": f"script.json#{b['id']}"},
             "what": b.get("what") or f"the script's {b['role']} block on screen",
             "why": b.get("why") or f"the brief's {b['role']} text, word for word",
             "transition_in": tr, "transition_out": tr, "sound": b.get("sound"), "hide_subtitles": True,
             "status": "planned", "fallback": "main footage", "script": b["id"], "role": b["role"]}
+
+
+def item_offsets(b, R):
+    """Seconds from a list block's start to each of its items, [] for another block: an item comes when the text before it (the
+    title first) has been read."""
+    from vp_core import norm_words, read_need
+    out, t = [], 0.0
+    if block_type(b)[0] == "list":
+        for before in [" ".join(b["lines"]), *b["items"][:-1]]:
+            t += max(R.get("item_gap_s", 0.6), read_need(len(norm_words(before)), R))
+            out.append(round(t, 3))
+    return out
 
 
 def read_frames(b, s, doc, fps=SCRIPT_FPS):
@@ -128,16 +147,20 @@ def read_frames(b, s, doc, fps=SCRIPT_FPS):
     conf = doc.get("scenes") or {}
     R = conf.get("reading") or {}
     tones = {k: v for k, v in (doc.get("scene_tones") or {}).items() if not k.startswith("_")}
-    sc = scene_of(b, {"start": 0.0, "dur": 1.0})
+    offsets = item_offsets(b, R)
+    sc = scene_of(b, {"start": 0.0, "dur": 1.0, "items": offsets})
     T = tones.get(scene_tone(sc, s)) or tones.get("calm") or {"in": 14, "out": 9, "hold": 0.4}
     lines = sc["text"]["lines"]
     label = str(sc["text"].get("label") or "")
-    n_words = len(norm_words(" ".join(([label] if label.strip() else []) + lines)))
+    n_words = len(norm_words(" ".join(([label] if label.strip() else []) + lines))) + (sc["type"] == "stat")  # the number itself
+    if offsets:  # the last item is read when the others have been
+        n_words = len(norm_words(b["items"][-1]))
     need = read_need(n_words, R)
     for n in range(1, int(MAX_BLOCK_S * fps) + 1):
         x = {**sc, "dur": n / fps}
         tl = scene_timeline(x, T, sc["mode"], fps, [], False)
-        rest = (tl["settle_to"] - text_full_on(x, sc["type"], lines, tl, fps, [])) / fps
+        full_on = max(tl["lead"], offsets[-1] * fps) + tl["inF"] if offsets else text_full_on(x, sc["type"], lines, tl, fps, [])
+        rest = (tl["settle_to"] - full_on) / fps
         if rest + 1e-6 >= need:
             return n, need
     sys.exit(f"script.json block {b['id']}: {n_words} words need more than {MAX_BLOCK_S:g} s on screen: split it")
@@ -166,7 +189,8 @@ def time_script(e, doc, bpm=None, fps=SCRIPT_FPS):
         # start + dur is exactly the next start at 3 decimals (no overlap of a thousandth between two scenes)
         out.append({"id": b["id"], "role": b["role"], "start": round(cur / fps, 3),
                     "dur": round(round(end / fps, 3) - round(cur / fps, 3), 3),
-                    "read": round(n / fps, 3), "need_s": need})
+                    "read": round(n / fps, 3), "need_s": need,
+                    **({"items": off} if (off := item_offsets(b, (cfg.get("scenes") or {}).get("reading") or {})) else {})})
         cur = end
     return {"script_id": script_id(doc), "fps": fps, "bpm": bpm, "duration": round(cur / fps, 3), "blocks": out}
 
@@ -302,7 +326,9 @@ def scene_issues(doc, tm, plan):
             errs.append(f"script.json block {bid}: shown twice ({', '.join(x['id'] for x in got)}): once is the rule")
         for sc in got:
             lines = [str(x) for x in ((sc.get("text") or {}).get("lines") or [])]
-            if [x.strip() for x in lines] != [str(x).strip() for x in b.get("lines") or []]:
+            own = [str(x.get("text", "")).strip() for x in sc.get("items") or [] if isinstance(x, dict)]
+            if [x.strip() for x in lines] != [str(x).strip() for x in b.get("lines") or []] or own != [str(x).strip() for x in b.get("items") or []] \
+                    or (sc.get("value") or None) != (b.get("value") or None):
                 errs.append(f"{sc['id']}: not the script word for word (block {bid}): «{' / '.join(lines)[:60]}» "
                             f"instead of «{' / '.join(b.get('lines') or [])[:60]}»: the brief's text is not edited")
             t = times.get(bid)

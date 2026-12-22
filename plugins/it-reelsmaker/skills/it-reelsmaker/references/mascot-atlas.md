@@ -40,7 +40,7 @@ python "${CLAUDE_SKILL_DIR}/scripts/mascot_atlas.py" atlas <brand> poses/       
 
 `--grid RxC` reads the sheet row by row; `--poses` names every cell in that order, `-` skips one. A single picture
 needs neither (it is `neutral`). The script writes `brands/<brand>/assets/mascot/atlas.png`, `rig.json`,
-`rig-check.png` and `rig-check.json` (the numbers and warnings, which `check` draws again), prints what it found and the `brand.py mascot <brand> --atlas assets/mascot/rig.json` command that
+`rig-check.png` and `rig-check.json` (the numbers and warnings, which `check` draws again, and the first guesses), prints what it found and the `brand.py mascot <brand> --atlas assets/mascot/rig.json` command that
 turns the mascot on in the profile. It does not edit `brand.json` itself. A run takes a few seconds per pose.
 
 What it does:
@@ -75,15 +75,18 @@ The eyes, mouth and colors are guesses. Check them on every pose:
    picture).
 3. An orange exclamation mark: a light part may have been cut with the background. Get a transparent PNG, or a version with that
    outline closed.
-4. Fix the guesses in `rig.json`, in atlas pixels: `eyes`, `mouth`, `mouthW`, `skin` (a sample of the face, `#rrggbb`),
+4. If the head of `neutral` was guessed wrong (the cross is not on the face, the poses come out at odd sizes), run
+   `atlas` again with `--head X,Y,W`: the point between the eyes and the head width in sheet pixels (the `head:` line
+   of the first run prints the guess to start from).
+5. Add `--symmetric` only when the character may be shown mirrored: no text, logo or one-sided detail. Without it the
+   kit never mirrors the picture.
+6. Last, when the cut is right, fix the guesses in `rig.json`, in atlas pixels: `eyes`, `mouth`, `mouthW`, `skin` (a sample of the face, `#rrggbb`),
    `ink` (the line color, used for the overlay mouth and the lashes). Then
    `python "${CLAUDE_SKILL_DIR}/scripts/mascot_atlas.py" check <brand> --fix` moves every pose so the point between
    its corrected eyes is the shared anchor, and draws the sheet again. Look again.
-5. If the head of `neutral` was guessed wrong (the cross is not on the face, the poses come out at odd sizes), run
-   `atlas` again with `--head X,Y,W`: the point between the eyes and the head width in sheet pixels (the `head:` line
-   of the first run prints the guess to start from).
-6. Add `--symmetric` only when the character may be shown mirrored: no text, logo or one-sided detail. Without it the
-   kit never mirrors the picture.
+   Running `atlas` again after that keeps the corrections while the cut comes out the same (as with `--symmetric`, mostly with
+   `--holes`). When it does not (another `--head`, another picture), it says so, starts from new guesses and saves the
+   corrected file as `rig.prev.json`: take the colors from there, correct the eyes and the mouth again.
 
 ## rig.json
 

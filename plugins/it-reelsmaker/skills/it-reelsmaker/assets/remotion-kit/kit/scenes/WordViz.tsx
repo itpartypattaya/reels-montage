@@ -1,6 +1,6 @@
 // Scene word: visualizes a word that has no footage (an abstraction): a mini diagram + caption (text.lines).
 // variant: grid-pick: a grid of mini cards, the chosen ones (value.to, 1–4) highlighted and framed by focus brackets (“200 → 5”);
-//          funnel: a funnel of 3–4 bars (captions from items); timeline: a line with dots appearing in turn (items, on their words);
+//          funnel: a funnel, a bar for every item (its caption; no items: 4 bars); timeline: a line with dots appearing in turn (items, on their words);
 //          icon: the media picture (a pictogram from the library) is revealed by a mask from top to bottom.
 // No growth arrows, check marks or globes (brand guideline bans): only geometry and brand colors.
 import React from "react";
@@ -34,7 +34,7 @@ export const WordViz: React.FC<{ c: SceneCtx }> = ({ c }) => {
 
   let visual: React.ReactNode = null;
   if (variant === "funnel") {
-    const n = Math.min(4, Math.max(3, spec.items?.length ?? 4));
+    const n = spec.items?.length || 4;
     const gap = 12;
     const bh = Math.min(96, Math.floor((vh - gap * (n - 1)) / n));
     visual = (
@@ -44,13 +44,15 @@ export const WordViz: React.FC<{ c: SceneCtx }> = ({ c }) => {
           const last = k === n - 1;
           const w = gw * (1 - (0.66 * k) / Math.max(1, n - 1));
           const txt = spec.items?.[k]?.text;
+          // the last bar is the narrowest and carries the outcome: letters past its edge were lost on the field
+          const lab = fitSize({ text: glue(txt ?? ""), size: Math.round(bh * 0.4), font: fonts.body, weight: 600, maxWidth: w * 0.92 - 16, ready });
           return (
             <div key={k} style={{ position: "relative", width: w, height: bh, opacity: p, display: "flex", alignItems: "center",
               justifyContent: "center" }}>
               {/* the bar grows in width, the caption is not squeezed */}
               <div style={{ position: "absolute", inset: 0, backgroundColor: last ? surf.hiBg : soft, transform: `scaleX(${0.6 + 0.4 * p})`,
                 clipPath: "polygon(0 0, 100% 0, 96% 100%, 4% 100%)" }} />
-              {txt ? <span style={{ position: "relative", fontFamily: fonts.body, fontWeight: 600, fontSize: Math.round(bh * 0.4),
+              {txt ? <span style={{ position: "relative", fontFamily: fonts.body, fontWeight: 600, fontSize: lab,
                 color: last ? surf.hiText : surf.text, whiteSpace: "pre" }}>{glue(txt)}</span> : null}
             </div>
           );

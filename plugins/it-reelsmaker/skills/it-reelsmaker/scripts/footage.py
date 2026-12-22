@@ -23,13 +23,13 @@ cutaway cut.py made with "extract" in cut.json (edit/<id>/<name>.mp4) is already
 too (found by search and plan-search, described by the extract's "what" or footage.py describe), and pick takes it as
 it is, without a second look (T5: the look applied twice turned a white wall pink). Other footage (a library, online,
 photos): --lut brand|<hald.png> at --lut-strength; --grade is a filter chain BEFORE that LUT (a correction, like
-look.correct), not after it.
+look.correct), not after it. An HDR video (a phone's HLG or PQ) becomes an ordinary bt709 clip before any of it.
 
 Search scores the share of the query's words found in a file's name, description and tags. plan-search scores each
 B-roll insert by its "query" (its "what" when there is no query, or when the query finds nothing), with the same
 scoring as search, and keeps candidates at --min-score 0.5 or more. An insert with no candidate is marked skipped
-(the main footage stays) with the way back: describe the footage, then plan-search --retry, or try other words with
-plan-search --insert b01 --query "...".
+(the main footage stays), or, with code scenes on (the default), pending: it waits for a code scene. Both have the same
+way back: describe the footage, then plan-search --retry, or try other words with plan-search --insert b01 --query "...".
 
 index of the whole project writes the shared contact sheets _footage_index/sheet-NN.jpg; index --dir writes sheets
 named after those folders (_footage_index/<folder>-sheet-NN.jpg) and leaves the shared ones alone. describe takes a
@@ -45,11 +45,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reels_common import (IMAGE_EXT, PHOTO_EXT, VIDEO_EXT, UnreadablePhoto, brand_file, edit_dir, editing_json, effective, library_dirs, load_config,
                           load_json, online, photo_input, probe, project_root, rel, run, save_json, save_text, score,
                           photo_file, upright_image, upright_size, utf8_stdio, warn)
-from cut import extract_path, load_cut, look_chain, lut_inputs
+from cut import BT709, HALD_IN, extract_path, from_seek, load_cut, look_chain, lut_inputs, still_before, to_sdr
 from pic_track import MOVES  # a picture shot's own motion (cut.json picture)
 import photo_move  # noqa: E402  the path of a photo shot with an ROI (cut.json picture shots -> roi)
 
 NO_FOOTAGE = "no footage in any enabled source"  # plan-search's skip reason: --retry looks for these again
+TO_CODE = "generated (codescene.py)"  # plan-search's own words on an insert it left to a code scene: --retry looks for these too
 MAX_PAD_S = 0.5  # how much a short source may be stretched with a freeze frame (tpad clone); more -> other footage
 EXCLUDE_DIRS = {"edit", "node_modules", "out", "_catalog", ".git", "plans", "memes"}
 
@@ -391,7 +392,7 @@ def cmd_index(a):
             try:
                 if p.suffix.lower() in VIDEO_EXT:
                     run(["ffmpeg", "-v", "error", "-y", "-ss", f"{(info['dur'] or 1) * frac:.2f}", "-i", p, "-frames:v", "1",
-                         "-vf", f"scale={T}:-2", tmp])
+                         "-vf", ",".join(filter(None, [f"scale={T}:-2", to_sdr(p, info)])), tmp])
                     im = Image.open(tmp).convert("RGB")
                 else:
                     im = upright_image(p).convert("RGB")  # as the phone shows it and as prepare() uses it
@@ -486,19 +487,30 @@ def cmd_plan_search(a):
 
     def wanted(i):
         """A B-roll insert without a file that is still planned; with --retry (or named with --insert) also one this
-        command skipped earlier for lack of footage."""
+        command skipped earlier for lack of footage or left to a code scene (review 2026-12-23: with code scenes on, as
+        by default, the second search passed it by without a word). One whose scene the person asked for (its source was
+        "generated" in the plan) is searched only when it is named; a paid clip on its way has other words in fallback."""
         if i["kind"] != "broll" or i.get("file") or (ids and i["id"] not in ids):
             return False
-        return i["status"] == "planned" or (i["status"] == "skipped" and (a.retry or ids)
-                                            and str(i.get("fallback", "")).startswith(NO_FOOTAGE))
+        why = str(i.get("fallback", ""))
+        return i["status"] == "planned" or (i["status"] == "skipped" and (a.retry or ids) and why.startswith(NO_FOOTAGE)) or (
+            i["status"] == "pending" and why.startswith(TO_CODE) and (bool(ids) or (a.retry and i.get("auto_source") == "generated")))
 
+    todo = {i["id"] for i in plan["inserts"] if wanted(i)}
     for i in plan["inserts"]:
-        if not wanted(i):
+        if i["id"] not in todo:
+            waits = i["kind"] == "broll" and not i.get("file") and str(i.get("fallback", "")).startswith((NO_FOOTAGE, TO_CODE))
+            if i["id"] in ids or (i["kind"] == "broll" and not ids and (not todo or (a.retry and waits))):
+                state = i["status"] + (f", {i['file']}" if i.get("file") else f": {i['fallback']}" if i.get("fallback") else "")
+                print(f"{i['id']}: not searched ({state if i['kind'] == 'broll' else 'not a B-roll insert'})"
+                      + (f"; to search for it: footage.py plan-search {a.edit} --insert {i['id']}" if waits else ""))
             continue
         was = i["status"]
+        own = i["source"] not in ("auto", i.get("auto_source"))  # the person's choice: a search by name does not make it automatic
         if a.query:
             i["query"] = a.query
-        src = "auto" if i["source"] == i.get("auto_source") else i["source"]  # found by an earlier automatic search
+        # chosen by an earlier automatic search, or a code scene waits and the person asks for footage instead
+        src = "auto" if i["source"] == i.get("auto_source") or was == "pending" else i["source"]
         on = {"project": o["eff"].get("project_footage"), "local": o["eff"].get("local_footage")}
         want = ([src] if on[src] else []) if src in on else \
             [n for n in names if n not in ("project", "local")] if src == "online" else \
@@ -529,9 +541,13 @@ def cmd_plan_search(a):
             print(f"{i['id']}: {used}: {len(found)} candidates, best: {found[0]['title'][:60]} ({found[0]['score']})")
         elif src in ("auto", "generated") and (o["eff"].get("generated_code") or o["eff"].get("generated_prompts")):
             i["source"], i["status"] = "generated", "pending"
+            if src == "auto" and not own:
+                i["auto_source"] = "generated"
             i.setdefault("gen", {k: "" for k in GEN_FIELDS})
-            i["fallback"] = "generated (codescene.py); main footage until there is a clip"
+            i["fallback"] = f"{TO_CODE}; main footage until there is a clip"
             print(f"{i['id']}: no ready footage -> generated (fill in gen, then codescene.py or addon.py gen)")
+            print(f"  new footage: describe it (footage.py describe <file> \"...\"), then footage.py plan-search {a.edit} "
+                  f"--insert {i['id']}")
         else:
             i["status"] = "skipped"
             i["fallback"] = f"{NO_FOOTAGE}: main footage"
@@ -550,7 +566,8 @@ def lut_chain(lut, strength):
     if not lut:
         return None
     s = max(0.0, min(1.0, strength))
-    return f"split[a][b];[b][1:v]haldclut[l];[l][a]blend=all_mode=normal:all_opacity={s:.2f}" if s < 0.999 else "[0:v][1:v]haldclut"
+    return (f"split[a][b];[b]{HALD_IN}[c];[c][1:v]haldclut[l];[l][a]blend=all_mode=normal:all_opacity={s:.2f}" if s < 0.999
+            else f"[0:v]{HALD_IN}[c];[c][1:v]haldclut")
 
 
 class ShortSource(ValueError):
@@ -599,9 +616,11 @@ def prepare(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=1.0, 
     is_img = src.suffix.lower() in IMAGE_EXT
     fx, fy = (max(0.0, min(1.0, float(v))) for v in focus)
     n = round(dur * 30)
+    sdr = ""
     if is_img:
         # photo -> a clip with a slow push-in; cover: crop and push in towards focus, contain: the whole photo on a blurred background
         pre_in, turn = photo_input(src)  # upright by its EXIF tag whatever ffmpeg itself does with it
+        turn = ",".join(filter(None, [turn, to_sdr(src, probe(src))]))
         head0 = f"[0:v]{turn}," if turn else "[0:v]"
         if fit == "cover":
             zp = f"zoompan=z='1+0.06*on/{n}':x='(iw-iw/zoom)*{fx}':y='(ih-ih/zoom)*{fy}':d={n}:s=1080x1920:fps=30"
@@ -615,7 +634,9 @@ def prepare(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=1.0, 
         inputs = [*pre_in, "-i", src]
     else:
         pad = 0.0
-        src_dur = probe(src).get("dur")
+        info = probe(src)
+        src_dur = info.get("dur")
+        lead = still_before(src, info, start, speed / 30)
         if src_dur:
             if start >= src_dur - 0.05:
                 raise ShortSource(f"{src.name}: --in {start:.2f} s is past the end of the file ({src_dur:.2f} s)")
@@ -628,27 +649,32 @@ def prepare(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=1.0, 
                                       f"but the insert is {dur} s: take other footage or a smaller --in")
                 pad = short + 0.1
                 warn(f"{src.name}: {short:.2f} s short; the tail is filled with a freeze of the last frame")
-        pre = [f"setpts=(PTS-STARTPTS)/{speed}"] if speed != 1.0 else []
-        tail = [f"tpad=stop_mode=clone:stop_duration={pad:.3f}"] if pad else []
+        pre = [from_seek(lead, speed)] if lead else [f"setpts=(PTS-STARTPTS)/{speed}"] if speed != 1.0 else []
+        rate = "fps=30:start_time=0" if lead else "fps=30"
+        sdr = to_sdr(src, info)  # before the backdrop: darkened in HDR values it came out grey, and overlay leaves 8 bits
+        tail = ([f"tpad=stop_mode=clone:stop_duration={pad:.3f}"] if pad else []) + ([sdr] if sdr else [])
         if fit == "cover":
             geom = (f"scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
                     f"crop=1080:1920:(iw-1080)*{fx}:(ih-1920)*{fy}")
-            body = "[0:v]" + ",".join(pre + [geom, "fps=30"] + tail)
+            body = "[0:v]" + ",".join(pre + [geom, rate] + tail)
         else:
-            fg = ",".join(pre + ["scale=1080:1920:force_original_aspect_ratio=decrease", "fps=30"] + tail)
+            even = ":force_divisible_by=2" if sdr else ""  # zscale refuses an odd height
+            fg = ",".join(pre + [f"scale=1080:1920:force_original_aspect_ratio=decrease{even}", rate] + tail)
             body = (f"[0:v]{fg},split[f][g];[g]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
                     f"boxblur=30:3,eq=brightness=-0.08[bg];[bg][f]overlay=(W-w)/2:(H-h)/2")
-        inputs = ["-ss", f"{start:.3f}", "-t", f"{dur * speed + 0.5:.3f}", "-i", src]
+        inputs = ["-ss", f"{start - lead:.3f}", "-t", f"{lead + dur * speed + 0.5:.3f}", "-i", src]
     head = body + (f",{grade}" if grade else "")
+    # an HDR clip is bt709 now: marked so throughout, or Remotion would convert it a second time
+    end = f"scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,{BT709}[v]" if sdr else "format=yuv420p[v]"
     if look:  # the same look as the rough cut: cut.py's chain, the HALD image on input 1
-        filt = look_chain(look, head, "v")
+        filt = look_chain(look, head, "v", converted=bool(sdr))
         inputs += lut_inputs(look)
     elif lut:
-        lc = lut_chain(lut, lut_strength).replace("split[a][b]", "[v0]split[a][b]").replace("[0:v][1:v]haldclut", "[v0][1:v]haldclut")
-        filt = head + ",setsar=1[v0];" + lc + ",format=yuv420p[v]"
+        lc = lut_chain(lut, lut_strength).replace("split[a][b]", "[v0]split[a][b]").replace(f"[0:v]{HALD_IN}", f"[v0]{HALD_IN}")
+        filt = head + ",setsar=1[v0];" + lc + "," + end
         inputs += ["-i", lut]
     else:
-        filt = head + ",setsar=1[v0];[v0]format=yuv420p[v]"
+        filt = head + ",setsar=1[v0];[v0]" + end
     try:
         run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", filt, "-map", "[v]", "-an",
              "-frames:v", str(n), "-r", "30", "-c:v", "libx264", "-preset", "medium", "-crf", "17",
@@ -690,22 +716,24 @@ def prepare_shot(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=
     # a moving frame is cut from a larger one, so the push-in never upscales its last frame
     bw, bh = (2 * round(w * 0.6), 2 * round(h * 0.6)) if zp else (w, h)
 
-    def framing(head):
+    def framing(head, sdr=""):  # sdr: an HDR clip's to_sdr, before the backdrop and the move (zoompan drops the HDR marks)
+        sdr = sdr and "," + sdr
         if fit == "cover":
             return (f"{head}scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=lanczos,"
-                    f"crop={bw}:{bh}:(iw-{bw})*{fx}:(ih-{bh})*{fy}")
-        fg = f"scale={bw}:{bh}:force_original_aspect_ratio=decrease:flags=lanczos"
+                    f"crop={bw}:{bh}:(iw-{bw})*{fx}:(ih-{bh})*{fy}{sdr}")
+        fg = f"scale={bw}:{bh}:force_original_aspect_ratio=decrease:flags=lanczos" + (":force_divisible_by=2" if sdr else "")
         if is_img:  # a small photo is not blown up past MAX_UP of its own size: smaller, sharp, on the blurred field
             pw, ph = upright_size(src)
             cap = photo_move.MAX_UP * bw / w  # MAX_UP on the screen = this many px of the working frame per photo px
             if min(bw / pw, bh / ph) > cap:
                 fg = f"scale={2 * round(pw * cap / 2)}:{2 * round(ph * cap / 2)}:flags=lanczos"
-        return (f"{head}split[f][g];[g]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
-                f"boxblur=30:3,eq=brightness=-0.08[bg];[f]{fg}[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
+        return (f"{head}split[f][g];[g]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh}{sdr},"
+                f"boxblur=30:3,eq=brightness=-0.08[bg];[f]{fg}{sdr}[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
 
     path = photo_move.plan(upright_size(src), (w, h), n, move, roi, fit) if is_img and roi is not None else None
     if is_img:
         pre_in, turn = photo_input(src)  # upright by its EXIF tag whatever ffmpeg itself does with it
+        turn = ",".join(filter(None, [turn, to_sdr(src, probe(src))]))
         inputs = [*pre_in, "-loop", "1", "-framerate", str(fps), "-t", f"{(n + 1) / fps:.4f}", "-i", src]
         if path is not None:
             body = roi_body(path, turn, w, h, fps)
@@ -723,17 +751,17 @@ def prepare_shot(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=
             raise ShortSource(f"{src.name}: the shot needs {dur:.2f} s from {start:.2f} s at speed {speed:g}, the file "
                               f"has {have:.2f} s usable (it is {src_dur:.2f} s long): take a shorter shot, an earlier "
                               f"start or another clip (no freeze frame and no repeat is added)")
-        pre = f"setpts=(PTS-STARTPTS)/{speed}," if speed != 1.0 else ""
+        lead = still_before(src, info, start, speed / fps)
+        pre = from_seek(lead, speed) + "," if lead else f"setpts=(PTS-STARTPTS)/{speed}," if speed != 1.0 else ""
         # start_time=0: a start between two source frames would leave the first slot empty and the clip a frame short (cut.py)
-        body = framing(f"[0:v]{pre}fps={fps}:start_time=0,")
+        sdr = to_sdr(src, info)
+        body = framing(f"[0:v]{pre}fps={fps}:start_time=0,", sdr)
         if zp:
             body += "," + zp.replace("zoompan=", "zoompan=d=1:", 1)
-        inputs = ["-ss", f"{start:.3f}", "-t", f"{dur * speed + 0.5:.3f}", "-i", src]
+        inputs = ["-ss", f"{start - lead:.3f}", "-t", f"{lead + dur * speed + 0.5:.3f}", "-i", src]
+    filt = look_chain(look or {}, body, "v", matrix=None if is_img else info.get("matrix"), converted=not is_img and bool(sdr))
     if look:
-        filt = look_chain(look, body, "v", matrix=None if is_img else info.get("matrix"))
         inputs += lut_inputs(look)
-    else:
-        filt = look_chain({}, body, "v", matrix=None if is_img else info.get("matrix"))
     run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", filt, "-map", "[v]", "-an", "-frames:v", str(n),
          "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-movflags", "+faststart", out])
     info = probe(out)
@@ -950,8 +978,8 @@ def main():
     p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_search)
     p = sub.add_parser("plan-search"); p.add_argument("edit"); p.add_argument("--limit", type=int, default=5)
     p.add_argument("--min-score", type=float, default=0.5)
-    p.add_argument("--retry", action="store_true", help="search again for inserts this command skipped for lack of footage")
-    p.add_argument("--insert", nargs="+", metavar="ID", help="only these inserts (a skipped one is searched again)")
+    p.add_argument("--retry", action="store_true", help="search again for inserts this command found no footage for")
+    p.add_argument("--insert", nargs="+", metavar="ID", help="only these inserts (one with no footage found is searched again)")
     p.add_argument("--query", help="with one --insert: new search words, saved to the insert")
     p.set_defaults(fn=cmd_plan_search)
     p = sub.add_parser("pick"); p.add_argument("edit"); p.add_argument("insert"); p.add_argument("--candidate", type=int, help="its number in the list (default: the one picked before, else 0)")

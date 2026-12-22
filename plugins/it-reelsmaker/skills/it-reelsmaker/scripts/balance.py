@@ -62,9 +62,10 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cut import load_cut, lut_inputs, video_graph
+from cut import load_cut, lut_inputs, to_sdr, video_graph
 from reels_common import (PHOTO_EXT, edit_dir, editing_json, local_media_args, photo_file, photo_input, project_root, rel,
                           utf8_stdio, warn)
+from reels_common import probe as media_probe
 
 TILE_W = 360            # px: each frame's width in the measured still
 SHEET_W = 1600          # px: the comparison image's width at most
@@ -147,25 +148,29 @@ def inputs_key(cut, e, project, speed=None):
     measurement."""
     import hashlib
     from cut import norm_look, resolve
-    files, own = {}, []
+    files, own, hdr = {}, [], []
     for name, sv in (cut.get("sources") or {}).items():
         sv = sv if isinstance(sv, dict) else {"file": sv}
         p = resolve(sv.get("file") or "", project, e)
         files[name] = p.stat().st_size if p.is_file() else None
+        hdr += [name] if p.is_file() and to_sdr(p, media_probe(p)) else []
         own += [name] if sv.get("look") else []
     look = cut.get("look") if isinstance(cut.get("look"), dict) else {}
     lut = norm_look(look, e, project)["lut"] if look.get("lut") else None
-    return json.dumps({"files": files, "lut": hashlib.sha1(Path(lut).read_bytes()).hexdigest()[:12] if lut else None,
+    more = {"hdr": sorted(hdr)} if hdr else {}  # converted since 1.47: gains measured on the raw HDR values tint the picture
+    return json.dumps({**more, "files": files, "lut": hashlib.sha1(Path(lut).read_bytes()).hexdigest()[:12] if lut else None,
                        "own_look": sorted(own), "speed": [cut.get("speed"), speed] if cut.get("picture") else None},
                       sort_keys=True, ensure_ascii=False)
 
 
 def inputs_same(mark, look, now):
     """Does the mark's measurement still stand for these inputs? A mark made before 1.41 has none: it stands, except
-    under a LUT at partial strength, which was laid on at the opposite strength then."""
+    under a LUT at partial strength, which was laid on at the opposite strength then, and for an HDR source."""
     if "inputs" in mark:
         return mark["inputs"] == now
     from cut import LUT_MIX
+    if "hdr" in json.loads(now):
+        return False
     return not look.get("lut") or float(look.get("lut_mix", LUT_MIX)) >= 0.999
 
 
@@ -283,7 +288,7 @@ def write_still(c, spec, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     f = out_dir / f"still-{source_id}-{t:.2f}.png"
     ffmpeg([*frame_input(sv, t), "-frames:v", "1", "-vf",
-            ",".join(filter(None, [upright(sv), sv["scale"], "setsar=1"])), f])
+            ",".join(filter(None, [upright(sv), sv["scale"], to_sdr(sv["path"], sv["info"]), "setsar=1"])), f])
     return (f, *frame_size(sv))
 
 
@@ -316,7 +321,7 @@ def make_still(c, times, tmp):
     files = []
     for k, (name, t) in enumerate(times):
         sv = c["sources"][name]
-        vf = ",".join(filter(None, [upright(sv), sv["scale"], f"scale={TILE_W}:-2:flags=area", "setsar=1"]))
+        vf = ",".join(filter(None, [upright(sv), sv["scale"], to_sdr(sv["path"], sv["info"]), f"scale={TILE_W}:-2:flags=area", "setsar=1"]))
         f = tmp / f"frame{k}.png"
         ffmpeg([*frame_input(sv, t), "-frames:v", "1", "-vf", vf, f])
         files.append(f)
@@ -334,7 +339,7 @@ def make_patches(c, refs, tmp):
         sv = c["sources"][r["source"]]
         x, y, w, h = r["box"]
         f = tmp / f"patch{k}.png"
-        vf = ",".join(filter(None, [upright(sv), sv["scale"], "setsar=1", f"crop={w}:{h}:{x}:{y}"]))
+        vf = ",".join(filter(None, [upright(sv), sv["scale"], to_sdr(sv["path"], sv["info"]), "setsar=1", f"crop={w}:{h}:{x}:{y}"]))
         ffmpeg([*frame_input(sv, r["t"]), "-frames:v", "1", "-vf", vf, f])
         files.append(f)
         offsets.append(x0)

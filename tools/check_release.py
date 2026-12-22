@@ -8,7 +8,7 @@ Usage:
     python tools/check_release.py [--private-terms FILE]
 
 --private-terms: a local file (kept outside the repo) with one term per line that must not appear
-anywhere in the public repository (every tracked file's name and content, plugins or not): real brand names,
+anywhere in the public repository (the name and content of every file git tracks or would add): real brand names,
 people, private paths.
 """
 import argparse
@@ -325,24 +325,26 @@ def check_plugin(pdir, private_terms):
 
 def check_repo_terms(private_terms):
     """The whole public repository is published, not only plugins/: tests, docs, tools and the workflows too.
-    Every tracked file's name is checked, and the content of every tracked file outside plugins/ (check_plugin reads
-    the plugins' content). An image or a font is not read; a file that is not UTF-8 text is read with replacements."""
+    The name of every file is checked, and the content of every file outside the plugins' folders (check_plugin reads the
+    plugins' content): the tracked ones and the new ones not added yet, since the check runs before the commit; not what git
+    ignores. An image or a font is not read; a file that is not UTF-8 text is read with replacements."""
     try:
-        out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+        out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT,
+                             capture_output=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError) as e:
         errors.append(f"git ls-files failed ({e}): the repository was not checked for private terms")
         return
-    tracked = [p for p in out.decode("utf-8").split("\0") if p]
-    if not tracked:
+    files = [p for p in out.decode("utf-8").split("\0") if p]
+    if not files:
         errors.append("git ls-files listed no files: the repository was not checked for private terms")
         return
-    for rel in tracked:
+    for rel in files:
         name = rel.lower()
         for term in private_terms:
             if term.lower() in name:
                 errors.append(f"{rel}: private term {term!r} in the file name")
         f = ROOT / rel
-        if rel.startswith("plugins/") or Path(rel).suffix.lower() in IMAGE_FONT_EXT or not f.is_file():
+        if rel.startswith("plugins/") and rel.count("/") > 1 or Path(rel).suffix.lower() in IMAGE_FONT_EXT or not f.is_file():
             continue
         text = f.read_text(encoding="utf-8", errors="replace").lower()
         for term in private_terms:

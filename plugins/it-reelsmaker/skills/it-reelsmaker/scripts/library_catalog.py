@@ -13,7 +13,8 @@ The folder: --dir; otherwise every folder in library_dirs (reel settings: defaul
 it-reelsmaker.json -> assets_dir (a relative path there is relative to the project folder).
 
 Output in <folder>/_catalog/: catalog.json (everything), catalog.md (to read), the .jpg and .txt files in sheets/ (overview sheets
-of images and videos, 80 per sheet: number on the sheet -> file -> verdict). verdicts.json and memes.json (the
+of images and videos, 80 per sheet: number on the sheet -> file -> verdict; only the changed sheets are drawn again).
+A run that was interrupted goes on where it stopped: what it measured waits in catalog.part.json. verdicts.json and memes.json (the
 reaction-meme annotation) in _catalog/ are yours: the script never changes them.
 
 What is recorded:
@@ -65,6 +66,7 @@ OUT = None    # ROOT / "_catalog"
 AUDIO = {".wav", ".mp3", ".m4a", ".flac", ".aac", ".ogg"}
 VIDEO = {".mp4", ".mov", ".webm", ".gif"}
 IMAGE = {".png", ".jpg", ".jpeg", ".webp"}
+SAVE_EVERY = 20  # files measured between two saves of catalog.part.json
 VERDICT_WORDS = ("ok", "caution", "no", "check license")
 # Top folder names that hold music (case-insensitive); any other audio is a sound effect. The last one is the Russian
 # word for "music", given as Unicode code points so that this file stays plain English text.
@@ -258,11 +260,20 @@ def thumb(p, T=150, dur=None):
     return bg
 
 
-def sheets(entries, out=None):
-    sd = (out or OUT) / "sheets"
-    sd.mkdir(parents=True, exist_ok=True)
-    for f in sd.iterdir():
-        f.unlink()
+def drawn_as(p):
+    """What the overview sheet p was drawn from (the mark sheets() leaves in it), None without it."""
+    try:
+        with Image.open(p) as im:
+            return im.info.get("comment")
+    except OSError:
+        return None
+
+
+def sheets(entries, work):
+    """Draw the overview sheets that changed, each one put in place as soon as it is ready -> the names of all of them."""
+    sd = OUT / "sheets"
+    sd.mkdir(exist_ok=True)
+    wanted = set()
     by = {}
     for e in entries:
         if e["kind"] == "visual":
@@ -274,20 +285,28 @@ def sheets(entries, out=None):
             name += "-" + hashlib.sha1(folder.encode("utf-8")).hexdigest()[:4]
         for page in range(0, len(items), 80):
             chunk = items[page:page + 80]
+            stem = f"{name}_{page // 80}"
+            jpg, txt = f"{stem}.jpg", f"{stem}.txt"
+            wanted |= {jpg, txt}
+            mark = hashlib.sha1(json.dumps(chunk, sort_keys=True).encode()).hexdigest().encode()
+            if (sd / txt).is_file() and drawn_as(sd / jpg) == mark:
+                continue
             rows = (len(chunk) + cols - 1) // cols
             sheet = Image.new("RGB", (cols * T, rows * (T + 14)), (255, 255, 255))
             d = ImageDraw.Draw(sheet)
             for i, e in enumerate(chunk):
                 x, y = (i % cols) * T, (i // cols) * (T + 14)
                 sheet.paste(thumb(ROOT / e["path"], T, e.get("dur")).convert("RGB"), (x, y))
-                mark = {"no": (200, 0, 0), "caution": (200, 120, 0), "check license": (200, 120, 0)}.get(
+                stripe = {"no": (200, 0, 0), "caution": (200, 120, 0), "check license": (200, 120, 0)}.get(
                     e["verdict"], (0, 120, 0)) if e["verdict"] else (110, 110, 110)
-                d.rectangle([x, y + T, x + T - 1, y + T + 13], fill=mark)
+                d.rectangle([x, y + T, x + T - 1, y + T + 13], fill=stripe)
                 d.text((x + 3, y + T + 1), str(page + i), fill=(255, 255, 255))
-            stem = f"{name}_{page // 80}"
-            sheet.save(sd / f"{stem}.jpg", quality=80)
-            (sd / f"{stem}.txt").write_text("\n".join(
+            sheet.save(work / jpg, quality=80, comment=mark)
+            (work / txt).write_text("\n".join(
                 f"{page + i}\t{e['path']}\t{e['verdict'] or '-'}" for i, e in enumerate(chunk)), encoding="utf-8")
+            for f in (txt, jpg):  # the marked picture last: a sheet stopped halfway is drawn again
+                os.replace(work / f, sd / f)
+    return wanted
 
 
 def fmt_md(entries, verdicts=None):
@@ -340,6 +359,11 @@ def build(full=False, vfile=None):
     cache_f = OUT / "catalog.json"
     cache = {} if full or not cache_f.exists() else \
         {e["path"]: e for e in load_json(cache_f, [])}
+    # what an interrupted run measured; --full goes on only from a --full, else it would not measure everything
+    part_f = OUT / "catalog.part.json"
+    part = load_json(part_f, {})
+    done = {} if full and not part.get("full") else {e["path"]: e for e in part.get("files", [])}
+    cache.update(done)
     entries = []
     files = sorted(p for p in ROOT.rglob("*") if p.is_file() and "_catalog" not in p.relative_to(ROOT).parts[:-1])
     for n, p in enumerate(files):
@@ -357,26 +381,26 @@ def build(full=False, vfile=None):
                  "size": st.st_size, "mtime": int(st.st_mtime)}
             e.update(audio_info(p) if kind in ("sfx", "music") else visual_info(p))
             print(f"{n + 1}/{len(files)} {rel}", flush=True)
+            done[rel] = e
+            if len(done) % SAVE_EVERY == 0:
+                save_json(part_f, {"full": full, "files": list(done.values())})
         e["verdict"], e["why"] = verdict(rel, verdicts)
         if rights_block(rel, verdicts):
             e["rights_block"] = True
         else:
             e.pop("rights_block", None)  # a lifted ban must not stay from the cache
         entries.append(e)
+    if done:
+        save_json(part_f, {"full": full, "files": list(done.values())})
     with tempfile.TemporaryDirectory(prefix=".build-", dir=OUT) as work:
-        work = Path(work)
-        sheets(entries, work)
+        wanted = sheets(entries, Path(work))
         with locked(cache_f):
-            sd = OUT / "sheets"
-            sd.mkdir(exist_ok=True)
-            wanted = {p.name for p in (work / "sheets").iterdir()}
-            for p in (work / "sheets").iterdir():
-                os.replace(p, sd / p.name)
-            for p in sd.iterdir():
+            for p in (OUT / "sheets").iterdir():
                 if p.name not in wanted:
                     p.unlink()
             save_text(OUT / "catalog.md", fmt_md(entries, verdicts))
             save_json(cache_f, entries)
+            part_f.unlink(missing_ok=True)
     cnt = {}
     for e in entries:
         cnt[(e["kind"], e["verdict"] or "-")] = cnt.get((e["kind"], e["verdict"] or "-"), 0) + 1

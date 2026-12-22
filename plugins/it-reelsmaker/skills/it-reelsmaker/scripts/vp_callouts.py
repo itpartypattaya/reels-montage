@@ -4,9 +4,9 @@ of its own: the other scripts take these names from visual_plan."""
 import hashlib, json, math, re, shutil, sys
 from pathlib import Path
 
-from reels_common import (CORNER_BOX, LINE_FACE_MARGIN, SUB_BAND, edit_dir, framed_at, framed_source, load_config,
+from reels_common import (CORNER_BOX, LINE_FACE_MARGIN, edit_dir, framed_at, framed_source, load_config,
                           load_json, ui_safe, ui_zone, warn)
-from vp_core import (NUM_RE, STATUSES, _ru, editing_plan, fmt_t, jround, no_footage, overlap, pin_span, read_need, resolve_at, srgb_lum)
+from vp_core import (NUM_RE, STATUSES, _ru, editing_plan, fmt_t, jround, no_footage, overlap, read_need, resolve_at, srgb_lum, word_pin)
 from pic_track import own_motion, pic_shots
 from vp_camera import (camera_at, plan_camera)
 from vp_scenes import (COVER_MODES, RUBRIC_BOX, SCENE_SOURCES, rubric_span, default_box, hidden_windows, hides_subtitles, scene_tone)
@@ -37,9 +37,7 @@ def check_callouts(e, plan, s, doc, fdata, callouts, brolls, memes, scenes, corn
     fps = (doc.get("scenes") or {}).get("fps", 30)
     R = (doc.get("scenes") or {}).get("reading") or {}
     tones = {k: v for k, v in (doc.get("scene_tones") or {}).items() if not k.startswith("_")}
-    lb = ml.layout(s, doc).get("subtitles_band", list(SUB_BAND))
-    pb = plan.get("subtitles_band") or lb  # the band stage measured for the render, and the layout's
-    band = [min(lb[0], pb[0]), max(lb[1], pb[1])] if (s.get("subtitles") or "accent") != "none" else None
+    band = ml.sub_band(e, plan, s, doc)
     zx0, zy0, zx1, zy1 = ui_zone()  # the label: the safe zone, 40 px off the left edge by default
     ui = ui_safe()
     step = (fdata or {}).get("step", 0.25)
@@ -246,7 +244,7 @@ def check_callouts(e, plan, s, doc, fdata, callouts, brolls, memes, scenes, corn
             # the whole callout, as with the other graphics: it is drawn over the logo and the hook (PR 32 review)
             if corner and covers(list(CORNER_BOX)):
                 found.setdefault("corner", (t, f"the callout covers the corner logo {list(CORNER_BOX)}"))
-            if hook and t < 2.4 and covers(hook_box):
+            if hook and t < HOOK_UNTIL and covers(hook_box):
                 found.setdefault("hook", (t, "the callout covers the hook headline (first 2.4 s)"))
         for key, (t, msg) in found.items():
             (W if key in ("ui-dot", "person") else E)(c, f"at {t:g} s {msg}")
@@ -329,7 +327,7 @@ def add_callout(a):
         n = 1 + max([int(i["id"][1:]) for i in plan["inserts"] if i["id"].startswith("l") and i["id"][1:].isdigit()] or [0])
         seg = next((g for g in plan["segments"] if g["start"] <= start < g["end"]), None)
         c = {"id": f"l{n:02d}", "kind": "callout", "variant": variant, "segment": seg["id"] if seg else None,
-             "at": a.at, **({"at_word": pin} if (pin := pin_span(a.at, plan, cap)) else {}), "offset": a.offset, "start": round(start + a.offset, 3), "dur": a.dur, "mode": "overlay",
+             "at": a.at, **word_pin(a.at, plan, cap), "offset": a.offset, "start": round(start + a.offset, 3), "dur": a.dur, "mode": "overlay",
              "anchor": None, "side": a.side, "below": bool(a.below), "text": {"lines": lines},
              "w": w, "tone": a.tone, "what": a.what, "why": a.why, "status": "planned",
              "source": {"kind": a.source, "ref": a.source_ref} if a.source in SCENE_SOURCES else None}
@@ -408,6 +406,7 @@ CALLOUT_SEEN = 0.8       # a moving anchor: the share of the callout's time its 
 CALLOUT_MAX_W = 640      # px: a wider label is a sentence, not a name
 CALLOUT_GAP_S = 0.6      # a second callout enters no sooner than this after the first (one element at a time)
 CALLOUT_AT_ONCE = 2
+HOOK_UNTIL = 2.4  # s
 HOOK_BOX = [60, 300, 900, 242]  # the kit's hook headline (ReelKit Hook: 100 px lines from y 300), first 2.4 s
 DRIFT = 0.05
 

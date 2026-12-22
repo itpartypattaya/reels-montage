@@ -113,6 +113,12 @@ class PexelsProvider(Provider):
         return download(c["url"], clip_file(c, folder))
 
 
+def is_media(p):
+    """Not an empty file and not a text (an HTML, JSON or plain error with code 200): a video's first bytes always have a zero."""
+    with open(p, "rb") as f:
+        return b"\0" in f.read(256)
+
+
 class MagnificProvider(Provider):
     """api.magnific.com (formerly the Freepik API; Videvo moved there too): a vertical and 9:16 filter, paid (credits).
     NOT TESTED LIVE: the filter syntax and the response fields follow the documentation as of 2026-10-01."""
@@ -131,6 +137,9 @@ class MagnificProvider(Provider):
     def fetch(self, c, folder):
         dest = clip_file(c, folder)
         if dest.is_file():  # asking for the link is what costs credits: a clip already here is not asked for again
+            if not is_media(dest):  # the version before kept an error page as the clip; its link is gone
+                raise RuntimeError(f"{dest.name} in {folder} is not a video (an error page or an empty file from an earlier download). "
+                                   f"Delete it and pick again; the new link may cost credits: ask the person first")
             return dest
         link = dest.with_suffix(".link")  # the paid link, kept until the clip has arrived
         if link.is_file():
@@ -150,6 +159,10 @@ class MagnificProvider(Provider):
                 raise RuntimeError(f"the paid link no longer works (HTTP {ex.code}); picking the clip again asks for a "
                                    f"new one, which may cost credits again: ask the person first") from None
             raise
+        if not is_media(dest):  # kept as the clip, it would be taken by every later pick, and the paid link would be gone
+            dest.unlink()
+            raise RuntimeError(f"a web page or an empty file, not the clip: pick again (free). Each time? Delete {link.name}, a "
+                               f"new one costs credits")
         link.unlink()
         return dest
 

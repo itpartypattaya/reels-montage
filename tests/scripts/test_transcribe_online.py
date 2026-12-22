@@ -392,3 +392,50 @@ def test_a_broken_answer_of_the_main_provider_falls_back_to_groq(online, project
     assert json.loads(local.read_text(encoding="utf-8"))["model"] == "groq whisper-large-v3-turbo text + faster-whisper timing"
     out = capsys.readouterr()
     assert "Fallback: groq" in out.err and KEY not in out.out + out.err
+
+
+# --- 2026-12-23 review: corrections made by hand ---------------------------------------------------------------------
+
+def corrected(f, text="Мир!"):
+    """The second word corrected by hand in the transcript in use."""
+    doc = json.loads(f.read_text(encoding="utf-8"))
+    doc["words"][1]["text"] = text
+    f.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+
+def second_words(project, pattern):
+    return [json.loads(f.read_text(encoding="utf-8"))["words"][1]["text"] for f in (project / "edit" / "4821" / "transcripts").glob(pattern)]
+
+
+@needs_ffmpeg
+def test_a_cloud_transcript_corrected_by_hand_is_set_aside_not_written_over(online, project, monkeypatch, capsys):
+    late_audio_video(project / "IMG_4821.MOV")
+    f = local_transcript(project)
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setattr(online, "openai_call", lambda *a, **k: {"text": TEXT})
+    assert run(online, "--yes") == 0
+    assert run(online, "--yes", "--force") == 0 and not second_words(project, "*.prev*.json")  # nothing was corrected: nothing to keep
+    corrected(f)
+    capsys.readouterr()
+    assert run(online, "--yes", "--prompt", "names: Acme") == 0
+    out = "".join(capsys.readouterr())
+    assert second_words(project, "*.prev*.json") == ["Мир!"] and "IMG_4821.prev.json" in out, out
+
+
+@needs_ffmpeg
+def test_the_next_attempt_builds_on_the_corrected_local_words(online, project, monkeypatch):
+    late_audio_video(project / "IMG_4821.MOV")
+    f = local_transcript(project)
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+
+    def down(*a, **k):
+        raise online.NoService("503")
+    monkeypatch.setattr(online, "openai_call", down)
+    assert run(online, "--yes") == 2
+    doc = json.loads(f.read_text(encoding="utf-8"))
+    doc["words"].insert(1, {"text": "дорогой", "start": 1.4, "end": 1.45, "type": "word"})  # a word the local model missed
+    f.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(online, "openai_call", lambda *a, **k: {"text": TEXT})
+    assert run(online, "--yes") == 0
+    assert "дорогой" in [w["text"] for w in json.loads(f.read_text(encoding="utf-8"))["words"]]
+    assert second_words(project, "IMG_4821.local.json") == ["дорогой"]

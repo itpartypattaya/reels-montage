@@ -1,6 +1,6 @@
 // Brand in Remotion: the profile type (src/brands/<slug>.json from `brand.py stage`) and font loading.
 // The reference copy is the skill's assets/remotion-kit/; older Reel*.tsx compositions do not use kit and are not changed.
-import { continueRender, delayRender, staticFile } from "remotion";
+import { cancelRender, continueRender, delayRender, staticFile } from "remotion";
 import * as Inter from "@remotion/google-fonts/Inter";
 import * as Manrope from "@remotion/google-fonts/Manrope";
 import * as Oswald from "@remotion/google-fonts/Oswald";
@@ -79,7 +79,8 @@ const loadGoogle = (f: BrandFont): string => {
   const have = Object.keys(normal);
   const weights = (f.weights ?? [400, 700]).map(String).filter((w) => have.includes(w));
   const first = normal[weights[0] ?? have[0]] ?? {};
-  const subsets = ["cyrillic", "latin"].filter((s) => s in first);
+  // the -ext subsets hold the letters of Polish, Turkish, Czech, Romanian or Kazakh, and the signs of the ruble and the lira
+  const subsets = ["cyrillic", "cyrillic-ext", "latin", "latin-ext"].filter((s) => s in first);
   // upright faces only: a fontStyle "italic" gets the browser's slanted upright face, not the family's italic (to use a
   // real italic, load it in your composition: loadFont("italic", { weights, subsets }) from the same module)
   const { fontFamily } = mod.loadFont("normal", { weights: weights.length ? weights : [have[0]], subsets });
@@ -88,17 +89,20 @@ const loadGoogle = (f: BrandFont): string => {
 };
 
 // Weight and style from the file name (without folders) — the same words as brand.py font_meta. Order matters: ExtraBold
-// before Bold, ExtraLight before Light. Italic — Italic / Oblique in the name or a “-It” suffix.
+// before Bold, ExtraLight before Light. Italic — Italic / Oblique in the name or a “-It” suffix. A variable font (VariableFont,
+// [wght] or -VF in the name) holds every weight: registered as 400 alone, its headings were a smeared fake bold.
 export const localFace = (file: string): { weight: string; style: "normal" | "italic" } => {
   const n = (file.split(/[\\/]/).pop() ?? file).replace(/\.[^.]+$/, "");
-  const weight = /black|heavy|900/i.test(n) ? "900" : /(?:extra|ultra).?bold|800/i.test(n) ? "800"
+  const weight = /variable|\[[^\]]*wght[^\]]*\]|[-_ ]vf(?![a-z])/i.test(n) ? "100 900" : /black|heavy|900/i.test(n) ? "900" : /(?:extra|ultra).?bold|800/i.test(n) ? "800"
     : /(?:semi|demi).?bold|600/i.test(n) ? "600" : /bold|700/i.test(n) ? "700" : /medium|500/i.test(n) ? "500"
     : /(?:extra|ultra).?light|200/i.test(n) ? "200" : /thin|hairline|100/i.test(n) ? "100" : /light|300/i.test(n) ? "300" : "400";
   return { weight, style: /italic|oblique/i.test(n) || /[-_ ]it$/i.test(n) ? "italic" : "normal" };
 };
 
 const loadLocal = (f: BrandFont): string => {
-  const family = `${f.family}-local`;
+  // the name goes into CSS unquoted: “Nexa 2”, “29LT Bukra” or “Inter[wght]” is not a valid name there, and the browser
+  // dropped the whole rule, so every other character is written as its code
+  const family = `kit-${f.family.replace(/[^a-z0-9-]/gi, (c) => `_${c.charCodeAt(0).toString(16)}_`)}`;
   // by file, not by family: headings and body may name different files of one family (Bold for the headings, Regular for
   // the body), and the second role's files were never loaded (review 2026-12-19)
   const files = Array.from(new Set([...(f.files ?? []), ...(f.italic ?? [])])).filter((file) => !loaded.has(`${family}|${file}`));
@@ -108,13 +112,13 @@ const loadLocal = (f: BrandFont): string => {
   Promise.all(
     files.map((file) => {
       const { weight, style } = localFace(file);
-      const face = new FontFace(family, `url(${staticFile(file)})`, { weight, style });
+      const face = new FontFace(family, `url("${staticFile(file)}")`, { weight, style });
       // FontFaceSet is set-like in browsers, but TypeScript's DOM types omit add(): typed as a Set here
-      return face.load().then((ff) => (document.fonts as unknown as Set<FontFace>).add(ff));
+      return face.load().then((ff) => (document.fonts as unknown as Set<FontFace>).add(ff), (e) => {
+        throw new Error(`kit: the brand font file ${file} did not load: ${e}`);
+      });
     }),
-  )
-    .catch((e) => console.warn("kit: local font failed to load", e))
-    .finally(() => continueRender(handle));
+  ).then(() => continueRender(handle), cancelRender); // a video in a wrong font is not a finished video
   return family;
 };
 

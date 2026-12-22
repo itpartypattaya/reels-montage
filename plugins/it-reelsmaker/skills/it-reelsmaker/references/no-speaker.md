@@ -122,7 +122,9 @@ it takes to read, so a 7-10 s idea of the brief often becomes 13-18 s, and that 
 A block is a text scene: its role gives the type (`hook`, `label` -> hook; `setup`, `translation` -> quote; `point`,
 `punchline` -> slogan; `cta` -> cta), or set `type` (hook, quote, slogan, contrast, cta), `variant`, `mode`, `box`,
 `tone`, `label`, `accent`, `transition` (a cut by default: the texts hand over at the join), `hold` (seconds the block stays after its reading: the punchline's
-reaction), `what`, `why`. A list, a stat or a chat is a scene of its own (`visual_plan.py add`), not a block.
+reaction), `what`, `why`. A number and a list are blocks too: `"type": "stat"` with `"value": {"to": 12,
+"suffix": "%"}` (`lines`: what the number is), `"type": "list"` with `"items"`, 2–6 lines of the brief (`lines`: the title); each item
+comes when the text before it has been read. A chat or a screen (`chat`, `ui`) has no place in this format.
 **The clips stay on screen by default:** a block's scene lies over the picture (`overlay`), or above it with the
 picture in the lower window where its type has no overlay (a slogan: `split`). `"mode": "full"` (the style's field
 covers the frame) only where the block should be graphics alone ("the person only on the hook, then graphics"):
@@ -136,7 +138,8 @@ to leave (the plan check counts it the same way), plus `hold`; the blocks back t
 block runs on to the next beat of the music, never shorter. It writes `script.json -> timing` with the text's
 fingerprint: an edit of the text after it stops `cut.py`, `music.py` and `validate` until the script is timed again. After
 any edit of `script.json` (an accent or a box too) `passport.py edit/<id>` names the next step: time the text, cut, `init
---no-speech --force`, stage; `kit.py render` refuses props staged from the earlier text.
+--no-speech --force`, stage; `kit.py render` refuses props staged from the earlier text. That `init` makes only the text's
+scenes again: the cover, callouts, B-roll and the mascot stay on their blocks, and it says what it kept or could not keep.
 
 **The cut list.** No `ranges` (nothing is spoken), only picture blocks; their times may name the text blocks:
 

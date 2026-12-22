@@ -15,7 +15,7 @@ only calls your ssh, scp and tar; it never handles keys or passwords. Settings, 
           default "rembg" (on the server's PATH), or its full path, e.g. ~/venvs/rembg/bin/rembg
           (pip install "rembg[cpu,cli]" into a venv); server_rembg is for a project that also cuts out locally
   python  it-reelsmaker.json -> matte.server_python: a Python with Pillow on the server (the figure's box); default:
-          the python next to rembg (rembg's venv has Pillow), otherwise python3
+          the python next to rembg (rembg's venv has Pillow), otherwise python3; checked before the frames are sent
   e.g. in it-reelsmaker.json: {"matte": {"host": "my-server", "server_rembg": "~/venvs/rembg/bin/rembg"}}
 The server needs Linux with rembg and its u2net_human_seg model, ffmpeg with libvpx-vp9, flock, timeout and free.
 Frames go only to this host, into a temporary folder from mktemp that is removed afterwards. REELS_OFFLINE=1 blocks cut.
@@ -118,19 +118,29 @@ def configure(a):
 
 
 def server_ok(n_mpx, model="u2net_human_seg"):
-    """Free memory and disk on the server; None: go ahead, otherwise the reason."""
+    """Free memory and disk on the server, rembg and a Python with Pillow; None: go ahead, otherwise the reason."""
+    global PY
     why = core.model_ok(model)
     if why:
         return why
     need = core.MODEL_RAM[model]
     try:
         out = ssh("free -m | awk '/Mem:/{print $7}'; df -Pm /tmp | awk 'NR==2{print $4}'; command -v "
-                  + REMBG + " >/dev/null && echo rembg", check=False, timeout=30).stdout.split()
+                  + REMBG + " >/dev/null && echo rembg; "
+                  # the figure's box is the last step: without Pillow the whole cut-out would be computed and lost
+                  f"if {PY} -c 'import PIL' >/dev/null 2>&1; then echo pillow; "
+                  "elif python3 -c 'import PIL' >/dev/null 2>&1; then echo pillow3; else echo none; fi",
+                  check=False, timeout=30).stdout.split()
     except Exception as ex:  # noqa: BLE001
         return f"server {HOST} is unreachable: {ex}"
-    if "rembg" not in out or len(out) < 3:
+    if "rembg" not in out or len(out) < 4:
         return (f"no rembg on {HOST} ({REMBG_NAME}), or the server did not answer: install it there (the core skill's "
                 f"references/figure.md, section 1) or set matte.server_rembg to its full path")
+    if "pillow3" in out:  # rembg in ~/.local/bin or /usr/local/bin has no python beside it
+        PY = "python3"
+    elif "pillow" not in out:
+        return (f"no Python with Pillow on {HOST} (tried {PY} and python3): set matte.server_python to the python of the "
+                f"environment rembg is installed in, or install Pillow there")
     mem, disk = int(out[0]), int(out[1])
     if mem < need + core.MEM_RESERVE:
         return (f"{HOST} has {mem} MB of free memory; model {model} needs ~{need} + {core.MEM_RESERVE} MB of headroom: "

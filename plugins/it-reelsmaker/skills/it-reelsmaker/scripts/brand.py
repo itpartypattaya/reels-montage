@@ -40,7 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import brand_id
-from reels_common import (BRAND_SCHEMA, SETTING_KEYS_BOOL, SKILL, TONE_PRESETS, migrate_brand, brand_file, brand_roots, editing_json, find_brand, inside, list_brands,
+from reels_common import (BRAND_SCHEMA, SKILL, TONE_PRESETS, is_switch, migrate_brand, brand_file, brand_roots, editing_json, find_brand, inside, list_brands,
                           parse_value, project_root, safe_slug, save_json, save_text, tone_rules, tone_summary, utf8_stdio, warn)
 
 TODAY = datetime.date.today().isoformat()
@@ -153,7 +153,7 @@ BOOK_RE = re.compile("|".join(["brand", "guide", RU["guide"], RU["brand"], "book
 
 
 def scan(dirs, depth=3):
-    found = {"logos": [], "fonts": [], "brandbook": [], "lut": [], "examples": []}
+    found = {"logos": [], "pictures": [], "fonts": [], "brandbook": [], "lut": [], "examples": []}
     for d in dirs:
         d = Path(d)
         if not d.is_dir():
@@ -166,8 +166,10 @@ def scan(dirs, depth=3):
                 found["fonts"].append(p)
             elif ext == ".cube" or (ext == ".png" and re.search(r"(?<![a-z])(hald|lut)(?![a-z])", name, re.I)):
                 found["lut"].append(p)
-            elif ext in (".png", ".svg", ".webp", ".jpg", ".jpeg") and (LOGO_RE.search(name) or d.name.endswith("-brand")):
+            elif ext in (".png", ".svg", ".webp", ".jpg", ".jpeg") and LOGO_RE.search(name):
                 found["logos"].append(p)
+            elif ext in (".png", ".svg", ".webp", ".jpg", ".jpeg") and d.name.endswith("-brand"):  # a team photo, or a logo named otherwise
+                found["pictures"].append(p)
             elif ext == ".pdf" and (BOOK_RE.search(name) or d.name.endswith("-brand")):
                 found["brandbook"].append(p)
             elif ext in (".mp4", ".mov"):
@@ -367,7 +369,7 @@ def font_meta(p):
     """(family, weight, italic) from the file name: Montserrat-SemiBoldItalic -> (Montserrat, 600, True).
     Weight and italic use the same words, in the same order, as the font loader of the Remotion template."""
     stem = Path(p).stem
-    parts = [x for x in re.split(r"[-_ ]+", stem) if x]
+    parts = [x for x in re.split(r"[-_ ]+", re.sub(r"\[[^\]]*\]", "", stem)) if x]  # Inter[opsz,wght]: the axes are not the name
     fam = []
     for x in parts:
         if fam and STYLE_PART.fullmatch(x):
@@ -385,11 +387,15 @@ def font_meta(p):
     return family, w, italic
 
 
+VARIABLE = re.compile(r"variable|\[[^\]]*wght[^\]]*\]|[-_ ]vf(?![a-z])", re.I)  # as localFace in kit/brand.ts: one file holds every weight
+
+
 def font_families(paths):
     """{family: {"files": [...], "weights": [...], "italic": [...]}}. Italic is a separate list (fonts.<role>.italic;
-    the font loader registers it as style: italic). A repeated upright weight within a family is skipped."""
+    the font loader registers it as style: italic). A repeated upright weight within a family is skipped;
+    a variable file goes first: its Regular beside it is the one left out, not the file with every weight."""
     fams = {}
-    for p in sorted(paths, key=lambda q: Path(q).name.lower()):
+    for p in sorted(paths, key=lambda q: (not VARIABLE.search(Path(q).stem), Path(q).name.lower())):
         fam, w, it = font_meta(p)
         g = fams.setdefault(fam, {"files": [], "weights": [], "italic": []})
         if it:
@@ -420,8 +426,18 @@ def logo_role(p, taken=None, role=None):
                  f"A dark logo: brand.py logo ... --role on_light")
         role = ("mark_" if mark else "") + (tone or "on_dark")
     if taken is not None and role in taken:
-        role = f"{role}_{len(taken)}"
+        spare = f"{role}_{len(taken)}"
+        warn(f"{Path(p).name}: kept as {spare}, which the kit does not draw: {role} stays {taken[role]}. If this one replaces it: "
+             f"brand.py logo ... --role {role}")
+        role = spare
     return role
+
+
+def copy_over(src, dst):
+    """A copy into public/ that the next stage can replace: a read-only file (a logo from a read-only share) gives a read-only copy."""
+    if dst.exists():
+        os.chmod(dst, 0o644)
+    shutil.copy2(src, dst)
 
 
 @contextlib.contextmanager
@@ -446,10 +462,17 @@ def cmd_logo(a):
         logos = b.setdefault("logos", {})
         for f in a.files:
             p = Path(f)
-            role = logo_role(p, None if a.role not in (None, "auto") else logos, a.role)
-            if role in logos and a.role not in (None, "auto"):
+            auto = a.role in (None, "auto")
+            kept = store(d, p)
+            if auto and kept in logos.values():  # the same command again
+                print(f"{a.slug}: {kept} is there already: logos.{next(k for k, v in logos.items() if v == kept)}")
+                continue
+            role = logo_role(p, logos if auto else None, a.role)
+            if role in logos and not auto:
                 warn(f"{a.slug}: logo {role} replaced (was {logos[role]}, the file stays in assets/)")
-            logos[role] = store(d, p)
+            for k in [k for k, v in logos.items() if v == kept and re.fullmatch(re.escape(role) + r"_\d+", k)]:
+                del logos[k]  # it waited under a spare name for this place
+            logos[role] = kept
             print(f"{a.slug}: logos.{role} = {logos[role]}")
     print("for Remotion: brand.py stage " + a.slug + " --remotion <Remotion project>")
 
@@ -486,8 +509,9 @@ def cmd_new(a):
         if not p.is_file():
             warn(f"no logo file {p}")
             continue
-        key = logo_role(p, logos)
-        logos[key] = store(bdir, p)
+        kept = store(bdir, p)
+        if kept not in logos.values():  # --force finds the logo and the brand's own copy of it
+            logos[logo_role(p, logos)] = kept
     found["fonts"] = [Path(store(bdir, p)) for p in found["fonts"]]
     found["lut"] = [Path(store(bdir, p)) for p in found["lut"]]
     fonts = json.loads(json.dumps(DEFAULT_FONTS))
@@ -559,6 +583,10 @@ def cmd_new(a):
             warn(f"contrast {name} {k} < {need}: the text will read poorly; check it on a still frame")
     print(f"  fonts: {fonts['heading']['family']} / {fonts['body']['family']}.{font_note}")
     print(f"  logos: {', '.join(f'{k}={v}' for k, v in logos.items()) or 'not found'}")
+    if found["pictures"]:
+        print(f"  pictures not taken for a logo (no logo, mark or emblem in the name): {', '.join(relp(p) for p in found['pictures'][:10])}"
+              + (f" and {len(found['pictures']) - 10} more" if len(found["pictures"]) > 10 else "")
+              + f"; if one is the logo: brand.py logo {slug} <file>")
     print(f"  brand book: {', '.join(brand['brandbook']) or 'none'}; LUT: {'yes' if lut else 'no'}; "
           f"sample videos: {len(brand['examples'])}")
     print(f"  design rules: {rules}; add the voice and bans if they are known")
@@ -608,7 +636,8 @@ def cmd_change(a):
                 cur = cur.get(part) if isinstance(cur, dict) else None
             # a list or an object (colors.speakers='["#F7F9FB", ...]', colors.extra={...}) is JSON (PR #68 review)
             text = (k.startswith("colors.") or isinstance(cur, str)) and not v.strip().startswith(("[", "{"))
-            flag = isinstance(cur, bool) or k.split(".")[-1] in SETTING_KEYS_BOOL
+            flag = isinstance(cur, bool) or is_switch(k.split(".")[-1])
+            text = text and not flag  # a switch saved as a word before is a switch again
             val = (None if v.strip().lower() == "null" else v.strip()) if text else parse_value(v, flag=flag)
             if isinstance(val, str) and re.fullmatch(r"#?[0-9a-fA-F]{6}", val) and k.startswith("colors."):
                 val = norm_hex(val)
@@ -722,7 +751,7 @@ def cmd_stage(a):
         if taken.setdefault(name.lower(), p) != p:
             name = f"{p.stem}-{hashlib.sha1(p.parent.name.encode()).hexdigest()[:6]}{p.suffix}"
             taken[name.lower()] = p
-        shutil.copy2(p, pub / name)
+        copy_over(p, pub / name)
         return f"brands/{a.slug}/{name}"
 
     def put_font(f):
@@ -884,8 +913,8 @@ def stage_mascot(slug, d, b, rem, pub):
         return None
     dst = pub / "mascot"
     dst.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(rig_p, dst / rig_p.name)
-    shutil.copy2(img, dst / img.name)
+    copy_over(rig_p, dst / rig_p.name)
+    copy_over(img, dst / img.name)
     return {"kind": "atlas", "module": slug, "rig": f"brands/{slug}/mascot/{rig_p.name}",
             "atlas": f"brands/{slug}/mascot/{img.name}"}
 

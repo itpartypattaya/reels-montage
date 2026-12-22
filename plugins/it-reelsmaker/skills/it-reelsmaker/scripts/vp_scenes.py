@@ -1,15 +1,15 @@
 """The visual plan's designed scenes: their timing and reading time, boxes and free zones, add and check,
 and what a stage hands the kit for them. Part of visual_plan.py, with no command line
 of its own: the other scripts take these names from visual_plan."""
-import filecmp, json, math, re, shutil, sys
+import filecmp, json, math, re, shutil, sys, unicodedata
 from pathlib import Path
 
-from reels_common import (FRAMED_HOOK_MIN, MEME_SIZES, SUB_BAND, SUB_BLOCK_H, SUB_TOP_KIT, edit_dir, framed_area,
+from reels_common import (FRAMED_HOOK_MIN, MEME_SIZES, SUB_BLOCK_H, SUB_TOP_KIT, edit_dir, framed_area,
                           framed_at, inside, load_json, media_kind, numbers, probe, ui_zone, voice_mode, warn, HEIF_EXT, UnreadablePhoto,
                           photo_file)
 from vp_core import (HEADROOM_BAND, HEADROOM_MIN, SCENE_MODES, STATUSES, TRANSITIONS, WINDOW_DEFAULT, WINDOW_SLOTS,
                      current_settings, editing_plan, find_spoken, fmt_t, format_label, is_inside, item_time, jround, meets,
-                     near_match, no_footage, norm_words, overlap, pin_span, plan_duration, read_need, resolve_at, shape_error, SHAPES)
+                     near_match, no_footage, norm_words, overlap, plan_duration, read_need, resolve_at, shape_error, word_pin, SHAPES)
 from vp_camera import (camera_at, camera_view, plan_camera)
 from pic_track import on_graphic, over_speaker, pic_shots, purposes
 from vp_script import ENDING_ROLES
@@ -425,9 +425,10 @@ def add_scene(a):
     with editing_plan(e) as plan:
         only = plan.get("format") == "scenes-only"
         nofoot = no_footage(plan)  # "scenes only" or "scenes + voice": every scene is the picture, full
-        if only and not re.fullmatch(r"-?\d+(\.\d+)?", a.at.strip()):
-            sys.exit("'scenes only' format: there is no speech, so --at is in seconds only (3.0)")
+        if only and not re.fullmatch(r"-?\d+(\.\d+)?|(beat|marker):.+", a.at.strip()):
+            sys.exit("'scenes only' format: there is no speech, so --at is in seconds (3.0) or on the code music (beat:9, marker:button)")
         s, prov, doc, bdir, brand = current_settings(e, plan)
+        read_music(e, plan, a, a.at, *[it.get("at") for it in items or [] if isinstance(it, dict)])
         start = round(resolve_at(a.at, plan, cap) + a.offset, 3)
         # the first mode of the type's own list: a slogan is full, not the experimental split (wave 3); the others
         # were already the first of their list
@@ -443,19 +444,19 @@ def add_scene(a):
                 if only and str(it["at"]).startswith("word:"):
                     sys.exit("'scenes only' format: an item's at is in seconds only")
                 it["t"] = round(item_time(it, plan, cap), 3)
-            if isinstance(it, dict) and (pin := pin_span(it.get("at"), plan, cap)):
-                it["at_word"] = pin
+            if isinstance(it, dict):
+                it.update(word_pin(it.get("at"), plan, cap))
         if isinstance(inter, dict) and inter.get("t") is None and inter.get("at") is not None:
             inter["t"] = round(item_time(inter, plan, cap), 3)
-        if isinstance(inter, dict) and (pin := pin_span(inter.get("at"), plan, cap)):
-            inter["at_word"] = pin
+        if isinstance(inter, dict):
+            inter.update(word_pin(inter.get("at"), plan, cap))
         tone = a.tone or scene_tone({}, s)
         tr_default = ((doc.get("scene_tones") or {}).get(tone) or {}).get("transition", "cut")
         tr_in = a.transition or tr_default
         n = 1 + max([int(i["id"][1:]) for i in plan["inserts"] if i["id"].startswith("c") and i["id"][1:].isdigit()] or [0])
         seg = next((g for g in plan["segments"] if g["start"] <= start < g["end"]), None)
         sc = {"id": f"c{n:02d}", "kind": "scene", "type": a.type, "mode": mode, "variant": a.variant,
-              "segment": seg["id"] if seg else None, "start": start, "dur": a.dur, "at": a.at, **({"at_word": pin} if (pin := pin_span(a.at, plan, cap)) else {}),
+              "segment": seg["id"] if seg else None, "start": start, "dur": a.dur, "at": a.at, **word_pin(a.at, plan, cap),
               **({"offset": a.offset} if a.offset else {}), "tone": a.tone,
               "text": {"lines": a.lines or [], "accent": a.accent, "label": a.label},
               "items": items, "value": value, "media": media, "interaction": inter,
@@ -474,7 +475,8 @@ def add_scene(a):
         if not nofoot and mode in ("overlay", "split", "window") and sc["box"] is None:
             if mode == "overlay":  # the first free slot, as for a B-roll window, then a low band in the headroom
                 slots = overlay_slots(e, plan, sc)
-                view, sub = with_zones(e, plan), plan.get("subtitles_band") or SUB_BAND
+                import meme_layout as ml
+                view, sub = with_zones(e, plan), ml.sub_band(e, plan, s, doc) or (0, 0)
                 # a scene that keeps the subtitles on is not put on them: validate refused the box add had chosen
                 on_subs = lambda b: not hides_subtitles(sc, s) and b[1] < sub[1] and b[1] + b[3] > sub[0]  # noqa: E731
                 sc["box"] = next((b for b in slots if not on_subs(b) and not scene_box_issues(e, view, sc, b)), None)
@@ -558,7 +560,7 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
     framed = None if nofoot else framed_at(e)
     D = plan.get("duration") or 0.0
     tones = {k: v for k, v in (doc.get("scene_tones") or {}).items() if not k.startswith("_")}
-    band = ml.layout(s, doc).get("subtitles_band", list(SUB_BAND))
+    band = ml.sub_band(e, plan, s, doc)
     words_ok = bool((cap or {}).get("words"))
     voice_band = subtitle_band_off_camera(plan, s)
     # the purpose of each stretch (pic_track.py): the full hook's limit and "no two full scenes in a row" protect the
@@ -649,6 +651,8 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
         most = {"list": 6}.get(typ, 5 if typ == "word" and sc.get("variant") == "timeline" else None)
         if most and len(items) > most:  # the kit draws no more: the rest was approved in the plan and not in the video
             E(sc, f"{len(items)} items: the kit draws at most {most} in this scene; cut the list or split it into two scenes")
+        elif typ == "word" and sc.get("variant") == "funnel" and len(items) > 6:
+            E(sc, f"{len(items)} items: a funnel reads with at most 6 bars (their captions get too small); cut it or split it into two scenes")
         elif typ == "list" and len(items) > 5:
             W(sc, f"{len(items)} items: 3-5 work better in a list")
         media = sc.get("media") or {}
@@ -801,7 +805,7 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
             box = sc.get("box") or default_box(mode)
             for m in scene_box_issues(e, plan, sc, box, fdata):
                 E(sc, m + ("" if sc.get("box") else " (the default box: set add ... --box)"))
-            if mode == "overlay" and not hides_subtitles(sc, s) and fc.inter(box, [0, band[0], 1080, band[1] - band[0]]):
+            if mode == "overlay" and band and not hides_subtitles(sc, s) and fc.inter(box, [0, band[0], 1080, band[1] - band[0]]):
                 E(sc, f"box {box} is on the subtitle band (y {band[0]}-{band[1]}): move it higher or set hide_subtitles")
             if typ == "hook" and mode == "overlay" and lines and (sc.get("variant") or "slam") in ("slam", "type"):
                 # the kit's hook on plates: the font is the box height over the lines (1.21 per line with plates, the
@@ -979,7 +983,39 @@ def decimals_of(v):
     return max([len(f"{x:.4f}".rstrip("0").split(".")[1]) for x in nums] or [0])
 
 
-def scene_text(i):
+def read_music(e, plan, a, *anchors):
+    """The beats and markers of the reel's code music, for an anchor that names one (a no-speech plan always has them)."""
+    if plan.get("format") != "silent" and any(re.match(r"(beat|marker):", str(at or "")) for at in anchors):
+        from vp_validate import follow_clock, refresh_clock
+        if refresh_clock(e, plan, a):  # the music was made again: the inserts already on its beats go along, as validate moves them
+            went = follow_clock(plan, load_json(e / "captions.json"))
+            if went:
+                print(f"the music was made again; moved with it: {', '.join(went)}")
+
+
+# how the languages write 12500 and 3.5, as the kit does (parts.tsx fmtNumber); every other one: 12 500 and 3,5
+POINT_LANGS = ("en", "th", "ja", "zh", "ko", "he", "hi", "ms", "ar")
+DOT_GROUPS = ("de", "es", "it", "nl", "tr", "id", "da", "el", "ro", "hr", "sl", "sr", "vi", "pt", "ca")
+
+
+def number_text(n, d, language):
+    base = str(language or "").lower().replace("_", "-").split("-")[0]
+    group, point = (",", ".") if base in POINT_LANGS else (".", ",") if base in DOT_GROUPS else ("\u00a0", ",")
+    t = f"{n:,.{max(0, d)}f}" if abs(n) >= 9999.5 else f"{n:.{max(0, d)}f}"
+    return t.translate({ord(","): group, ord("."): point})
+
+
+def number_language(plan, cap, s):
+    """The language of the scenes' numbers, as the kit takes it (series.ts numberLang): Cyrillic on screen, else the subtitles' language."""
+    seen = " ".join([scene_text(i) for i in plan.get("inserts", []) if i.get("kind") == "scene"] + [str(w.get("text")) for w in (cap or {}).get("words") or []])
+    if re.search(r"[\u0400-\u04ff]", seen):
+        return "ru"
+    letters = [ch for ch in seen if ch.isalpha()]
+    other = sum(1 for ch in letters if not ch.isascii() and unicodedata.name(ch, "").startswith(("LATIN", "GREEK")))
+    return s.get("subtitles_lang") or (cap or {}).get("language") or ("ru" if other and other * 25 >= len(letters) else "en")
+
+
+def scene_text(i, language=None):
     """The scene text on one line, for md, in full (the person approves every word on screen; T6 cut list items off
     at 70 characters) and with its caps label."""
     t = " / ".join((i.get("text") or {}).get("lines") or [])
@@ -992,7 +1028,7 @@ def scene_text(i):
         v = i["value"]
         n, d = v.get("to"), decimals_of(v)
         if isinstance(n, (int, float)) and isinstance(d, int):
-            n = f"{n:.{max(0, d)}f}"
+            n = number_text(n, d, language) if language else f"{n:.{max(0, d)}f}"
         t = f"{v.get('prefix') or ''}{n}{v.get('suffix') or ''} " + t
     act = str((i.get("interaction") or {}).get("text") or "").strip()
     if act and act.lower() not in t.lower():
@@ -1074,7 +1110,7 @@ def scene_export(i, e, pub, name, plan, cap, s, taken=None):
     if i.get("items"):
         sp["items"] = []
         for it in i["items"]:
-            x = {k: v for k, v in it.items() if k not in ("at", "t", "at_word")}
+            x = {k: v for k, v in it.items() if k not in ("at", "t", "at_word", "at_src")}
             tt = item_time(it, plan, cap)
             if tt is not None:  # without a time the kit spreads the items evenly
                 x["t"] = round(tt, 3)
@@ -1084,7 +1120,7 @@ def scene_export(i, e, pub, name, plan, cap, s, taken=None):
     if i.get("type") == "cover" and i.get("frame_at") is not None:
         sp["frameAt"] = i["frame_at"]
     if i.get("interaction"):
-        x = {k: v for k, v in i["interaction"].items() if k not in ("at", "at_word")}
+        x = {k: v for k, v in i["interaction"].items() if k not in ("at", "at_word", "at_src")}
         tt = item_time(i["interaction"], plan, cap)
         if tt is not None:  # without a time the kit taps after the screen is in: the scene's start put the tap on its
             x["t"] = round(tt, 3)  # 8th frame, while the screen still slid in (review 2026-11-17 #37)

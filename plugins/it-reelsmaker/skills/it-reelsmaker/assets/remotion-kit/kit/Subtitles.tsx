@@ -21,6 +21,7 @@ import { useCurrentFrame, useVideoConfig } from "remotion";
 import { measureText } from "@remotion/layout-utils";
 import { Brand, Look, alpha, styleLook } from "./brand";
 import { fitSize, noBreak, useFontsReady } from "./Phrase";
+import { contrast } from "./scenes/parts";
 
 // glue: no space before the word (subs.py: a translation into a script written without spaces, word boundaries marked);
 // phrase: the id of a translated phrase (subs.py apply): its words are spread over the phrase by length;
@@ -33,6 +34,7 @@ export type Captions = {
   segments: { i: number; src_start: number; src_end: number; out_start: number; out_dur: number }[];
   words: Word[];
   speakers?: string[]; // the speaker labels in color order (cut.py: sorted)
+  language?: string | null; // of the speech (cut.py) or of the translation (subs.py)
 };
 export type SubtitleMode = "accent" | "plate" | "typewriter" | "none";
 type Chunk = { words: Word[]; start: number; end: number };
@@ -248,7 +250,10 @@ export const KitSubtitles: React.FC<{
   // window the "Typewriter" darkening is clipped to; absent — x 60–940 down to y 1500 and a full-width darkening
   area?: { x: number; y: number; w: number; h: number } | null;
   clip?: { x: number; y: number; w: number; h: number; r?: number } | null;
-}> = ({ captions, brand, font, mode, hide = [], top = 1290, look, shade = 0.35, part = "all", tail = 0, area = null, clip = null }) => {
+  // "Typewriter": the light flat field under the text (ReelKit: lightField), no darkening there; a word whose color does not
+  // read on it takes the field's text color
+  field?: { bg: string; text: string } | null;
+}> = ({ captions, brand, font, mode, hide = [], top = 1290, look, shade = 0.35, part = "all", tail = 0, area = null, clip = null, field = null }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const ready = useFontsReady([font]);
@@ -372,6 +377,10 @@ export const KitSubtitles: React.FC<{
     const said = b.words.filter((w) => t >= w.start - 0.03);
     const last = said[said.length - 1];
     const caret = Math.floor(t * 2) % 2 === 0;
+    const ink = (w: Word) => {
+      const voice = voiceColor(brand, who(w));
+      return field && contrast(voice, field.bg) < 4.5 ? field.text : voice;
+    };
     return (
       <>
         {shadeEl}
@@ -379,7 +388,7 @@ export const KitSubtitles: React.FC<{
           {b.lines.map((ln, i) => (
             <div key={i} style={type}>
               {ln.map((w, k) => (
-                <span key={k} style={{ color: voiceColor(brand, who(w)), opacity: said.includes(w) ? 1 : 0.3 }}>
+                <span key={k} style={{ color: ink(w), opacity: said.includes(w) ? 1 : 0.3 }}>
                   {k && !w.glue ? " " : ""}
                   {w.text}
                   {w === last ? <Caret on={caret} color={l.mark} /> : null}

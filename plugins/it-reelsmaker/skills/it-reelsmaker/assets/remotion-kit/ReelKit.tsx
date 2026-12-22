@@ -30,7 +30,7 @@ import { cornerAbove, cornerFade, cornerOn, rubricOn, scenesOnlyOf } from "./kit
 import type { Cam, Shot } from "./kit/anchor";
 import { CalloutLayer } from "./kit/Callout";
 import type { CalloutSpec } from "./kit/Callout";
-import { COVER_ZONE, COVER_ZONE_LOW, Cover, CoverText, ResolvedTone, SceneFrameBox, SceneLayer, SceneSpec, contrast, resolveBrandTone, sceneActivity,
+import { COVER_ZONE, COVER_ZONE_LOW, Cover, CoverText, ResolvedTone, SceneFrameBox, SceneLayer, SceneSpec, contrast, lightField, resolveBrandTone, sceneActivity,
   sceneHideIntervals, speakerRectAt, withRollTone } from "./kit/scenes";
 import { MascotLayer } from "./kit/mascot/MascotLayer";
 import type { MascotProps } from "./kit/mascot/MascotLayer";
@@ -363,12 +363,16 @@ const ReelKitFrame: React.FC<ReelKitProps> = (p) => {
   // or on the field under the window (subtitles "below": no darkening, the field is a flat color)
   const g = p.framed && p.video ? framedGeometry(p.framed) : null;
   const subArea = g ? (g.below ? { area: g.sub } : { area: g.area, clip: { ...g.win, r: g.r } }) : {};
-  const shade = g?.below ? 0 : p.subtitlesShade ?? 0.35;
+  // a light field under the off-camera voice's subtitles: dark text and no darkening there
+  const frame = useCurrentFrame();
+  const field = offCamera && !g?.below ? lightField({ scenes: p.scenes, inserts: p.inserts, words: p.captions.words, brand: p.brand, look, bt,
+    scenesOnly: scenesOnlyOf(p), shots: picShots(p.captions) }, frame, KIT_FPS) : null;
+  const shade = g?.below || field ? 0 : p.subtitlesShade ?? 0.35;
   // the “Typewriter” darkening: under the scenes as before; with the voice off camera the subtitles stay on over full
   // scenes, so it goes over the scene's field (under the subtitle text), or the field would cover it
   const shadeLayer = (
     <KitSubtitles captions={p.subtitleCaptions ?? p.captions} brand={p.brand} font={fonts.body} mode={p.subtitles} hide={hide}
-      top={p.subtitlesTop ?? 1290} look={look} shade={shade} part="shade" tail={tail} {...subArea} />
+      top={p.subtitlesTop ?? 1290} look={look} shade={shade} part="shade" tail={tail} field={field} {...subArea} />
   );
   // behind the speaker shrunk by a split/panel/window scene (and around the framed window): the style's field
   // (brand.looks[style].field), the same surface the scene's text is colored for; without it, primary
@@ -382,7 +386,7 @@ const ReelKitFrame: React.FC<ReelKitProps> = (p) => {
       <Hook p={p} look={look} font={fonts.heading} />
       {cornerAbove(p) ? null : <Corner p={p} />}
       <SceneLayer scenes={p.scenes} brand={p.brand} look={look} words={p.captions.words} scenesOnly={scenesOnlyOf(p)} pictureShots={picShots(p.captions)} sceneTone={p.sceneTone}
-        framed={g ? sceneBox(g) : null}
+        read={p.subtitleCaptions ?? p.captions} framed={g ? sceneBox(g) : null}
         textBottom={offCamera && p.subtitles !== "none" ? (p.subtitlesTop ?? 1290) - VOICE_SUB_GAP : null}
         mascotTop={p.mascot && p.mascot.top != null && p.mascot.frames?.length ? { top: p.mascot.top, from: p.mascot.from, to: p.mascot.to } : null} />
       {cornerAbove(p) ? <Corner p={p} /> : null}
@@ -395,7 +399,7 @@ const ReelKitFrame: React.FC<ReelKitProps> = (p) => {
       ) : null}
       <MemeLayer inserts={p.inserts} brand={p.brand} />
       <KitSubtitles captions={p.subtitleCaptions ?? p.captions} brand={p.brand} font={fonts.body} mode={p.subtitles} hide={hide}
-        top={p.subtitlesTop ?? 1290} look={look} shade={shade} part="text" tail={tail} {...subArea} />
+        top={p.subtitlesTop ?? 1290} look={look} shade={shade} part="text" tail={tail} field={field} {...subArea} />
       <EndCard p={p} look={look} fonts={fonts} />
     </AbsoluteFill>
   );
