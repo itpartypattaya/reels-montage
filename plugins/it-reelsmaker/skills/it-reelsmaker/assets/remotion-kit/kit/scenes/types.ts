@@ -18,7 +18,8 @@ export type SceneItem = {
   from?: "me" | "them" | "system" | null; // chat
 };
 
-export type SceneValue = { from?: number | null; to: number; prefix?: string | null; suffix?: string | null; decimals?: number | null };
+export type SceneValue = { from?: number | null; to: number; prefix?: string | null; suffix?: string | null; decimals?: number | null;
+  lang?: string | null }; // the number's language, set by SceneLayer (series.ts numberLang)
 
 export type SceneSpec = {
   id: string;

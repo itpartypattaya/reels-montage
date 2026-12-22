@@ -18,9 +18,35 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import picture_of
-from reels_common import FACE_MARGIN, SUB_BAND, UI_SAFE, load_defaults, probe, run, warn
+from reels_common import (FACE_MARGIN, SUB_BAND, SUB_BLOCK_H, UI_SAFE, framed_at, framed_sub_area, load_defaults, probe, run, warn)
 
 W, H = 1080, 1920
+
+
+def sub_band(e, plan, s, doc=None, usual_too=True):
+    """[top, bottom] that graphics keep clear of for the subtitles, or None with the subtitles off: the usual band joined with the
+    one the render has. That is the band the last stage recorded, and the place the next one will lift them to (a paid
+    ad's safe zone, a project's taller app panel). One answer for scenes, memes and callouts: a card on an ad's lifted subtitles
+    passed the check of the usual band (review 2026-12-22). usual_too=False: without the usual band once a stage recorded the real
+    one (the mascot stands right above the subtitles)."""
+    mode = str(s.get("subtitles") or "accent")
+    if mode == "none":
+        return None
+    L = layout(s, doc)
+    usual, real = L["subtitles_band"], (plan or {}).get("subtitles_band")
+    fr = framed_at(e) if e else None
+    below = bool(fr) and fr.get("subtitles_at") == "below"  # under the window, on the field: the window itself is free
+    h = SUB_BLOCK_H.get(mode, usual[1] - usual[0])
+    if below:
+        top = framed_sub_area(fr)[1]
+        return list(real or [top, top + h])
+    real = list(real or usual)
+    top, zone = real[0], (s.get("profile_rules") or {}).get("safe_zone")  # also when the last stage was before the reel became an ad
+    if zone and top + h > zone[3]:
+        top = max(zone[1], zone[3] - h)
+    if top + h > H - L["safe"]["bottom"]:
+        top = max(L["safe"]["top"], H - L["safe"]["bottom"] - h)
+    return [min(usual[0], real[0], top), max(usual[1], real[1])] if usual_too else [min(real[0], top), real[1]]
 
 
 def layout(settings=None, doc=None):
@@ -63,7 +89,7 @@ def slot_box(slot, w, h, L):
     left = max(s["left"], e)
     right = W - s["right"] - 20 - w
     top = s["top"] + 30
-    low = L["subtitles_band"][0] - 40 - h
+    low = (L["subtitles_band"][0] - 40 if L["subtitles_band"] else H - s["bottom"]) - h
     mid = round((top + low) / 2)
     x = {"left": left, "right": right, "center": round((left + W - s["right"] - 20 - w) / 2)}
     y = {"top": top, "mid": mid, "low": low}
@@ -82,7 +108,7 @@ def check_box(box, L, faces=(), keep=()):
         out.append(f"meme {w}×{h} px is above the ceiling of {L['max_side']} px (≈{round(w * h / (W * H) * 100)} % of the frame): make it smaller")
     if x < s["left"] or y < s["top"] or x + w > W - s["right"] or y + h > H - s["bottom"]:
         out.append(f"meme {box} enters a UI zone (top {s['top']}, bottom {s['bottom']}, right {s['right']} px)")
-    b0, b1 = L["subtitles_band"]
+    b0, b1 = L["subtitles_band"] or (0, 0)  # None: the subtitles are off (sub_band)
     if inter(box, [0, b0, W, b1 - b0]):
         out.append(f"the meme covers the subtitle band (y {b0}–{b1})")
     for f in faces or []:
@@ -158,8 +184,9 @@ def sheet(paths, out, L, faces=(), box=None, keep=(), meme=None):
         s = L["safe"]
         for r in ([0, 0, W, s["top"]], [0, H - s["bottom"], W, s["bottom"]], [W - s["right"], 0, s["right"], H]):
             d.rectangle([r[0] * k, r[1] * k, (r[0] + r[2]) * k, (r[1] + r[3]) * k], fill=(90, 90, 90, 110))
-        b0, b1 = L["subtitles_band"]
-        d.rectangle([0, b0 * k, W * k, b1 * k], fill=(255, 210, 0, 70))
+        if L["subtitles_band"]:
+            b0, b1 = L["subtitles_band"]
+            d.rectangle([0, b0 * k, W * k, b1 * k], fill=(255, 210, 0, 70))
         for kc in keep or []:
             x, y, w, h = kc["box"]
             d.rectangle([x * k, y * k, (x + w) * k, (y + h) * k], outline=(255, 140, 0, 255), width=3)

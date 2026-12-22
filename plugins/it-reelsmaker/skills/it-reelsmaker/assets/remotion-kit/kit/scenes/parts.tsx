@@ -96,12 +96,13 @@ export const wordTimes = (toks: string[], words: Word[], from = -Infinity, to = 
 };
 
 // ── numbers ──
-/** 12 → “12”, 3.5 → “3,5” (decimal comma in the output); from 10000 up, a no-break space between digit groups. */
-export const fmtNumber = (v: number, decimals = 0): string => {
-  const fixed = Math.abs(v).toFixed(Math.max(0, decimals));
-  const [int, frac] = fixed.split(".");
-  const grouped = int.length >= 5 ? int.replace(/\B(?=(\d{3})+(?!\d))/g, " ") : int;
-  return `${v < 0 ? "−" : ""}${grouped}${frac ? "," + frac : ""}`;
+/** 12 → “12”, 3.5 → “3.5” in English, “3,5” in Russian (the separators of lang; without it as in Russian, as before);
+ *  digit groups from 10000 up. */
+export const fmtNumber = (v: number, decimals = 0, lang?: string | null): string => {
+  const d = Math.max(0, decimals);
+  const digits = new Intl.NumberFormat([(lang || "ru").replace("_", "-"), "en"], { minimumFractionDigits: d, maximumFractionDigits: d,
+    useGrouping: Number(Math.abs(v).toFixed(d)) >= 10000, numberingSystem: "latn" }).format(Math.abs(v));
+  return `${v < 0 ? "−" : ""}${digits}`;
 };
 
 // ── fonts loaded? ── — the shared useFontsLoaded hook lives in Phrase.tsx (ReelKit and the subtitles use it too)
@@ -117,7 +118,7 @@ const sufWord = (s: string) => s.trim().length > 2;
  *  of the frame on the left: review 2026-12-19). The same length: the final number. */
 const widest = (v: SceneValue): string => {
   const d = v.decimals ?? 0;
-  const [a, b] = [fmtNumber(v.from ?? 0, d), fmtNumber(v.to, d)];
+  const [a, b] = [fmtNumber(v.from ?? 0, d, v.lang), fmtNumber(v.to, d, v.lang)];
   return `${v.prefix ?? ""}${a.length > b.length ? a : b}`;
 };
 const measureNum = (v: SceneValue, size: number, font: string) => {
@@ -142,7 +143,7 @@ export const BigNumber: React.FC<{ v: SceneValue; p: number; size: number; font:
   const val = from + (v.to - from) * p;
   const pre = v.prefix ?? "";
   const room = widest(v);
-  const now = `${pre}${fmtNumber(d ? val : Math.round(val), d)}`;
+  const now = `${pre}${fmtNumber(d ? val : Math.round(val), d, v.lang)}`;
   const suf = v.suffix ?? "";
   const word = sufWord(suf);
   const num: React.CSSProperties = { fontFamily: font, fontWeight: 800, fontSize: size, lineHeight: 1, letterSpacing: "-0.02em",

@@ -15,7 +15,7 @@ Run through the core (the add-on must be linked to the project, see reels_online
 Prompt fields (insert.gen in visual_plan.json, in English: models understand it better):
   engine (code|model), subject, action, camera, composition, lighting, mood, start, end, [setting], [style], [seconds], [use_from]
 """
-import argparse, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request, uuid
+import argparse, hashlib, json, os, re, socket, sys, time, urllib.error, urllib.parse, urllib.request, uuid
 
 try:  # the core's scripts folder is on sys.path when this runs through the core's addon.py
     from codescene import (CODE_STYLE, FIELDS, base_item, check as core_check, engine_of, gen_inserts, md_head, md_tail,
@@ -189,8 +189,10 @@ def fal_http(url, key, payload=None, timeout=30):
     hdr = {"Authorization": f"Key {key}", "Content-Type": "application/json"}
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=hdr, method="POST" if data is not None else "GET")
+    # a submit goes to its own address only: after a redirect, a refused connection would not prove that nothing was sent
+    allowed = fal_url_ok if data is None else (lambda u: u == url)
     try:
-        with open_url(req, timeout, fal_url_ok) as r:
+        with open_url(req, timeout, allowed) as r:
             return read_json_response(r)
     except urllib.error.HTTPError as ex:
         if ex.code in (404, 410):
@@ -201,7 +203,8 @@ def fal_http(url, key, payload=None, timeout=30):
 def fal_submit(endpoint, payload, key):
     job = fal_http(FAL_QUEUE + endpoint, key, payload)
     if not all(job.get(k) for k in ("request_id", "status_url", "response_url")):
-        raise RuntimeError("fal: the submit answer has no request_id/status_url/response_url")
+        raise RuntimeError((f"fal: request {job['request_id']} was accepted, " if job.get("request_id") else "fal: ")
+                           + "the submit answer has no " + "/".join(k for k in ("request_id", "status_url", "response_url") if not job.get(k)))
     return {k: job.get(k) for k in ("request_id", "status_url", "response_url", "cancel_url") if job.get(k)}
 
 
@@ -313,8 +316,14 @@ def rejected(ex):
     return isinstance(ex, JobGone) or (isinstance(ex, urllib.error.HTTPError) and 400 <= ex.code < 500)
 
 
+def never_sent(ex):
+    """The connection was never made (no such name, refused), so nothing was sent. A timeout or a dropped connection
+    proves nothing: the request may have arrived."""
+    return isinstance(ex, urllib.error.URLError) and isinstance(ex.reason, (socket.gaierror, ConnectionRefusedError))
+
+
 def release_submit(e, i, owner):
-    """Drop this session's reservation after a definite rejection, so a later run can try again."""
+    """Drop this session's reservation after a definite rejection or a request never sent, so a later run can try again."""
     with editing_json(e / "visual_plan.json") as plan:
         current = next(x for x in plan["inserts"] if x["id"] == i["id"])
         g = current.get("gen") or {}
@@ -423,22 +432,28 @@ def cmd_run(a):
         try:
             job = fal_submit(endpoint, payload, key)
         except Exception as ex:
-            if rejected(ex):
+            if rejected(ex) or never_sent(ex):
                 release_submit(e, i, owner)
-                hold([i], f"{prov_name} rejected the request ({err_text(ex, 120)}); nothing was charged")
+                what = "rejected the request" if rejected(ex) else "was not reached, nothing was sent"
+                hold([i], f"{prov_name} {what} ({err_text(ex, 120)}); nothing was charged")
                 warn(f"{i['id']}: {i['fallback']}")
                 continue
             unknown = {**g["job"], "state": "unknown", "provider": prov_name, "error": err_text(ex, 120)}
             record_submit(e, i, owner, unknown)
             i["status"], i["fallback"] = "pending", uncertain_message(i)
-            warn(f"{i['id']}: {i['fallback']}")
+            warn(f"{i['id']}: {i['fallback']} ({unknown['error']})")
             put(e, i, ("status", "fallback"))
             continue
         g["job"] = {"provider": prov_name, "model": model, "endpoint": endpoint, **job, "status": "IN_QUEUE", "owner": owner,
                     "submitted": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "est_cost_usd": round(spec["usd_s"] * g["seconds"], 2)}
         i["status"] = "pending"
-        record_submit(e, i, owner, g["job"])
+        try:
+            record_submit(e, i, owner, g["job"])
+        except BaseException:  # a plan broken by hand, a busy lock, Ctrl+C: the order is paid, its number is only here
+            warn(f"{i['id']}: the paid job is not saved in visual_plan.json. Repair the file, put this in the insert as "
+                 f"gen.job, and run again to resume without paying: {json.dumps(g['job'])}")
+            raise
         print(f"{i['id']}: job {job['request_id']} sent ({model}, ≈ ${g['job']['est_cost_usd']})")
         finish_job(e, i, key)
 

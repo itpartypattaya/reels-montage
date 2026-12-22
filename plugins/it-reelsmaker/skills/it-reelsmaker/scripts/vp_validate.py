@@ -3,16 +3,17 @@ of its own: the other scripts take these names from visual_plan."""
 import re, sys
 
 from reels_common import (CORNER_BOX, FRAMED_LABEL_UP, SUB_BLOCK_H, budget, edit_dir, effective, forbidden_hits,
-                          framed_at, framed_issues, framed_source, load_json, locked, online, probe, save_json, voice_mode)
+                          framed_at, framed_issues, framed_source, load_json, locked, online, probe, project_root,
+                          save_json, voice_mode)
 from vp_core import (CTA_RE, GEN_FIELDS, KINDS, SOURCES, STATUSES, TRANSITIONS, WINDOW_DEFAULT, build_plan,
-                     current_settings, cut_id, editing_plan, end_now, end_tail, ensure_plan, fmt_t, format_label, load_plan,
-                     meets, no_footage, norm_words, plan_duration, plan_path, resolve_at, snapshot)
+                     current_settings, cut_id, editing_plan, end_now, end_tail, ensure_plan, fmt_t, follow_word, format_label,
+                     load_plan, meets, no_footage, norm_words, plan_duration, plan_path, resolve_at, snapshot, word_pin)
 from vp_scenes import (COVER_MODES, check_scenes, default_box, faces_seen, scene_text, scenes_only_cover, tone_issues,
                        window_issues, with_zones)
 from vp_defects import (defect_issues, stranger_issues)
 from passport import measured_note, media_note, reel_mode
 from pic_track import purposes, speaker_parts
-from vp_callouts import (_point, callout_at, callout_context, callout_times, check_callouts)
+from vp_callouts import (HOOK_BOX, HOOK_UNTIL, _point, callout_at, callout_context, callout_times, check_callouts, hook_lines)
 
 
 def profile_issues(e, plan, s, brand, cap, scenes, memes, tail, corner=False, end_kind=None, hook=False):
@@ -226,8 +227,8 @@ def stays_in_seconds(e, plan):
     return out + ([f"camera.json: {n} shot(s) at seconds"] if n else [])
 
 
-def follow_clock(plan):
-    """A no-speech plan whose text or music was timed again: inserts and items on block:, beat: and marker: go with them
+def follow_clock(plan, cap=None):
+    """A plan whose text (no-speech) or code music was timed again: inserts and items on block:, beat: and marker: go with them
     (they stayed at the old second without a word). -> the ids that moved; an anchor that is gone stops with its name."""
     moved = []
     for i in plan.get("inserts", []):
@@ -244,9 +245,69 @@ def follow_clock(plan):
                     continue
                 sys.exit(f"{name} is placed by {at}: {ex.code}. Place it again (visual_plan.py remove, then add --at)")
             if x.get(key) is None or abs(t - float(x[key])) > 0.001:
+                if key == "start" and i.get("script") and x.get(key) is not None:  # a list block: its items have seconds only
+                    for it in i.get("items") or []:
+                        if isinstance(it, dict) and it.get("t") is not None and not it.get("at"):
+                            it["t"] = round(it["t"] + t - float(x[key]), 3)
                 x[key] = t
                 moved.append(name)
-    return moved
+    from mascot_plan import follow as mascot_follow
+    return moved + [f"mascot {at}" for at in mascot_follow(plan, cap or {})[0]]
+
+
+def remember_words(e, plan, cap):
+    """The words the anchors of a plan stand on, for the next re-cut: a plan made before 1.47 has their numbers only, and the
+    camera's are in camera.json, a file of the person's (its words are kept in the plan). -> True when something was added."""
+    was = repr((plan.get("inserts"), plan.get("mascot"), plan.get("camera_words")))
+    for i in plan.get("inserts", []):
+        for x in [i] + [y for y in i.get("items") or [] if isinstance(y, dict)] + [i.get("interaction") or {}]:
+            pin = x.get("at_word") or str(x.get("at") or "")
+            if pin.startswith("word:"):  # each time, on the cut the numbers are of: "at" may have been changed by hand
+                x.update(_pin(pin, plan, cap))
+    for it in (plan.get("mascot") or {}).get("track") or []:
+        if not it.get("lost"):
+            it.update(_pin(it.get("at"), plan, cap))
+    old = plan.get("camera_words") or {}  # a shot that strayed keeps its phrase until camera.json is corrected
+    cam = {at: said for at in camera_words(e)
+           if (said := old[at] if camera_stray(at, old.get(at), plan, cap) else _pin(at, plan, cap).get("at_src"))}
+    if cam or plan.get("camera_words"):
+        plan["camera_words"] = cam
+    return repr((plan.get("inserts"), plan.get("mascot"), plan.get("camera_words"))) != was
+
+
+def _pin(at, plan, cap):
+    try:
+        return word_pin(at, plan, cap)
+    except SystemExit:  # a word that is not said: the checks name it
+        return {}
+
+
+def camera_words(e):
+    """The words camera.json places its shots on."""
+    cam = load_json(e / "camera.json") or {}
+    shots = cam.get("shots") if isinstance(cam, dict) else cam
+    return [x["at"] for x in shots or [] if isinstance(x, dict) and "src" not in x and str(x.get("at") or "").startswith("word:")]
+
+
+def camera_stray(at, said, plan, cap):
+    """What to do with a camera shot whose word (said: camera_words of the plan) is another phrase after a re-cut -> (what to
+    do, True: it is sure), or None. camera.json is the person's and is not rewritten."""
+    x = {"at": at, "at_src": said}
+    if not said:
+        return None
+    try:
+        unsure = follow_word(x, plan, cap)[1]
+    except SystemExit:
+        return f"{at}: its phrase is cut out: move the shot (a word, a second or src) or remove it", True
+    if x["at"] != at:
+        return f"{at} is another phrase now: put {x['at']}, or a second (src) when the shot belongs here", True
+    return (f"{at} may be another phrase now, check the shot; when it is right, give it as a second (src)", False) if unsure else None
+
+
+def camera_strays(e, plan, cap):
+    kept = plan.get("camera_words") or {}
+    out = [m for at in camera_words(e) if (m := camera_stray(at, kept.get(at), plan, cap))]
+    return [f"camera.json: {m}" for m, sure in out if sure], [f"camera.json: {m}" for m, sure in out if not sure]
 
 
 def follow_rough_cut(e, plan, cap, s, prov, doc, quiet=False):
@@ -260,15 +321,21 @@ def follow_rough_cut(e, plan, cap, s, prov, doc, quiet=False):
     moved, by_seconds, lost = [], [], []
     by_number = []  # on a span's number, from a plan that did not remember its words
 
-    def where(at, name):
-        """The new second of at, or None with the insert named in lost: a bare "the word occurs 0 times" did not say
+    unsure = []  # only the number of its word is known: it may be another phrase now
+
+    def where(x, name):
+        """The new second of x's word, or None with the insert named in lost: a bare "the word occurs 0 times" did not say
         which insert lost its word (review 2026-11-17 #24)."""
+        at = x.get("at_word") or x.get("at")
         try:
-            return resolve_at(at, plan, cap)
-        except SystemExit as x:
+            t, by_number = follow_word(x, plan, cap)
+        except SystemExit as ex:
             if not declined:  # a declined insert is not in the video: its word may be gone with it
-                lost.append(f"{name} ({at}: {x.code})")
+                lost.append(f"{name} ({at}: {ex.code})")
             return None
+        if by_number and not declined and name not in unsure:
+            unsure.append(name)
+        return t
 
     for i in plan.get("inserts", []):
         declined = i.get("status") == "skipped"
@@ -277,7 +344,7 @@ def follow_rough_cut(e, plan, cap, s, prov, doc, quiet=False):
         if span and not i.get("at_word"):
             by_number.append(i["id"])
         elif at.startswith("word:") or span:
-            t0 = where(i["at_word"] if span else at, i["id"])
+            t0 = where(i, i["id"])
             t0 = None if t0 is None else round(t0 + float(i.get("offset") or 0), 3)  # --offset is kept
             if t0 is not None and abs(t0 - i["start"]) > 0.001:
                 moved.append(i["id"])
@@ -290,20 +357,27 @@ def follow_rough_cut(e, plan, cap, s, prov, doc, quiet=False):
         for it in [x for x in (i.get("items") or []) if isinstance(x, dict)] + [i.get("interaction") or {}]:
             pin = it.get("at_word") or str(it.get("at") or "")
             if pin.startswith("word:"):
-                t = where(pin, f"{i['id']} item")
+                t = where(it, f"{i['id']} item")
                 if t is not None:
                     it["t"] = round(t, 3)
     if lost:  # the plan is left as it was: nothing is saved half moved
         sys.exit("the rough cut changed and these lost the word they are placed by: " + "; ".join(lost)
                  + ". Place them on a word that is still said (visual_plan.py remove, then add --at) or remove them")
     from mascot_plan import follow as mascot_follow  # the mascot's poses on words (a lost word: validate names it)
-    moved += [f"mascot {at}" for at in mascot_follow(plan, cap)]
+    poses, poses_unsure = mascot_follow(plan, cap)
+    moved += [f"mascot {at}" for at in poses]
+    unsure += [f"mascot {at}" for at in poses_unsure]
+    remember_words(e, plan, cap)
     save_json(plan_path(e), plan)
+    doubt = f"placed by the number of a word, which may be another phrase now, check them: {', '.join(unsure)}"
+    if quiet and unsure:  # `md` and `stage` are often the first after a cut, and the next check has nothing to compare any more
+        print(f"the rough cut changed; {doubt}")
     if not quiet:
         print(f"the rough cut changed ({old:.2f} -> {plan['duration']:.2f} s): spans rebuilt"
               + (f"; moved with their words: {', '.join(moved)}" if moved else "")
               + (f"; placed by seconds, check them: {', '.join(by_seconds)}" if by_seconds else "")
-              + (f"; placed by a span's number, which may be another phrase now, check them: {', '.join(by_number)}" if by_number else ""))
+              + (f"; placed by a span's number, which may be another phrase now, check them: {', '.join(by_number)}" if by_number else "")
+              + (f"; {doubt}" if unsure else ""))
         rest = stays_in_seconds(e, plan)
         if rest:
             print("these are seconds of the cut before and did not move, check each: " + "; ".join(rest))
@@ -328,6 +402,8 @@ def cmd_validate(a, quiet=False):
             elif "captions_id" not in plan:  # a plan from before captions_id: it follows the cut it was checked on
                 plan["captions_id"] = cut_id(cap0)
                 save_json(plan_path(e), plan)
+            if remember_words(e, plan, cap0):
+                save_json(plan_path(e), plan)
             if plan.get("picture_id") != cap0.get("picture_id"):  # pic_track.py: absent on both sides = the same picture
                 # a new picture over the same sound: the spans stay (they follow the speech); what was measured on the
                 # picture is stale
@@ -343,8 +419,9 @@ def cmd_validate(a, quiet=False):
             save_json(plan_path(e), plan)
             if not quiet:
                 print("the settings snapshot in the plan was refreshed from reel.json")
-        if plan.get("format") == "silent" and refresh_clock(e, plan, a):  # block:, beat: and marker: anchors
-            went = follow_clock(plan)
+        # block:, beat: and marker: anchors; music made in code can stand under any format
+        if (plan.get("format") == "silent" or plan.get("music") or (e / "beats.json").is_file()) and refresh_clock(e, plan, a):
+            went = follow_clock(plan, cap0)
             save_json(plan_path(e), plan)
             if went and not quiet:
                 print(f"the text or the music was timed again; moved with it: {', '.join(went)}")
@@ -353,9 +430,23 @@ def cmd_validate(a, quiet=False):
     brand = brand or {}
     ext = online()  # online sources (footage, memes) are available only with the online add-on
     errs, warns = [other] if other else [], []
+    if not other and cap0.get("words"):
+        strays, doubts = camera_strays(e, plan, cap0)
+        errs += strays
+        warns += doubts
     if not plan.get("duration"):
         errs.append("the video length is unknown (no captions.json and no final.mp4): make the rough cut first")
         plan["duration"] = 0.0
+    unplaced = set()
+    if not plan.get("music"):  # its beats.json is gone or broken: the insert would stay at the second of music that is not there
+        on_music = [(i["id"], x, part) for i in plan.get("inserts", []) if i["status"] != "skipped"
+                    for x, part in [(i, "")] + [(y, " item") for y in [*(i.get("items") or []), i.get("interaction")] if isinstance(y, dict)]]
+        on_music += [("mascot", it, f" pose {it.get('pose')}") for it in (plan.get("mascot") or {}).get("track") or []]
+        for name, x, part in on_music:
+            if re.match(r"(beat|marker):", str(x.get("at") or "")):
+                unplaced.add(name)
+                errs.append(f"{name}{part}: placed by {x['at']}, and there is no edit/{e.name}/beats.json: "
+                            f"music.py --edit edit/{e.name}, or another place")
     bud = budget(plan["duration"], s, doc)
     tail = end_tail(a, plan)  # an end card or a sting after the cut: "the last 2 s" are the whole video's
     ins = plan.get("inserts", [])
@@ -542,7 +633,7 @@ def cmd_validate(a, quiet=False):
                     measured, how = faces_seen(e, plan, fdata, i["start"], i["start"] + i["dur"], i.get("cam"))
                     known = "cam" in i or how == "camera.json"
                     strict = known or i.get("faces") is None
-                    for m in ml.check_box(i["box"], L, (i.get("faces") or []) + (measured if strict else []), keep):
+                    for m in ml.check_box(i["box"], {**L, "subtitles_band": ml.sub_band(e, plan, s, doc)}, (i.get("faces") or []) + (measured if strict else []), keep):
                         errs.append(f"{tag}: {m}")
                     if not strict:
                         hit = [b for b in measured if fc.inter(i["box"], fc.grow(b, L["face_margin"]))]
@@ -560,6 +651,10 @@ def cmd_validate(a, quiet=False):
             if i.get("embed") is False and i["status"] == "ready":
                 errs.append(f"{tag}: a meme from a source that forbids burning it in ({src}): only as an in-app sticker")
             rights = i.get("rights")
+            if i.get("meme_id") and src != "online":  # the catalog may have banned it after it was prepared (review 2026-12-23)
+                import memes as mm
+                known = mm.load_index(project_root(), s).get(i["meme_id"])
+                rights = "blocked" if known and mm.is_blocked(known) else known.get("rights") if known and rights == "blocked" else rights
             if rights == "blocked":  # blocked by third-party rights (a celebrity, a film still...): for any brand and policy
                 errs.append(f"{tag}: a meme blocked by rights (rights=blocked): replace it or mark it skipped")
             elif rights in (None, "unknown"):
@@ -591,8 +686,19 @@ def cmd_validate(a, quiet=False):
     errs += se
     warns += sw
     end_kind, corner_now, hook_now = end_now(a, plan)
+    if plan.get("format") != "silent" and (s.get("music") if isinstance(s.get("music"), dict) else {}).get("source") in (None, "code"):
+        from vp_script import beats_issues  # the master refuses such music: named before the render
+        warns += beats_issues(e, plan, tail, end_kind or "none")[0]
     hook_text = (getattr(a, "hook", None) if isinstance(getattr(a, "hook", None), str)
                  else (plan.get("finish") or {}).get("hook"))
+    if hook_now:  # drawn over the first 2.4 s at y 300, under the scenes (ReelKit Hook)
+        top = [*HOOK_BOX[:3], 121 * hook_lines(hook_text) if hook_text else HOOK_BOX[3]]
+        for x in timeline:
+            box = x.get("box") or default_box(x.get("mode"))
+            if x["start"] < HOOK_UNTIL and (x.get("mode") == "full" or box and fc.inter(box, top)):
+                errs.append(f"{x['id']}: over the hook headline ({hook_text or 'stage --hook'}, y {top[1]}-{top[1] + top[3]} until {HOOK_UNTIL} s): two "
+                            f"texts in one place. Move the scene after it or below it, or take the headline off (stage --no-hook)")
+                bad.add(x["id"])
     motions = {}
     ce, cw, cbad = check_callouts(e, plan, s, doc, fdata, callouts, brolls, memes, scenes, corner_now,
                                   (hook_text or True) if hook_now else False, motions)
@@ -611,6 +717,7 @@ def cmd_validate(a, quiet=False):
     warns += pw
     # scene and callout status: there is no file, so ready when the fields are valid; an error -> planned
     drawn = scenes + callouts
+    bad |= unplaced
     moves = {x["id"]: ("planned" if x["id"] in bad else "ready") for x in drawn if x["status"] in ("planned", "ready")}
     moves = {k: v for k, v in moves.items() if next(x for x in drawn if x["id"] == k)["status"] != v}
     if moves:

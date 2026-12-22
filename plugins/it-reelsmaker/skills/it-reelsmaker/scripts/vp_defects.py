@@ -5,17 +5,17 @@ from pathlib import Path
 
 from passport import measured_note
 from reels_common import (edit_dir, load_json)
-from vp_core import (editing_plan, ensure_plan, fmt_t)
-from vp_scenes import (layout_frames, scene_timeline, scene_tone)
+from vp_core import (editing_plan, ensure_plan, fmt_t, jround)
+from vp_scenes import (layout_frames, scene_timeline, scene_tone, span_frames)
 
 
 # Picture defects (defects.py -> faces_defects.json): a stretch where the sound is good and the picture is not. An insert
 # that covers one says so (`add … --covers d03`); only a full scene, a replacing B-roll (a code scene is one) or a
 # cutaway meme takes the face off screen: overlay, split, panel and window leave it there. The insert has to be on
 # screen from COVER_PAD before the defect to COVER_PAD after it, its entrance finished by then and its exit not yet
-# begun (a fade or a slide shows the defect through it), and ready (stage takes only ready inserts); a defect left on
-# purpose is accepted with a reason (`accept`), for that stretch only. references/inserts.md, "Covering a bad
-# stretch".
+# begun (a fade or a slide shows the defect through it), and ready (stage takes only ready inserts); inserts back to
+# back, with no frame between them, hide it together; a defect left on purpose is accepted with a reason (`accept`), for
+# that stretch only. references/inserts.md, "Covering a bad stretch".
 COVER_PAD = 0.25
 INSERT_IN = {"whip": 5, "slide": 8, "fade": 7}  # frames of an insert's entrance, and of its exit (kit/Inserts.tsx look())
 
@@ -35,10 +35,8 @@ def hides_face(i):
         or (k == "meme" and m == "cutaway")
 
 
-def hidden_span(i, s, doc, cap, fps=30):
-    """(from, to): the seconds the insert really hides what is under it: after its entrance (0 for a cut; a scene's
-    layout change, an insert's fade or slide) and before its exit starts (review: a slide out began during the defect
-    while the full length counted)."""
+def moves(i, s, doc, cap, fps=30):
+    """(frames of an insert's entrance, frames of its exit): 0 for a cut; a scene's layout change, an insert's fade or slide."""
     if i.get("kind") == "scene":
         tones = {k: v for k, v in (doc.get("scene_tones") or {}).items() if not k.startswith("_")}
         T = tones.get(scene_tone(i, s)) or tones.get("calm") or {"in": 14, "out": 9}
@@ -47,12 +45,50 @@ def hidden_span(i, s, doc, cap, fps=30):
     else:
         fin = INSERT_IN.get(i.get("transition_in") or "cut", 0)
         fout = INSERT_IN.get(i.get("transition_out") or "cut", 0)
+    return fin, fout
+
+
+def hidden_span(i, s, doc, cap, fps=30):
+    """(from, to): the seconds the insert really hides what is under it: after its entrance and before its exit starts
+    (review: a slide out began during the defect while the full length counted)."""
+    fin, fout = moves(i, s, doc, cap, fps)
     return i["start"] + fin / fps, i["start"] + i["dur"] - fout / fps
 
 
+def hidden_stretches(inserts, s, doc, cap, fps=30):
+    """[(from, to, [(insert, from, to)])]: the seconds these inserts hide what is under them, joined where the next one
+    starts by the frame the one before ends on: two full scenes back to back hide a stretch that neither hides alone.
+    The frames are counted as the kit counts them: the start is rounded first, then the entrance is added; the other way
+    round, people under a fade were one frame on screen (review 2026-12-23)."""
+    out, last = [], 0  # last: the first frame after what is hidden so far
+    spans = [(*hidden_span(i, s, doc, cap, fps), i) for i in inserts if hides_face(i)]
+    for on, off, i in sorted(spans, key=lambda x: x[0]):
+        (fin, fout), f0 = moves(i, s, doc, cap, fps), jround(i["start"] * fps)
+        f_on, f_off = f0 + fin, f0 + span_frames(i["start"], i["dur"], fps) - fout
+        if on >= off or f_on >= f_off:  # its entrance and exit take all of it
+            continue
+        if out and f_on <= last:
+            out[-1] = (out[-1][0], max(out[-1][1], off), out[-1][2] + [(i, on, off)])
+            last = max(last, f_off)
+        else:
+            out.append((on, off, [(i, on, off)]))
+            last = f_off
+    return out
+
+
+def hidden_by(stretches, a, b):
+    """The inserts of hidden_stretches that together hide a..b, [] when some of it shows."""
+    return next(([i for i, x, y in parts if x < b and y > a] for on, off, parts in stretches
+                 if on <= a + 1e-6 and off >= b - 1e-6), [])
+
+
+def names(inserts):
+    return " and ".join(i["id"] for i in inserts)
+
+
 def same_defect(acc, d):
-    """An acceptance holds only for the defect it was given for: defects.py numbers them again on every run, and after
-    a re-cut d01 can be another stretch (review)."""
+    """An acceptance holds only for the stretch it was given for: after a re-cut the defect can be somewhere else, over
+    other words (review)."""
     return acc.get("kind") == d["kind"] and abs(acc.get("start", -9) - d["start"]) <= 0.15 \
         and abs(acc.get("end", -9) - d["end"]) <= 0.15
 
@@ -68,6 +104,8 @@ def defect_issues(e, plan, s, doc, cap):
     acc = plan.get("accepted_defects") or {}
     live = [i for i in plan.get("inserts", []) if i.get("status") != "skipped"]
     planned = {}
+    hidden = hidden_stretches(live, s, doc, cap)
+    hidden_now = hidden_stretches([i for i in live if i.get("status") == "ready"], s, doc, cap)
     D = float(plan.get("duration") or (cap or {}).get("duration") or 1e9)
     pad = lambda d: (max(0.0, d["start"] - COVER_PAD), min(D, d["end"] + COVER_PAD))  # the margin stops at the video's ends
     for i in live:
@@ -82,8 +120,9 @@ def defect_issues(e, plan, s, doc, cap):
                             f"{i['kind']} {i.get('mode')} leaves the face on screen: a full scene, a replacing B-roll or "
                             f"a code scene, or a cutaway meme hides it")
                 continue
-            on, off = hidden_span(i, s, doc, cap)
-            if on > a + 1e-6 or off < b - 1e-6:
+            by = hidden_by(hidden, a, b)
+            if i not in by:
+                on, off = hidden_span(i, s, doc, cap)
                 why = []
                 if on > i["start"] + 1e-6:
                     why.append(f"its {i.get('transition_in')} entrance shows the defect through it: enter by a cut")
@@ -93,10 +132,11 @@ def defect_issues(e, plan, s, doc, cap):
                             f"{fmt_t(off)}: it must hide the face {COVER_PAD} s before and after "
                             f"({fmt_t(a)}-{fmt_t(b)})" + ("; " + "; ".join(why) if why else ""))
                 continue
-            if i.get("status") == "ready":
-                state[did] = f"covered by {i['id']}"
+            now = hidden_by(hidden_now, a, b)
+            if now:
+                state[did] = f"covered by {names(now)}"
             else:
-                planned.setdefault(did, i["id"])
+                planned.setdefault(did, names(by))
     for d in defects:
         if d["id"] in state:
             continue
@@ -104,11 +144,9 @@ def defect_issues(e, plan, s, doc, cap):
         if ac and same_defect(ac, d):
             state[d["id"]] = f"accepted: {ac.get('why', '')}"
             continue
-        a, b = pad(d)
-        by = next((i for i in live if i.get("status") == "ready" and hides_face(i)
-                   and hidden_span(i, s, doc, cap)[0] <= a + 1e-6 and hidden_span(i, s, doc, cap)[1] >= b - 1e-6), None)
-        if by:  # a ready insert already hides it, without saying so
-            state[d["id"]] = f"covered by {by['id']}"
+        by = hidden_by(hidden_now, *pad(d))
+        if by:  # ready inserts already hide it, without saying so
+            state[d["id"]] = f"covered by {names(by)}"
             continue
         if d["id"] in planned:
             state[d["id"]] = f"to be covered by {planned[d['id']]} (not ready yet)"
@@ -118,8 +156,8 @@ def defect_issues(e, plan, s, doc, cap):
         state[d["id"]] = "open"
         if ac:
             warns.append(f"{d['id']}: the acceptance was given for another stretch ({ac.get('kind')} "
-                         f"{fmt_t(ac.get('start', 0))}-{fmt_t(ac.get('end', 0))}; defects.py numbered them again after "
-                         f"a re-cut): look at this one and accept it again or cover it")
+                         f"{fmt_t(ac.get('start', 0))}-{fmt_t(ac.get('end', 0))}; it moved or is another "
+                         f"one): look at this one and accept it again or cover it")
         warns.append(f"{d['id']}: {d['kind']} {fmt_t(d['start'])}-{fmt_t(d['end'])} ({d.get('detail', '')})"
                      + (f" under «{d['words'][:40]}»" if d.get("words") else "")
                      + f": cover it (add … --covers {d['id']}: a full or code scene, a replacing B-roll or a cutaway, "
@@ -218,15 +256,17 @@ def stranger_issues(e, plan, s, doc, cap):
     """-> [error] for the strangers of the picture sources of edit/<id>."""
     spans, errs = stranger_spans(e, cap, s)
     D = float(plan.get("duration") or (cap or {}).get("duration") or 1e9)
-    live = [i for i in plan.get("inserts", []) if i.get("status") != "skipped" and hides_face(i)]
+    live = [i for i in plan.get("inserts", []) if i.get("status") != "skipped"]
+    hidden = hidden_stretches(live, s, doc, cap)
+    hidden_now = hidden_stretches([i for i in live if i.get("status") == "ready"], s, doc, cap)
     for name, a, b, w0, w1 in spans:
         p0, p1 = max(0.0, w0 - COVER_PAD), min(D, w1 + COVER_PAD)
-        by = [i for i in live if hidden_span(i, s, doc, cap)[0] <= p0 + 1e-6 and hidden_span(i, s, doc, cap)[1] >= p1 - 1e-6]
-        if any(i.get("status") == "ready" for i in by):
+        if hidden_by(hidden_now, p0, p1):
             continue
+        by = hidden_by(hidden, p0, p1)
         errs.append(f"strangers: {name} {float(a):.2f}-{float(b):.2f} s is on screen at {w0:.2f}-{w1:.2f} s: hide it "
                     f"under a full scene (or a replacing B-roll, a cutaway) from {p0:.2f} to {p1:.2f} s, entering "
-                    f"and leaving by a cut" + (f" ({by[0]['id']} covers it once it is ready)" if by else "")
+                    f"and leaving by a cut" + (f" ({names(by)} covers it once it is ready)" if by else "")
                     + "; or cut that stretch out of the shot")
     # the cover (ReelCover) is drawn on the rough cut's own frame: the scene that hides them in the video is not there
     for i in plan.get("inserts", []):

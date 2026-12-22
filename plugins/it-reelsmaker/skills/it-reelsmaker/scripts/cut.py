@@ -39,7 +39,8 @@ look        color in two steps. "correct": an ffmpeg filter chain that fixes thi
             balance.py edit/<id> --write; "lut": "brand" (the HALD LUT of the video's brand,
             brand.json -> lut.hald) or a HALD image file; "lut_mix" its strength 0..1 (start at 0.5-0.7 and compare
             face stills before and after); "grade": a filter chain applied AFTER the LUT (contrast, sharpness).
-            Without "look" the color stays as shot.
+            Without "look" the color stays as shot. An HDR source (HLG or PQ, a phone's HDR video) is made an ordinary bt709
+            picture before all of it (ffmpeg with zscale; without it a warning says what to do).
 balance     written by balance.py --write: the look, sources, scale and ranges the white balance was measured on; cut.py
             runs balance.py itself before the build when they changed (a --ref measurement is only flagged; false:
             never; --no-balance: not this time).
@@ -50,7 +51,8 @@ fix, fix_at transcription fixes: every occurrence of a word, or one occurrence n
             "to": "" removes the word from the subtitles (a word only the local model heard, a stray "uh"):
             "fix_at": [{"text": "you", "at": 46.4, "to": ""}]; the sound is not touched. "text" is the word as the
             transcript has it and "at" its start AFTER retime: for a retimed word, its new "start". "fix" may also
-            be a list of ["word", "replacement"] pairs.
+            be a list of ["word", "replacement"] pairs; punctuation around the word stays ("Akme" corrects "Akme," too).
+            An entry of the three that matches no word is named, in --dry-run as well.
 retime      exact timings of main words measured on the waveform: (word, transcript start) -> (start, end).
             fix_at and retime entries may name a "source": then only that source's words (the pieces of one long
             recording, longform.py extract, each start at 0 s, so "at" alone can match a word of another piece).
@@ -76,7 +78,8 @@ extract     extra clips from the sources for Remotion (cutaways from the same fo
 
 How it is built (checked on real renders):
   - each segment is encoded on its own: -ss/-t, setpts for the speed-up, fps, color, atempo (pitch kept),
-    30 ms audio fades at every cut (otherwise clicks);
+    30 ms audio fades at every cut (otherwise clicks); a source that stands still at the cut (a screen recording keeps a
+    frame only when something changed) is read from the frame on screen there;
   - video and audio are joined SEPARATELY: the video with the concat demuxer and -c copy (it starts at exactly 0),
     the audio with the concat filter, each segment padded and trimmed to its video length, one AAC encode, then
     mux with -c copy +faststart. A combined concat of segments with AAC audio shifts the video start by ~21 ms
@@ -93,14 +96,14 @@ A narration with no picture (every source is sound only: a phone recording, .m4a
 same cut.json into edit/<id>/voice.wav instead of final.mp4 (no look, balance or extract); a second run with nothing
 changed prints "cached" (--force rebuilds). Details: cut_voice.py.
 """
-import argparse, json, math, os, sys, unicodedata
+import argparse, functools, json, math, os, sys, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from level import describe as describe_level, level_audio
 from passport import media_of
 from pic_track import copy_shots, one_mark
-from reels_common import (brand_file, edit_dir, file_mark, inside, load_config, load_json, probe, project_root, publish, run, safe_slug,
+from reels_common import (IMAGE_EXT, brand_file, edit_dir, file_mark, inside, load_config, load_json, probe, project_root, publish, run, safe_slug,
                           significant, speaker_of, take_words, utf8_stdio, warn)
 
 FADE = 0.03
@@ -460,53 +463,132 @@ def scale_filter(info, mode, name):
     return "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920"
 
 
-def video_graph(c, src, speed, out_label="v"):
-    """filter_complex for the video: speed, fps, scale, source correction, LUT (input 1), grade, yuv420p.
+def still_before(path, info, s, step):
+    """How many seconds before second s the frame on screen at s begins, when the next one comes later than the first output
+    frame (step: its length in source seconds); else 0. A screen recording keeps a frame only when something changed:
+    a seek into a still stretch drops the frame on screen, and fps filled the gap with the next one, so the settings were
+    open while the voice still said "we open the settings" (review 2026-12-23). Only the packets' times near s are read, from
+    the key frame before it. The frames are out of order there, so reading may stop a little early: the frame found is
+    then an older one, and the seek starts earlier than it has to."""
+    if s <= 0:
+        return 0.0
+    t0 = info.get("start") or 0.0
+    r = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-read_intervals",
+             f"{t0 + s:.6f}%{t0 + s + 1:.6f}", "-of", "json", path])
+    times = [float(p["pts_time"]) - t0 for p in json.loads(r.stdout or "{}").get("packets", []) if "pts_time" in p]
+    shown, later = [t for t in times if t <= s + 1e-4], [t for t in times if t > s + 1e-4]
+    if not shown or (later and min(later) - s < 1.5 * step):
+        return 0.0
+    return s - max(0.0, max(shown) - 0.001)
+
+
+def from_seek(lead, speed):
+    """setpts after a seek `lead` seconds before the piece's first second: that second is 0 (still_before)."""
+    return f"setpts=(PTS-{lead:.6f}/TB)/{speed}"
+
+
+# the transfer curves of HDR video -> their names for people (a phone writes HLG, some Android phones PQ)
+HDR = {"arib-std-b67": "HLG", "smpte2084": "PQ"}
+BT709 = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+_said = set()
+
+
+@functools.lru_cache(maxsize=None)
+def has_zscale():
+    return " zscale " in run(["ffmpeg", "-hide_banner", "-filters"]).stdout
+
+
+def to_sdr(path, info):
+    """The filters that make an HDR video or photo (HLG or PQ, bt2020) an ordinary bt709 picture; "" for any other, and for HDR when
+    this ffmpeg cannot (said once a file; the HDR marks then stay, so Remotion still shows the right hues). They go before every
+    other color step: read as they are, HDR values gave a pale skin and an orange red (review 2026-12-23). White is
+    203 nits, as BT.2408 has it; mobius keeps skin and white where an SDR camera puts them and bends only the highlights
+    (up to 1000 nits)."""
+    curve = (info or {}).get("transfer")
+    if curve not in HDR:
+        return ""
+    if not has_zscale():
+        if str(path) not in _said:
+            _said.add(str(path))
+            warn(f"{Path(path).name}: HDR ({HDR[curve]}), and this ffmpeg cannot convert it (it has no zscale filter): "
+                 f"the colors of the rough cut are pale, and the white balance and a LUT work on them. Install a full ffmpeg "
+                 f"build (one with libzimg), or export the file as SDR, and build again")
+        return ""
+    photo = Path(path).suffix.lower() in IMAGE_EXT  # through RGB: zscale refuses an odd width in yuv420p
+    # a video of the bt709 matrix with an HDR curve: an extract by an older cut.py, which changed the matrix alone
+    matrix = "gbr" if photo else "bt709" if info.get("matrix") == "bt709" else "bt2020nc"
+    return (("format=gbrp12le," if photo else "")
+            + f"zscale=tin={curve}:pin=bt2020:min={matrix}:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,"
+              f"tonemap=mobius:param=0.5:peak=4.93:desat=0,zscale=t=bt709:" + ("r=pc,format=gbrp" if photo else "m=bt709:r=tv,format=yuv420p"))
+
+
+def video_graph(c, src, speed, out_label="v", lead=0.0, video="[0:v]"):
+    """filter_complex for the video: speed, fps, scale, HDR to SDR, source correction, LUT (input 1), grade, yuv420p.
+    lead, video: the input was opened that much earlier (still_before), and its label.
     The fps grid starts at 0 (start_time=0): a range snapped to the output grid may start between two source frames
     (a 25 fps source cut at 30 fps), its first source frame then came 0.02 s after 0, landed on slot 1, and the
     segment began at 1/30 s and ended a frame short under -t (a 25 fps talk: 729 frames of 738). Timestamps stay
     those of the source after the input seek (PTS, not PTS-STARTPTS), so the picture keeps time with the sound."""
     chain = []
-    if speed != 1.0:
+    if lead:
+        chain.append(from_seek(lead, speed))
+    elif speed != 1.0:
         chain.append(f"setpts=PTS/{speed}")
     chain.append(f"fps={c['fps']}:start_time=0")
     if src["scale"]:
         chain.append(src["scale"])
-    return look_chain(src.get("look") or c, "[0:v]" + ",".join(chain), out_label, matrix=(src.get("info") or {}).get("matrix"))
+    return look_chain(src.get("look") or c, video + ",".join(chain), out_label, matrix=(src.get("info") or {}).get("matrix"),
+                      sdr=to_sdr(src.get("path"), src.get("info")))
 
 
-def look_chain(c, head, out_label="v", lut_in="[1:v]", matrix=None):
+HALD_IN = "format=rgb24"  # haldclut swaps the channels of planar RGB (ffmpeg 9.1): a red photo came out blue, exit code 0
+
+
+def look_chain(c, head, out_label="v", lut_in="[1:v]", matrix=None, sdr="", converted=False):
     """The look after a filter chain (head) that ends in the frame to color: look.correct, the LUT at lut_mix (the
     HALD image on input lut_in), look.grade, then setsar and yuv420p -> [out_label]. One function for the rough cut,
     balance.py's still and footage.py's cutaways from the same shoot: they share one color (T2: a cutaway prepared
     with its own LUT step came out a different color from the cut around it). The range is always the video one: the
     pieces are joined without encoding, and a full-range phone clip or a photo changed the format in the middle of the
     file (ffmpeg restarts its filters there: a contact sheet lost the first ten seconds). The same for the color matrix: a
-    source that names another one than bt709 (matrix: probe's; Android phones, old cameras, HDR) is converted, with the same
-    colors on screen; one that names none is left alone (pic_track.one_mark)."""
+    source that names another one than bt709 (matrix: probe's; Android phones, old cameras) is converted, with the same
+    colors on screen; one that names none is left alone (pic_track.one_mark). sdr: to_sdr's filters for an HDR source, before
+    all of it; the result is then marked bt709 throughout, or Remotion would convert it a second time. converted: the head
+    has them already (footage.py: before a backdrop or a move)."""
+    if sdr:
+        head += "," + sdr
+    sdr = sdr or converted
     if c.get("correct"):
         head += "," + c["correct"]
-    other = matrix not in (None, "", "unknown", "bt709", "gbr")
+    other = sdr or matrix not in (None, "", "unknown", "bt709", "gbr")
     tail = (f",{c['grade']}" if c.get("grade") else "") + ",setsar=1,scale=out_range=tv" + (":out_color_matrix=bt709" if other else "") \
-        + ",format=yuv420p" + (",setparams=colorspace=bt709" if other else "") + f"[{out_label}]"
+        + ",format=yuv420p" + ("," + BT709 if sdr else ",setparams=colorspace=bt709" if other else "") + f"[{out_label}]"
     if not c.get("lut"):
         return head + tail
     mix = max(0.0, min(1.0, c.get("lut_mix", LUT_MIX)))
     if mix >= 0.999:
-        return head + f"[p];[p]{lut_in}haldclut" + tail
+        return head + f",{HALD_IN}[p];[p]{lut_in}haldclut" + tail
     # blend's opacity is the weight of its FIRST input: the graded picture goes first. With the untouched one first the
     # strength worked backwards (0.6 gave 40 % of the LUT, 0.99 almost none; review 2026-12-19)
-    return head + f",split[a][b];[b]{lut_in}haldclut[l];[l][a]blend=all_mode=normal:all_opacity={mix:.2f}" + tail
+    return head + f",split[a][b];[b]{HALD_IN}[c];[c]{lut_in}haldclut[l];[l][a]blend=all_mode=normal:all_opacity={mix:.2f}" + tail
 
 
 def lut_inputs(c):
     return ["-loop", "1", "-i", c["lut"]] if c["lut"] else []
 
 
+def spoken_in(c):
+    """{"language": code} for captions.json when all the transcripts are in one known language: the kit writes the scenes'
+    numbers in it (3.5 or 3,5) instead of guessing it by the letters."""
+    known = c.get("_languages") or set()
+    return {"language": next(iter(known))} if len(known) == 1 and None not in known else {}
+
+
 def load_words(c):
     """Words of every source's transcript with the retime fixes applied: {source: [word, ...]}."""
     out = {}
     import cut_picture
+    from transcribe import whisper_language
     shown_only = set(cut_picture.picture_sources(c))  # a picture source: its sound is not used, it has no transcript
     for name, sv in c["sources"].items():
         if name in shown_only:
@@ -518,10 +600,13 @@ def load_words(c):
             out[name] = []
             continue
         words = [dict(w) for w in doc.get("words", []) if w.get("type", "word") == "word" and str(w.get("text", "")).strip()]
+        if words:
+            c.setdefault("_languages", set()).add(whisper_language(doc.get("language_code")))
         for w in words:
             w["speaker"] = speaker_of(w)  # "speaker_id" on input becomes "speaker"
-            for r in c["retime"]:
+            for k, r in enumerate(c["retime"]):
                 if for_source(r, name) and w["text"] == r["text"] and abs(w["start"] - float(r["at"])) < 0.02:
+                    c.setdefault("_retimed", set()).add(k)
                     w["start"], w["end"] = float(r["start"]), float(r["end"])
             if w["end"] - w["start"] < MIN_WORD:  # Whisper gives some short words zero length; they would vanish
                 w["end"] = w["start"] + MIN_WORD
@@ -533,7 +618,38 @@ def fixed(w, c, src=None):
     for r in c["fix_at"]:
         if (src is None or for_source(r, src)) and w["text"] == r["text"] and abs(w["start"] - float(r["at"])) < 0.02:
             return r["to"]
-    return c["fix"].get(w["text"], w["text"])
+    if w["text"] in c["fix"]:
+        return c["fix"][w["text"]]
+    # the recognizer keeps the comma on the word: "Akme" is "Akme," at the end of a clause, and the name stayed wrong there
+    # (review 2026-12-23). The marks around it stay; a word that is removed takes them with it
+    left, core, right = bare_word(w["text"])
+    to = c["fix"].get(core) if core else None
+    return w["text"] if to is None else left + to + right if to.strip() else ""
+
+
+def bare_word(text):
+    """(the punctuation before a word, the word, the punctuation after it)."""
+    text = str(text)
+    inner = [k for k, ch in enumerate(text) if not ch.isspace() and not unicodedata.category(ch).startswith("P")]
+    return (text[:inner[0]], text[inner[0]:inner[-1] + 1], text[inner[-1] + 1:]) if inner else (text, "", "")
+
+
+def missed_fixes(c, words):
+    """The transcription fixes of cut.json that match no word of the transcripts: the mistake they were written for stays in
+    the subtitles, and nothing said so (review 2026-12-23)."""
+    said = [(name, w) for name, heard in words.items() for w in heard]
+    texts = {t for _, w in said for t in (str(w["text"]), bare_word(w["text"])[1])}
+    out = [f"fix «{k}»: no such word in the transcript (its spelling and case as the transcript has them)" for k in c["fix"] if k not in texts]
+    for name in ("fix_at", "retime"):
+        for k, r in enumerate(c[name]):
+            if name == "retime" and k in c.get("_retimed", ()) or name == "fix_at" and any(
+                    for_source(r, n) and w["text"] == r["text"] and abs(w["start"] - float(r["at"])) < 0.02 for n, w in said):
+                continue
+            near = sorted((abs(w["start"] - float(r["at"])), w["text"], w["start"]) for n, w in said if for_source(r, n)
+                          and bare_word(w["text"])[1].lower() == bare_word(r["text"])[1].lower())[:1]
+            out.append(f"{name}[{k}] «{r['text']}» at {r['at']}: no such word there (the word as the transcript has it, within 0.02 s of "
+                       f"its start{' after retime' if name == 'fix_at' else ''})" + (f"; the nearest is «{near[0][1]}» at {near[0][2]:g}" if near else ""))
+    return out
 
 
 def same_pass(a, b):
@@ -789,9 +905,13 @@ def encode_segment(c, g, out):
         inputs += ["-f", "lavfi", "-t", f"{d + 0.1:.4f}", "-i", "anullsrc=r=48000:cl=stereo"]
         a_in = f"[{k}:a]"
         warn(f"{g['source']}: the source has no audio; segment {g['i']} gets silence")
+    lead, video = still_before(sv["path"], sv["info"], s, speed / c["fps"]), "[0:v]"
+    if lead:  # the picture is read from an earlier second by an input of its own: the sound keeps its seek
+        video = f"[{inputs.count('-i')}:v]"
+        inputs += ["-ss", f"{s - lead:.6f}", "-t", f"{lead + e - s + 0.2:.6f}", "-i", sv["path"]]
     fade = min(FADE, d / 4)
     audio = a_in + f"apad,atrim=0:{d:.15g},afade=t=in:st=0:d={fade:.15g},afade=t=out:st={d - fade:.15g}:d={fade:.15g}[a]"
-    run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", video_graph(c, sv, speed) + ";" + audio,
+    run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", video_graph(c, sv, speed, lead=lead, video=video) + ";" + audio,
          "-map", "[v]", "-map", "[a]", "-frames:v", str(n), "-t", f"{d:.15g}",
          "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", out])
 
@@ -878,8 +998,9 @@ def extract(c, e):
         sv = c["sources"][src]
         s, t = float(x["start"]), float(x["end"])
         out = extract_path(e, name)
-        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{s:.4f}", "-t", f"{t - s:.4f}", "-i", sv["path"],
-             *lut_inputs(sv.get("look") or c), "-filter_complex", video_graph(c, sv, 1.0), "-map", "[v]", "-an", "-frames:v", str(round((t - s) * c["fps"])),
+        lead = still_before(sv["path"], sv["info"], s, 1 / c["fps"])
+        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{s - lead:.4f}", "-t", f"{lead + t - s:.4f}", "-i", sv["path"],
+             *lut_inputs(sv.get("look") or c), "-filter_complex", video_graph(c, sv, 1.0, lead=lead), "-map", "[v]", "-an", "-frames:v", str(round((t - s) * c["fps"])),
              "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-movflags", "+faststart", out])
         print(f"extract: {out.name} ({t - s:.2f} s from {src})")
 
@@ -981,7 +1102,7 @@ def main():
         if len(text) > KEEP_CHARS:
             warn(f"keep {gid} is {len(text)} characters: two subtitle lines may not hold it (Plate and Accent fit about "
                  f"{KEEP_CHARS // 2} per line); then the kit splits it as usual. Mark a shorter phrase")
-    for x in keep_problems:
+    for x in missed_fixes(c, words) + keep_problems:
         warn(f"cut.json {x}")
     for k, text, ta, tb in repeats_at_joins(c, captions):
         warn(f"ranges {k} and {k + 1} both say «{text}» ({c['ranges'][k]['source']} {ta:.2f} and "
@@ -1015,7 +1136,7 @@ def main():
         return build_own_picture(c, e, segments, captions, shots, total, video_total, c["level"] and not a.no_level)
     if c["audio_only"]:  # a narration with no picture: edit/<id>/voice.wav instead of final.mp4 (cut_voice.py)
         sp = speakers_of(captions)
-        return cut_voice.build(c, e, segments, captions, total, {"speakers": sp} if sp else {}, a.speed,
+        return cut_voice.build(c, e, segments, captions, total, {**({"speakers": sp} if sp else {}), **spoken_in(c)}, a.speed,
                                c["level"] and not a.no_level, a.force)
     clips = e / "clips"
     clips.mkdir(exist_ok=True)
@@ -1043,7 +1164,7 @@ def main():
            "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
                        "speed": g["speed"], "beat": g["beat"]} for g in segments],
            "shots": shots, "total_duration_s": round(total, 3)}
-    cap = {"duration": round(total, 3), "segments": segments, "shots": shots, "words": captions,
+    cap = {"duration": round(total, 3), "segments": segments, "shots": shots, "words": captions, **spoken_in(c),
            **({"speakers": speakers_of(captions)} if speakers_of(captions) else {}),
            **({"leveling": leveling} if leveling else {}), "media": media}
     publish([(e / "edl.json", edl), (e / "captions.json", cap)], built, e / "final.mp4")
@@ -1082,7 +1203,7 @@ def build_own_picture(c, e, segments, captions, shots, total, video_total, level
            "ranges": [{"source": g["source"], "start": g["src_start"], "end": g["src_end"],
                        "speed": g["speed"], "beat": g["beat"]} for g in segments],
            "shots": pic, "total_duration_s": round(video_total, 3)}
-    cap = {"duration": round(video_total, 3), "segments": segments, "shots": pic, "words": captions,
+    cap = {"duration": round(video_total, 3), "segments": segments, "shots": pic, "words": captions, **spoken_in(c),
            **({"clock_id": c["clock"]["id"]} if c.get("clock") else {}),  # the text timing the picture was cut on
            **({"speakers": speakers_of(captions)} if speakers_of(captions) else {}),
            **({"leveling": leveling} if leveling else {}), "media": media}

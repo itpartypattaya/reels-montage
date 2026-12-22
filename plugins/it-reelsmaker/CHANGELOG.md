@@ -2,6 +2,58 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.47.0
+
+Fixes from a full review of the plugin, most of them places where a video came out wrong and nothing said so. Nothing needs a
+change in your files. After the update run `kit.py update` in your Remotion project (kit 1.26.0).
+
+**What may stop you now, where it was silent before:** a brief that chose music is not mastered without it, also in a reel with
+speech; a zoom in `camera.json` on a word that is another phrase after a new cut is an error until you correct it; a scene over the
+hook headline in the first 2.4 s is an error; a brand font file that does not load stops the render.
+
+- **Inserts stay on their phrase after a new cut.** An insert, a callout, a mascot pose or a zoom placed on a word said more than
+  once moved to another phrase when an earlier one was cut out, and the check said “0 errors”. Now each remembers its place in the
+  recording. Where nobody can be sure, the plan names it and asks you to look.
+- **Colors.** A photo insert under your brand's LUT no longer turns red into blue.
+- **HDR phone videos keep their colors.** A clip shot in HDR (iPhone and most new Android phones) came out pale and grey, also in B-roll.
+  It is turned into ordinary colors before the white balance, the correction and the LUT. If your ffmpeg cannot do it, the cut says so
+  and what to do. White balance measured on an HDR clip before this version is measured again by
+  itself at the next cut (one made with `--ref` is only named).
+- **Screen recordings do not run ahead.** A piece that starts while the screen stands still shows what was on the screen at that moment,
+  not the next change.
+- **B-roll shot later is found.** `plan-search --retry` or `--insert ID` searches again for an insert that was left to a code scene, and
+  every insert that is not searched says why. In a plan made before this version use `--insert ID`: `--retry` prints the command.
+- **People who must not be shown.** Two full scenes or B-rolls back to back count as one cover, frame by frame as the video is drawn:
+  a gap of a single frame is still named. Bad stretches of the picture (d01, d02…) keep their numbers through a new measurement and
+  a new cut, so what covers them stays with them.
+- **Rights.** A picture or a meme you ban in the library is refused at once, under every name it has, also when it was already
+  prepared. A lifted ban gives it its rights back.
+- **Switches.** “off”, “no” and “0” in a brand profile turn a setting off; before, they turned it on.
+- **Subtitles have one place for every check.** A card or a meme on the lifted subtitles of a paid ad passed the check and lay on them.
+  With subtitles off, their place is free, also when a meme is placed. A mascot is checked the same way.
+- **Reels without a voice.** A changed text keeps the cover, the callouts and the B-roll. A number and a list are blocks of the text:
+  `"type": "stat"` and `"type": "list"` in `script.json`.
+- **Music.** `--find-drops` names the second the track gets loud (it was about 1.4 s late), so `--drop-at` lands the music on the
+  phrase; a track without a drop is said to have none. WebM and MKV tracks keep their length. Music made in code keeps its own
+  beginning and ending under a voice, and scenes stand on its beats (`--at beat:9`) in every format.
+- **Long recordings.** After the recording is replaced, clips are not cut by the old one's text, and the new subtitles are used at once.
+- **Series and two-shots.** In imported subtitles a phrase with a colon stays in the text. A second extract of a clip keeps the margin and your edits. The camera
+  does not change twice within 1.5 s. A guest named once in the subtitles keeps the answer.
+- **Stickers.** A transparent sticker stays transparent.
+- **Corrections of the transcript.** A corrected word is corrected with its comma too, and a correction that matches nothing is named.
+- **Fonts and numbers.** Polish, Turkish, Czech, Romanian and Kazakh letters, ₽ and ₺ are drawn in the video's own font. A brand font works
+  whatever its file is called, and a variable one gives its real bold. Numbers follow the language of the speech: 3.5% and 12,500 in
+  English, 3,5% and 12 500 in Russian; the plan shows them as the video writes them.
+- **Scenes.** No one-frame flash of an empty field around a hard cut; a funnel draws every step (up to 6); “Typewriter” subtitles over
+  a light field are dark. A code scene whose render broke off never leaves an old or half-made clip to be used.
+- **Mascot.** It goes with its words after a new cut, frees the place it left, and a second cut of its picture keeps the eyes and the
+  mouth you corrected.
+- **Brand.** A photo is no longer taken for a logo. When a new logo arrives, `brand.py` says that the old one stays and how to replace it.
+  Read-only source files can be staged again.
+- **Folders.** A copied or renamed project works on itself, not on the old one. `validate` and `md` give the same answer from any folder.
+  An interrupted library catalog goes on where it stopped.
+- **The passport** sees an edited cut list, and names the reel's own composition for the render.
+
 ## 1.46.0
 
 Fixes from a whole no-speech reel made of phone clips and photos, from the sources to the master. Nothing needs a change

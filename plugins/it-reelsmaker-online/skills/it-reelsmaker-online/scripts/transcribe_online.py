@@ -41,7 +41,7 @@ video's reel.json (their standing choice). Otherwise it prints the price and exi
 a warning, exit code 2, and the local command to use instead (the edit continues with the core's transcriber).
 REELS_OFFLINE=1: no network at all.
 """
-import argparse, difflib, http.client, json, re, shutil, subprocess, sys, tempfile, unicodedata, urllib.error, urllib.request, uuid
+import argparse, difflib, hashlib, http.client, json, re, shutil, subprocess, sys, tempfile, unicodedata, urllib.error, urllib.request, uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -375,10 +375,22 @@ def same_request(old, a):
             and (not a.prompt or old.get("prompt") == a.prompt))
 
 
+def words_mark(doc):
+    """A fingerprint of a transcript's words: in the file ("made") it tells a cloud transcript from one corrected since."""
+    return hashlib.sha1(json.dumps(doc.get("words"), ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+
+
 def keep_old(out, stem, providers):
     """Before the cloud transcript replaces what is there: the local one is kept as <stem>.local.json, and one that
-    differs from the kept copy (corrected by hand), or of another kind, is set aside."""
+    differs from the kept copy (corrected by hand), or of another kind, is set aside. A cloud one corrected by hand too: the
+    corrections were gone with the next --prompt or --force (review 2026-12-23)."""
     old = load_json(out) or {}
+    if str(old.get("model", "")).startswith(tuple(providers)) and old.get("made") != words_mark(old):
+        dest = set_aside(out, stem)
+        warn(f"the transcript before this one is kept as {dest.name}"
+             + (": it was corrected by hand, and the corrections are not in the new one" if old.get("made") else
+                " (it may hold corrections made by hand)"))
+        return
     model = str(old.get("model", ""))
     keep = out.with_name(f"{stem}.local.json")
     if model.startswith("faster-whisper") and not keep.exists():
@@ -405,7 +417,7 @@ def local_words(e, src, identity, a):
     """The local transcript of this source (made now if missing) → doc, or None when there is no local model."""
     keep = e / "transcripts" / f"{src.stem}.local.json"
     out = e / "transcripts" / f"{src.stem}.json"
-    for f in (keep, out):
+    for f in (out, keep):  # the one in use first: it may be corrected since the copy was made (review 2026-12-23)
         d = load_json(f) or {}
         if (d.get("source_identity") == identity and str(d.get("model", "")).startswith("faster-whisper")
                 and same_request(d, SimpleNamespace(language=a.language, prompt=None))):
@@ -559,6 +571,7 @@ def cmd_run(a):
            "model": label, "timeline": "video", "audio_offset": off}
     if a.prompt:
         doc["prompt"] = a.prompt
+    doc["made"] = words_mark(doc)
     problems = check_doc(doc)
     errors = [x for x in problems if not x.startswith("note:")]
     if errors:

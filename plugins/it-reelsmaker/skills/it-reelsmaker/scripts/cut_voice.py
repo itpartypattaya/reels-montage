@@ -42,12 +42,15 @@ def sha1_file(p):
     return h.hexdigest()
 
 
+WORDS = 2  # how the words of the subtitles are made: a change of the rules makes the cuts of the version before anew
+
+
 def stamp_of(c, e, speed_arg, level):
     """What the voice is made from: a change in any of it rebuilds voice.wav and captions.json."""
     tr = {n: (sha1_file(sv["transcript"]) if Path(sv["transcript"]).is_file() else None)
           for n, sv in sorted(c["sources"].items())}
     return {"sources": {n: sha1_file(sv["path"]) for n, sv in sorted(c["sources"].items())}, "transcripts": tr,
-            "cut": sha1_file(e / "cut.json"), "fps": c["fps"], "speed": speed_arg, "level": bool(level)}
+            "cut": sha1_file(e / "cut.json"), "fps": c["fps"], "speed": speed_arg, "level": bool(level), "words": WORDS}
 
 
 def is_cached(e, stamp):

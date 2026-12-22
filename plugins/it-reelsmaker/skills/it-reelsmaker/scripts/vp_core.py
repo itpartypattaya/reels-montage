@@ -136,7 +136,7 @@ def shape_error(k, v):
 # what a rebuilt plan (init, init --force) keeps from the old one besides keep_clear: the last stage's hook, corner
 # logo and end (review 2026-10-18: init after a stage lost them, the next stage dropped the card), the subtitle band
 # the render has, the subtitles hidden by a per-video composition, the brand mascot (its pose track follows the words)
-KEEP_ON_INIT = ("finish", "hook", "corner", "end_card", "subtitles_band", "hide_subtitles", "mascot")
+KEEP_ON_INIT = ("finish", "hook", "corner", "end_card", "subtitles_band", "hide_subtitles", "mascot", "camera_words")
 # plan formats whose picture is designed scenes only (no footage): "scenes only" (a promo, no speech) and "scenes +
 # voice" (a narration cut by cut.py into voice.wav: reel.json -> voice off_camera, subtitles from its words)
 NO_FOOTAGE = ("scenes-only", "scenes-voice")
@@ -161,7 +161,9 @@ def ensure_plan(e):
     inserts_on = eff.get("broll") or eff.get("memes") or s.get("use_scenes")
     old = load_json(plan_path(e)) if plan_path(e).is_file() else None
     if old is not None:
-        if old.get("auto") and inserts_on:  # made by keep-clear or a plain edit, before inserts were turned on
+        # made by keep-clear or a plain edit, before inserts were turned on; with inserts already added it is a plan as any other:
+        # init refused to rebuild it, and --force lost them (review 2026-12-22)
+        if old.get("auto") and inserts_on and not old.get("inserts"):
             sys.exit(f"{plan_path(e)} was made without inserts and they are on now: run visual_plan.py init (it keeps "
                      f"keep_clear and the last stage's choices)")
         return
@@ -381,19 +383,108 @@ def scene_hints(n, total, text, start, end, cuts, long_cuts):
     return out
 
 
-def pin_span(at, plan, cap):
-    """The first word of a span anchor (--at s04) as a word anchor, or None. Span numbers are positions: after a re-cut
-    s04 is another phrase, and the insert went with the number, not with its words (review 2026-12-19)."""
-    if not re.fullmatch(r"s\d+", str(at or "")):
-        return None
-    t0 = resolve_at(at, plan, cap)
-    words = [w for w in (cap or {}).get("words", []) if str(w.get("text", "")).strip()]
-    k = next((k for k, w in enumerate(words) if abs(float(w["start"]) - t0) < 0.011), None)
+def plain_word(t):
+    """A word as word:<word> names it: no case, no punctuation at its edges or inside."""
+    return re.sub(r"[^\w-]", "", unicodedata.normalize("NFKC", str(t)).lower().replace(_YO, _YE))
+
+
+SAID_NEAR = 0.5  # s: a new transcript or a retime puts the same word this close to its old second of the recording
+
+
+def _said(words, k, sources):
+    """What a word is in the cut, besides the word: its number there, its second of the recording, which showing of it (from the end: a
+    teaser is added at the start), and how many times the cut says it."""
+    w, text = words[k], plain_word(words[k]["text"])
+    src = lambda x: (sources.get(x.get("seg")), x.get("src"))  # noqa: E731
+    return {"word": text, "no": _number(words, k)[1], "source": sources.get(w.get("seg")), "src": w["src"],
+            "later": sum(1 for x in words[k + 1:] if src(x) == src(w)), "of": sum(1 for x in words if plain_word(x["text"]) == text)}
+
+
+def _spoken(cap):
+    """(the words that word:<word>#n counts, {segment: its source})."""
+    return ([w for w in (cap or {}).get("words", []) if str(w.get("text", "")).strip()],
+            {g.get("i"): g.get("source") for g in (cap or {}).get("segments", [])})
+
+
+def _number(words, k):
+    """(the word, which one of its kind it is in the cut, from 1)."""
+    word = plain_word(words[k]["text"])
+    return word, sum(1 for w in words[:k + 1] if plain_word(w["text"]) == word)
+
+
+def _anchor_word(at):
+    """word:So#2 -> ("so", 2); None for any other anchor."""
+    m = re.fullmatch(r"word:(.+?)(?:#(\d+))?", str(at or ""))
+    return (plain_word(m.group(1)), int(m.group(2) or 1)) if m else None
+
+
+def _word_at(at, plan, cap, words):
+    """The index of the word an anchor stands on: of word:<word>#n, or the first word of a span (s04); None: no such word."""
+    t0, want = resolve_at(at, plan, cap), _anchor_word(at)
+    return next((k for k, w in enumerate(words) if abs(float(w["start"]) - t0) < 0.011 and plain_word(w["text"])
+                 and (want is None or _number(words, k) == want)), None)
+
+
+def word_pin(at, plan, cap):
+    """The fields that keep an anchor (--at s04, word:so#2) on its word after a re-cut: "at_word", the first word of a span
+    (span numbers are positions: s04 is another phrase then, review 2026-12-19), and "at_src", the word's second of the
+    recording: the second "so" of the video is another phrase once an earlier "so" is cut out (review 2026-12-23)."""
+    at = str(at or "")
+    span = bool(re.fullmatch(r"s\d+", at))
+    if not span and not _anchor_word(at):
+        return {}
+    words, sources = _spoken(cap)
+    k = _word_at(at, plan, cap, words)
     if k is None:
-        return None
-    plain = lambda t: re.sub(r"[^\w-]", "", unicodedata.normalize("NFKC", str(t)).lower().replace(_YO, _YE))  # noqa: E731
-    word = plain(words[k]["text"])
-    return f"word:{word}#{sum(1 for w in words[:k + 1] if plain(w['text']) == word)}" if word else None
+        return {}
+    return {**({"at_word": "word:%s#%d" % _number(words, k)} if span else {}),
+            **({"at_src": _said(words, k, sources)} if words[k].get("src") is not None else {})}
+
+
+def follow_word(x, plan, cap):
+    """Put x (an insert, an item of a scene, a pose: "at", "at_word", "at_src") on its word in the cut of now: its anchor is
+    rewritten when the word has another number there. -> (its second, True when only a number is known and it may be another
+    phrase: a person looks). A word that is not said any more: SystemExit, x unchanged."""
+    pin, said = x.get("at_word") or str(x.get("at") or ""), x.get("at_src")
+    words, sources = _spoken(cap)
+    if said and _anchor_word(pin) and _anchor_word(pin) != (said["word"], said.get("no")):
+        said = None  # "at" was put on another word, or another one of the same, by hand after the last check
+    (k, exact), unsure = _find_said(said, words, sources) if said else (None, False), False
+    if k is not None and not exact and _anchor_word(pin) and sum(1 for w in words if plain_word(w["text"]) == said["word"]) == said["of"]:
+        # near its old second only, in a cut that says it as often as before: a recording whose seconds moved puts another
+        # "so" there. The number keeps its phrase then; when the two disagree, a person looks
+        n = _word_at(pin, plan, cap, words)
+        k, unsure = (k, False) if n in (None, k) else (n, True)
+    if k is None:
+        k = _word_at(pin, plan, cap, words)
+        if k is None:
+            return resolve_at(pin, plan, cap), True
+        of = sum(1 for w in words if plain_word(w["text"]) == _number(words, k)[0])
+        if said and of != said["of"] and any(w.get("src") is not None for w in words):
+            sys.exit(f"'{said['word']}' at {said['src']} s of the recording is cut out or corrected; the cut says it {of} time(s) "
+                     f"now, it was {said['of']}")
+        # said, and not found where it was said: the one that is there now can be another phrase, also when it is the only one
+        unsure = of > 1 or not _anchor_word(pin) or bool(said) and any(w.get("src") is not None for w in words)
+    if not _anchor_word(pin):  # a span's number, from a plan that did not remember its words
+        x.update(word_pin(pin, plan, cap))
+    else:
+        if _anchor_word(pin) != _number(words, k):
+            x["at_word" if x.get("at_word") else "at"] = "word:%s#%d" % _number(words, k)
+        if words[k].get("src") is not None:
+            x["at_src"] = _said(words, k, sources)
+    return round(float(words[k]["start"]), 3), unsure
+
+
+def _find_said(said, words, sources):
+    """(the index of a remembered word (_said) in the cut of now or None, True: at the very second of the recording)."""
+    same = lambda w: plain_word(w["text"]) == said["word"]  # noqa: E731
+    there = lambda w: w.get("src") is not None and sources.get(w.get("seg")) == said.get("source")  # noqa: E731
+    hits = [k for k, w in enumerate(words) if there(w) and same(w) and abs(w["src"] - said["src"]) < 0.02]
+    exact = bool(hits)
+    if not hits:  # another transcript, a retime: the same word next to its old second
+        near = [(abs(w["src"] - said["src"]), w["src"]) for w in words if there(w) and same(w) and abs(w["src"] - said["src"]) <= SAID_NEAR]
+        hits = [k for k, w in enumerate(words) if near and there(w) and same(w) and w["src"] == min(near)[1]]
+    return (hits[max(0, len(hits) - 1 - said.get("later", 0))] if hits else None), exact
 
 
 def resolve_at(at, plan, cap):
@@ -404,9 +495,8 @@ def resolve_at(at, plan, cap):
         return seg["start"]
     m = re.fullmatch(r"word:(.+?)(?:#(\d+))?", at)
     if m:
-        key = lambda t: re.sub(r"[^\w-]", "", unicodedata.normalize("NFKC", t).lower().replace(_YO, _YE))
-        target, nth = key(m.group(1)), int(m.group(2) or 1)  # the same cleaning on both sides: word:don't = "don't,"
-        hits = [w for w in cap.get("words", []) if key(w["text"]) == target]
+        target, nth = plain_word(m.group(1)), int(m.group(2) or 1)  # the same cleaning on both sides: word:don't = "don't,"
+        hits = [w for w in cap.get("words", []) if plain_word(w["text"]) == target]
         if nth < 1:
             sys.exit(f"{at}: occurrences are counted from 1 (word:{target}#1 is the first)")
         if len(hits) < nth:

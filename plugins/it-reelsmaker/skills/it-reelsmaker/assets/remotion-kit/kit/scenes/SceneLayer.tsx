@@ -15,10 +15,10 @@
 import React from "react";
 import { AbsoluteFill, Sequence, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { Brand, Look, alpha, useLookFonts } from "../brand";
-import type { Word } from "../Subtitles";
-import { surfaces } from "./parts";
+import type { Captions, Word } from "../Subtitles";
+import { contrast, surfaces } from "./parts";
 import { easeIn, easeOut, enterGrow, pickTone, resolveBrandTone, sceneTimeline, withRollTone } from "./tones";
-import type { ResolvedTone, SceneCtx, SceneMode, SceneSpec, Stage } from "./types";
+import type { ResolvedTone, SceneCtx, SceneMode, SceneSpec, Stage, Surface } from "./types";
 import { Hook } from "./Hook";
 import { Quote } from "./Quote";
 import { Slogan } from "./Slogan";
@@ -31,7 +31,8 @@ import { Ui } from "./Ui";
 import { CtaAction } from "./CtaAction";
 import { FlashAt } from "../LightFlash";
 import { onGraphic } from "../anchor";
-import { sceneFrames } from "../series";
+import { numberLang, sceneFrames } from "../series";
+import type { Insert } from "../Inserts";
 import type { PictureShot } from "../anchor";
 
 const BY_TYPE: Record<string, React.FC<{ c: SceneCtx }>> = {
@@ -106,10 +107,11 @@ const lerp = (a: SpeakerRect, b: SpeakerRect, p: number): SpeakerRect => {
 
 const ADJ = 0.2; // scenes closer than 0.2 s to each other are back to back: the layout does not return between them
 
-/** Speaker frame at a video frame: layout entry/return follows the scene's transitions; back-to-back scenes do not return to the full frame. */
+/** Speaker frame at a video frame: layout entry/return follows the scene's transitions; back-to-back scenes do not return to the full frame.
+ *  In the very frames the scene is drawn (sceneFrames): counted in seconds, after a hard cut the speaker stayed small under
+ *  an empty field for one frame, at half of all start times (review 2026-12-22). */
 export const speakerRectAt = (scenes: SceneSpec[] | null | undefined, frame: number, fps: number, words: Word[], bt: ResolvedTone): SpeakerRect => {
   const list = playableScenes(scenes);
-  const t = frame / fps;
   const isLayout = (s?: SceneSpec) => !!s && LAYOUT.includes(s.mode);
   for (let i = 0; i < list.length; i++) {
     const s = list[i];
@@ -117,9 +119,10 @@ export const speakerRectAt = (scenes: SceneSpec[] | null | undefined, frame: num
     const next = list[i + 1];
     const prevAdj = !!prev && s.start - (prev.start + prev.dur) <= ADJ;
     const nextAdj = !!next && next.start - (s.start + s.dur) <= ADJ;
-    const end = nextAdj ? next.start : s.start + s.dur;
-    if (t < s.start || t >= end) continue;
-    const f = frame - Math.round(s.start * fps);
+    const own = sceneFrames(s, fps);
+    const end = nextAdj ? sceneFrames(next, fps).from : own.from + own.frames;
+    if (frame < own.from || frame >= end) continue;
+    const f = frame - own.from;
     if (s.mode === "overlay") return FULL_RECT;
     if (s.mode === "full") {
       // the speaker is covered by the field; under the field's transitions — the layout of an adjacent back-to-back scene, otherwise the full frame
@@ -155,6 +158,32 @@ export const sceneActivity = (scenes: SceneSpec[] | null | undefined, frame: num
     a = Math.max(a, Math.min(interpolate(frame, [f0 - 6, f0], [0, 1], clamp), interpolate(frame, [f1, f1 + 6], [1, 0], clamp)));
   });
   return a;
+};
+
+/** The light flat field under the subtitles at a video frame, or null: a picture, or a field the brand's subtitle text reads
+ *  on. With the voice off camera the subtitles stay on over full scenes, and text made for a dark ground did not read on a
+ *  light field, darkened or not (2:1 on cream, review 2026-12-22). The field: a full scene's, once it covers the frame;
+ *  between scenes with no video or on a fill shot (shots), the style's. */
+export const lightField = (p: { scenes?: SceneSpec[] | null; inserts: Insert[]; words: Word[]; brand: Brand; look: Look; bt: ResolvedTone;
+  scenesOnly: boolean; shots: PictureShot[] }, frame: number, fps: number): Surface | null => {
+  const S = surfaces(p.brand, p.look);
+  const bare = (t: number) => p.scenesOnly || onGraphic(p.shots, t); // the scenes are the whole picture, as in SceneLayer
+  const during = (i: { start: number; dur: number }) => {
+    const { from, frames } = sceneFrames(i, fps);
+    return frame >= from && frame < from + frames;
+  };
+  const s = playableScenes(p.scenes).filter((x) => during(x) && effectiveMode(x, bare(x.start)) === "full").pop(); // the last is drawn on top
+  let surf: Surface | null = null;
+  if (p.inserts.some((i) => i.mode === "cutaway" && during(i))) return null; // a cutaway meme is drawn over the scenes: a picture
+  if (s) {
+    const tl = sceneTimeline(s, pickTone(s, p.bt), "full", fps, p.words, bare(s.start));
+    const f = frame - sceneFrames(s, fps).from;
+    const sloganSurf = p.look.field || p.look.style === "brand" ? S.field : S.mark; // as in SceneFrame
+    if (f >= tl.L && f < tl.n - tl.Lout) surf = s.type === "slogan" ? sloganSurf : S.field;
+  } else if (bare(frame / fps) && !p.inserts.some((i) => i.mode === "replace" && during(i))) surf = S.field;
+  const reads = (c: string) => (surf ? contrast(c, surf.bg) : 0);
+  const usual = p.brand.colors.text_on_primary;
+  return surf && reads(usual) < 4.5 && reads(surf.text) > reads(usual) ? surf : null;
 };
 
 // ── scene zone ──
@@ -318,21 +347,23 @@ const SceneFrame: React.FC<{ spec: SceneSpec; brand: Brand; look: Look; fonts: {
  *  sceneTone — the video's scene tone (props.sceneTone): for scenes without their own tone. framed — the “framed” text area
  *  and window (ReelKit framedGeometry): scenes stay inside the window. textBottom — the voice is off camera: a full scene's
  *  text ends at this y, above the subtitles that stay on (ReelKit: subtitlesTop − VOICE_SUB_GAP). mascotTop — the brand
- *  mascot's box top and its time on screen (props.mascot): a full scene it shares the frame with ends its text above it. */
+ *  mascot's box top and its time on screen (props.mascot): a full scene it shares the frame with ends its text above it.
+ *  read — the subtitles the viewer reads (a translation has its own): the scenes' numbers are written in their language. */
 export const SceneLayer: React.FC<{ scenes?: SceneSpec[] | null; brand: Brand; look: Look; words?: Word[]; scenesOnly?: boolean;
   sceneTone?: string | null; framed?: SceneFrameBox | null; textBottom?: number | null; pictureShots?: PictureShot[] | null;
-  mascotTop?: { top: number; from: number; to: number } | null }> = (p) => {
+  mascotTop?: { top: number; from: number; to: number } | null; read?: Pick<Captions, "words" | "language"> | null }> = (p) => {
   const { fps } = useVideoConfig();
   const fonts = useLookFonts(p.look);
   const bt = withRollTone(resolveBrandTone(p.brand), p.sceneTone);
   const list = playableScenes(p.scenes);
+  const lang = numberLang(list, p.read ?? { words: p.words ?? [] });
   return (
     <>
       {list.map((s) => { const only = !!p.scenesOnly || onGraphic(p.pictureShots ?? [], s.start); return (
         <React.Fragment key={s.id}>
           <Sequence from={sceneFrames(s, fps).from} durationInFrames={sceneFrames(s, fps).frames} layout="none">
             <div data-rk={`scene:${s.id}`} style={{ display: "contents" }}>
-              <SceneFrame spec={s} brand={p.brand} look={p.look} fonts={fonts} bt={bt} words={p.words ?? []} scenesOnly={only}
+              <SceneFrame spec={s.value ? { ...s, value: { ...s.value, lang } } : s} brand={p.brand} look={p.look} fonts={fonts} bt={bt} words={p.words ?? []} scenesOnly={only}
                 framed={p.framed} textBottom={p.textBottom}
                 mascotTop={p.mascotTop && s.start < p.mascotTop.to && s.start + s.dur > p.mascotTop.from ? p.mascotTop.top : null} />
             </div>

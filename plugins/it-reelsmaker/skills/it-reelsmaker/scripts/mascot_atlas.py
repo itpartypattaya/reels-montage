@@ -9,6 +9,8 @@
 The picture is the brand's own illustration (references/mascot-atlas.md). `atlas` writes into
 brands/<brand>/assets/mascot/: atlas.png (every pose cut out, scaled and packed), rig.json (the format the kit reads)
 and rig-check.png (the sheet to check by eye). It never edits brand.json: it prints the brand.py command for that.
+Run again, it keeps the corrections made in rig.json by hand while the cut comes out the same (--symmetric, mostly --holes);
+when it does not (--head, another picture), the corrected file is saved as rig.prev.json.
 
 Cells: --grid RxC reads the sheet row by row (rows x columns); --poses names every cell in that order, from the
 pose dictionary (neutral, talk, point_left, point_right, point_up, palm, think, surprise, celebrate, shrug, wink),
@@ -935,17 +937,30 @@ def cmd_atlas(a):
                  f"outline")
             notes.append({"kind": "spot", "at": to_atlas(it, (x, y))})
 
+    # rig-check.json keeps the guesses: a rig.json that differs from them was corrected by hand
     out_dir = bdir / OUT_DIR
+    prev = load_json(out_dir / "rig.json")
+    guess = (load_json(out_dir / "rig-check.json") or {}).get("guess")
+    found = {**rig, "symmetric": None}
+    corrected = bool(prev) and {**prev, "symmetric": None} != (guess or found)
+    if corrected and guess == found:
+        rig = {**prev, "symmetric": rig["symmetric"]}
+    elif corrected:
+        save_json(out_dir / "rig.prev.json", prev)
+        warn(f"the poses are cut differently now, so the corrections made in rig.json by hand do not fit; that file is "
+             f"saved as {rel(out_dir / 'rig.prev.json', project)}: correct the eyes, mouth and colors again")
     check = draw_check(atlas, rig, notes)
     save_png(atlas, out_dir / "atlas.png")
     save_png(check, out_dir / "rig-check.png")
-    save_json(out_dir / "rig-check.json", {"notes": notes})  # check draws the numbers and warnings again
     save_json(out_dir / "rig.json", rig)
+    save_json(out_dir / "rig-check.json", {"notes": notes, "guess": found})  # check draws the notes again
 
     modes = {c["mode"] for c in cells}
     bgs = sorted({hexc(c["bg"]) for c in cells if c["mode"] == "color"})
-    print(f"atlas: {rel(out_dir / 'atlas.png', project)} ({atlas.width}x{atlas.height}), box {box[0]}x{box[1]}, "
-          f"anchor {anchor[0]},{anchor[1]}")
+    print(f"atlas: {rel(out_dir / 'atlas.png', project)} ({atlas.width}x{atlas.height}), "
+          f"box {rig['box'][0]}x{rig['box'][1]}, anchor {rig['anchor'][0]},{rig['anchor'][1]}")
+    if corrected and guess == found:
+        print("rig.json: your corrections are kept")
     print("background: " + ("transparent, kept" if modes == {"alpha"} else
                             f"flat {', '.join(bgs)}, removed" + (" (some cells transparent)" if "alpha" in modes else "")))
     nx, ny = to_sheet(neutral, *head["anchor"])

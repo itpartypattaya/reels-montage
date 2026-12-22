@@ -14,8 +14,8 @@ import filecmp, hashlib, math, re
 from pathlib import Path
 
 import passport
-from reels_common import SUB_BAND, brand_file, load_json
-from vp_core import jround, meets, resolve_at
+from reels_common import brand_file, load_json
+from vp_core import follow_word, jround, meets, resolve_at
 from vp_scenes import VOICE_SUB_GAP, scene_keep_entries, scene_tone
 
 POSES = ["neutral", "talk", "point_left", "point_right", "point_up", "palm", "think", "surprise", "celebrate", "shrug",
@@ -169,15 +169,13 @@ def voice_end(e, plan, mouth):
 
 # ── where it stands ──
 
-def subtitle_band(plan, s, doc=None):
-    """[top, bottom] of the subtitle band the mascot keeps clear of, or None without subtitles. One place to ask:
-    the band the last stage recorded, else the layout's."""
+def subtitle_band(e, plan, s, doc=None):
+    """[top, bottom] of the subtitle band the mascot keeps clear of, or None without subtitles: the one
+    the last stage recorded, or higher when the reel became an ad after it (meme_layout.sub_band)."""
     if plan.get("format") in ("scenes-only", "silent") or str(s.get("subtitles") or "") == "none":  # no subtitles
         return None
-    if plan.get("subtitles_band"):
-        return list(plan["subtitles_band"])
     import meme_layout as ml
-    return list(ml.layout(s, doc).get("subtitles_band") or SUB_BAND)
+    return ml.sub_band(e, plan, s, doc, usual_too=False)
 
 
 def ui_safe_of(s, doc=None):
@@ -430,23 +428,29 @@ def frames_of(m, plan, s, geo, opens, fps, speaks=None, wides=None):
 # ── follow the rough cut ──
 
 def follow(plan, cap):
-    """A re-cut: the mascot's poses placed on words move with them; a word that is gone is marked lost (validate
-    names it). -> the ids (at) that moved."""
-    moved = []
+    """A re-cut: the mascot's poses placed on words (or on a text block, a beat, a marker of a no-speech reel) move with
+    them; one whose place is gone is marked lost (validate names it). -> (the anchors that moved, the ones known only by
+    the number of a repeated word)."""
+    moved, unsure = [], []
     for it in (plan.get("mascot") or {}).get("track") or []:
         at = str(it.get("at") or "")
-        if not (at.startswith("word:") or re.fullmatch(r"s\d+", at)):
+        word = at.startswith("word:") or re.fullmatch(r"s\d+", at)
+        if not word and not (at.startswith("block:") and plan.get("script_timing") or re.match(r"(beat|marker):", at) and plan.get("music")):
             continue
         try:
-            t = round(resolve_at(at, plan, cap), 3)
+            t, by_number = follow_word(it, plan, cap) if word else (round(resolve_at(at, plan, cap), 3), False)
         except SystemExit as x:
             it["lost"] = str(x)
             continue
         it.pop("lost", None)
+        if re.fullmatch(r"s\d+", at) and it.get("at_word"):  # the number its phrase has now
+            it["at"] = next((g["id"] for g in plan["segments"] if abs(g["start"] - t) < 0.011), it["at_word"])
+        if by_number:
+            unsure.append(at)
         if it.get("t") is None or abs(t - float(it["t"])) > 0.001:
             moved.append(at)
             it["t"] = t
-    return moved
+    return moved, unsure
 
 
 # ── the checks ──
@@ -520,7 +524,7 @@ def issues(e, plan, s, doc, brand, bdir, fps=30):
                         + ("" if voice_track(e) else ", no voice.wav or final.mp4") + ")")
     if sp and voice_track(e) and problem:
         warns.append(f"mascot: {problem}: run mascot.py mouth edit/{Path(e).name} (stage refuses it)")
-    band = subtitle_band(plan, s, doc)
+    band = subtitle_band(e, plan, s, doc)
     safe = ui_safe_of(s, doc)
     fulls = full_scenes(plan, t0, t1)
     x, y, sc = placement(m, geo, band, safe, bool(fulls))
@@ -617,7 +621,7 @@ def props_of(e, plan, s, doc, brand, bdir, staged, fps=30, rem=None):
         return None, f"{problem or 'no mouth.json'}: run mascot.py mouth edit/{Path(e).name} first"
     opens = (mouth or {}).get("open") or []
     wides = (mouth or {}).get("wide") or None
-    band = subtitle_band(plan, s, doc)
+    band = subtitle_band(e, plan, s, doc)
     t0, t1 = span(m, plan)
     x, y, sc = placement(m, geo, band, ui_safe_of(s, doc), bool(full_scenes(plan, t0, t1)))
     facing = facing_of(m, geo)

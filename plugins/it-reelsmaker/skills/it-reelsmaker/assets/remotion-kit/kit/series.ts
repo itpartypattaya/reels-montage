@@ -47,6 +47,24 @@ export const cornerFade = (p: Pick<SeriesProps, "cornerFrom" | "format">, activi
 export const cornerAbove = (p: Pick<SeriesProps, "cornerFrom" | "format">): boolean =>
   p.cornerFrom != null || p.format === "silent";
 
+/** The language the scenes' numbers are written in (parts.tsx fmtNumber: 3.5 or 3,5), from what the viewer reads: the
+ *  scenes' own texts and the subtitles. The subtitles' language when they name it (cut.py from the transcript, subs.py);
+ *  otherwise by the letters: a real share of another European language's letters keeps the comma, one "Pok\u00e9mon" in an
+ *  English reel does not. */
+export const numberLang = (
+  scenes: { text?: { lines?: string[]; label?: string | null } | null; items?: { text: string }[] | null;
+    value?: { prefix?: string | null; suffix?: string | null } | null }[],
+  read: { words: { text: string }[]; language?: string | null },
+): string => {
+  const seen = [...scenes.flatMap((s) => [...(s.text?.lines ?? []), s.text?.label, ...(s.items ?? []).map((i) => i.text), s.value?.prefix,
+    s.value?.suffix]), ...read.words.map((w) => w.text)].join(" ");
+  if (/\p{Script=Cyrillic}/u.test(seen)) return "ru";
+  if (read.language) return read.language;
+  const count = (re: RegExp) => (seen.match(re) ?? []).length;
+  const other = count(/(?![a-z])[\p{Script=Latin}\p{Script=Greek}]/giu);
+  return other && other * 25 >= count(/\p{L}/gu) ? "ru" : "en";
+};
+
 /** The rubric label's window, from..to (to: the end of the rough cut). */
 export const rubricOn = (p: SeriesProps, frame: number, fps: number): boolean => {
   const r = p.rubric;

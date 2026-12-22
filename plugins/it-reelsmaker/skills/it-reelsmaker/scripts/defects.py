@@ -29,8 +29,10 @@ How:
      and a pasted second face: 17 of 21 defects seen by eye found, all 42 injected and 11 of 12 mild blurs, no false
      alarm. Missed: a mild turn (under about 25 degrees), the head thrown back, a sideways roll; eyes looking down at
      notes with the head still are not seen at all (YuNet has no iris points), nor a blink.
-  4. edit/<id>/faces_defects.json: d01, d02… with kind, start, end (seconds of the rough cut), what was measured and
-     the words heard under it. A blink is not a defect.
+  4. edit/<id>/faces_defects.json: d01, d02… with kind, start, end (seconds of the rough cut), the source and its
+     seconds, what was measured and the words heard under it. A blink is not a defect. A defect keeps its number in
+     every later run (the plan's `covers` and acceptances hold it): it is known by its place in the footage, also after
+     a re-cut. A new one gets a new number; "gone" keeps those not found now.
 
 No model or OpenCV: says so and exits 0, as faces.py does.
 """
@@ -44,7 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import picture_of  # noqa: E402
-from pic_track import follows_sound, pic_shots, purposes, shots_id  # noqa: E402
+from pic_track import follows_sound, pic_shots, purposes, shot_at, shots_id  # noqa: E402
 from reels_common import READ_FRAME, edit_dir, load_json, probe, save_json, utf8_stdio, warn  # noqa: E402
 
 STEP = 0.1
@@ -288,6 +290,41 @@ def find(data, segs, words=(), turn=None, blur=None, off=()):
     return out, {"on_camera": True, **base}
 
 
+def keep_numbers(defects, before, shots):
+    """Give each defect its number from the file before ({} = none) -> the earlier defects not found now. The same
+    defect: the same kind over the same seconds of the same source. A file made before the source was written down has
+    only the words heard under it and the seconds of the rough cut; after a re-cut the only one of its kind is the same one,
+    and of several none is guessed: an insert that covers d01 would hide another place without a word."""
+    for d in defects:
+        g = shot_at(shots, d["start"])
+        if g:
+            sp = g.get("speed") or 1.0
+            at = g["src_start"] + (d["start"] - g["out_start"]) * sp
+            d.update(source=g.get("source"), src_start=round(at, 2), src_end=round(at + (d["end"] - d["start"]) * sp, 2))
+    old = (before.get("defects") or []) + (before.get("gone") or [])
+    last = max([int(p["id"][1:]) for p in old], default=0)
+    placed = lambda p, d: "source" in p and "source" in d  # noqa: E731
+    in_cut = lambda p, d: p["start"] < d["end"] and d["start"] < p["end"]  # noqa: E731
+    in_source = lambda p, d: (placed(p, d) and p["source"] == d["source"]  # noqa: E731
+                              and p["src_start"] < d["src_end"] and d["src_start"] < p["src_end"])
+    todo = list(defects)
+    for same in (lambda p, d: in_source(p, d) and in_cut(p, d),  # a source shown twice: the copy in the same place first
+                 in_source,
+                 lambda p, d: not placed(p, d) and p.get("words") and p["words"] == d["words"]
+                 and all(sum((x["kind"], x.get("words")) == (d["kind"], d["words"]) for x in xs) == 1 for xs in (old, todo)),
+                 lambda p, d: not placed(p, d) and in_cut(p, d),
+                 lambda p, d: not placed(p, d) and all(sum(x["kind"] == d["kind"] for x in xs) == 1 for xs in (old, todo))):
+        for d in list(todo):
+            p = next((p for p in old if p["kind"] == d["kind"] and same(p, d)), None)
+            if p:
+                d["id"] = p["id"]
+                old.remove(p)
+                todo.remove(d)
+    for k, d in enumerate(todo, last + 1):
+        d["id"] = f"d{k:02d}"
+    return old
+
+
 def main():
     import faces as fc
     utf8_stdio()
@@ -310,8 +347,10 @@ def main():
     mark = None if a.video else shots_id(cap)
     off = [] if follows_sound(cap) else [(x, y) for x, y, p in purposes(cap) if p != "speaker"]
     defects, info = find(data, pic_shots(cap), cap.get("words") or [], off=off)  # the picture's sources, not the sound's
+    gone = keep_numbers(defects, load_json(e / "faces_defects.json", {}) or {}, pic_shots(cap))
     save_json(e / "faces_defects.json", {"video": str(video), "step": a.step, "model": fc.model_path().name,
-                                         **({"shots_id": mark} if mark else {}), **info, "defects": defects})
+                                         **({"shots_id": mark} if mark else {}), **info, "defects": defects,
+                                         **({"gone": gone} if gone else {})})
     if not info["on_camera"]:
         if info.get("facing") is False:
             print("the speaker does not face the camera in any source (a profile interview, a side view, a staged "

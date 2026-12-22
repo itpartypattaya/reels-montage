@@ -361,7 +361,7 @@ def build(c, e, segments, shots, total_video, level=True, final=None):
     shots, then the mux, as cut.py join() does it (video and audio apart, AAC alone, -c copy). -> the leveling report."""
     import cut_voice
     import footage
-    from cut import lut_inputs, video_graph
+    from cut import lut_inputs, still_before, video_graph
     F = c["fps"]
     clips = e / "clips"
     clips.mkdir(exist_ok=True)
@@ -399,8 +399,9 @@ def build(c, e, segments, shots, total_video, level=True, final=None):
         elif g.get("_copy"):  # the sound source's own video at the seconds of its sound: the rough cut's own chain
             sv = c["sources"][g["source"]]
             look = sv.get("look") or c
-            run(["ffmpeg", "-v", "error", "-y", "-ss", f"{g['_s']:.15g}", "-t", f"{nf / F * g['speed'] + 0.2:.15g}",
-                 "-i", sv["path"], *lut_inputs(look), "-filter_complex", video_graph(c, sv, g["speed"]), "-map", "[v]",
+            lead = still_before(sv["path"], sv["info"], g["_s"], g["speed"] / F)
+            run(["ffmpeg", "-v", "error", "-y", "-ss", f"{g['_s'] - lead:.15g}", "-t", f"{lead + nf / F * g['speed'] + 0.2:.15g}",
+                 "-i", sv["path"], *lut_inputs(look), "-filter_complex", video_graph(c, sv, g["speed"], lead=lead), "-map", "[v]",
                  "-an", "-frames:v", str(nf), "-c:v", "libx264", "-preset", "medium", "-crf", "16", out])
         else:
             sv = c["sources"][g["source"]]

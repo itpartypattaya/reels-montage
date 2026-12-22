@@ -379,17 +379,31 @@ def cmd_render(a):
     comp = comp_of(plan, i)
     raw = e / "generated" / f"{i['id']}.mp4"
     raw.parent.mkdir(parents=True, exist_ok=True)
+    # the clip of the render before steps aside first: after a failed render `ingest` took it for the new one (review 2026-12-23);
+    # the new one gets the clip's name when the render has ended well: one that broke off left half a clip under it
+    new = raw.with_name(f"{i['id']}.part.mp4")
+    new.unlink(missing_ok=True)
+    if raw.exists():
+        os.replace(raw, raw.with_name(f"{i['id']}.prev.mp4"))
+    if i["status"] == "ready":  # until the new version is in: a render that is killed must not leave the old one to be staged
+        i["status"] = "pending"
+        i.pop("file", None)
+        put(e, i)
     npx = "npx.cmd" if sys.platform == "win32" else "npx"
     # --no: use the project's own Remotion, never install packages on the fly
-    cmd = [npx, "--no", "remotion", "render", comp, str(raw), "--codec=h264", "--muted", "--log=error"]
+    cmd = [npx, "--no", "remotion", "render", comp, str(new), "--codec=h264", "--muted", "--log=error"]
     try:
         with remotion_tmp(rem):  # its temp files go when it ends; a code scene keeps the whole public/
             r = subprocess.run(cmd, cwd=rem, capture_output=True, text=True, encoding="utf-8", errors="replace")
         code, out, err = r.returncode, r.stdout, r.stderr
     except OSError as ex:  # npx is not installed or not on PATH
         code, out, err = 1, "", f"{npx}: {ex}"
+    if code == 0 and new.exists():
+        os.replace(new, raw)
     if code != 0 or not raw.exists():
+        new.unlink(missing_ok=True)
         i["status"], i["fallback"] = "pending", "the scene render failed; main footage until it is fixed"
+        i.pop("file", None)
         put(e, i)
         print(out[-800:], err[-1500:])
         sys.exit(f"{a.insert}: render of {comp} failed")

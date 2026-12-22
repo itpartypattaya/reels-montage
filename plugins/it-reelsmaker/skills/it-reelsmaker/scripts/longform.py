@@ -156,6 +156,11 @@ def manifest(e):
     return m
 
 
+def source_there(m):
+    f = Path(m["source"]["file"])
+    return (f if f.is_absolute() else project_root() / f).is_file()
+
+
 def source_path(e, m):
     f = Path(m["source"]["file"])
     p = f if f.is_absolute() else project_root() / f
@@ -165,6 +170,13 @@ def source_path(e, m):
 
 
 # --- the transcript: word-level (transcribe.py) or cues (imported subtitles) ----------------------------------------
+
+def of_another(e, m, doc):
+    """This text names another recording than the series has now. By size, as extract judges the recording: a copy can lose its
+    time. A text that names none is not judged."""
+    was = doc.get("source_identity") if isinstance(doc, dict) else None
+    return isinstance(was, dict) and source_there(m) and was.get("size") != source_path(e, m).stat().st_size
+
 
 def transcript_file(e, m):
     return e / "transcripts" / f"{Path(m['source']['file']).stem}.json"
@@ -177,15 +189,18 @@ def stream(e, m):
     tf = transcript_file(e, m)
     words, kind, f = [], None, None
     doc = load_json(tf) if tf.is_file() else None
-    if doc and doc.get("words"):
+    cf = e / "cues.json"
+    own = load_json(cf, {}) or {}
+    # the recording was replaced and its own subtitles were imported: the old one's words stay on the disk, not in use
+    stale = own.get("cues") and of_another(e, m, doc) and not of_another(e, m, own)
+    if doc and doc.get("words") and not stale:
         from transcribe import join_hyphen_parts
         wlist = [w for w in doc["words"] if w.get("type", "word") == "word" and str(w.get("text", "")).strip()]
         words = [{"text": str(w["text"]).strip(), "start": float(w["start"]), "end": float(w["end"]),
                   "speaker": speaker_of(w)} for w in join_hyphen_parts(wlist)]
         kind, f = "words", tf
     else:
-        cf = e / "cues.json"
-        cues = (load_json(cf, {}) or {}).get("cues") or []
+        cues = own.get("cues") or []
         for c in cues:
             parts = str(c["text"]).split()
             if not parts:
@@ -210,6 +225,25 @@ def stream(e, m):
     return {"kind": kind, "file": f, "rev": hashlib.sha1(f.name.encode() + f.read_bytes()).hexdigest()[:12],
             "rev_before": fingerprint([str(f.name), st.st_size, st.st_mtime_ns]),
             "words": words, "terms": toks, "punct": ends >= max(1, len(words) // 80)}
+
+
+def other_recording(e, m, s):
+    """Why this text is not of the recording the series has now, or None."""
+    if not of_another(e, m, load_json(s["file"], {}) or {}):
+        return None
+    return (f"{s['file'].name} is the text of another recording (of the file {m['source']['name']} was before): its times are not this "
+            f"one's. Transcribe it again (transcribe.py edit/{e.name} \"{m['source']['file']}\") or import its own subtitles "
+            f"(longform.py import edit/{e.name} <file>); if the old text does fit, import it again (a word-level one: "
+            f"{rel(transcript_file(e, m), project_root())} with --force)")
+
+
+def text_of_recording(e, m):
+    """stream() for the commands that cut or judge by its times: the text of a replaced recording stops them."""
+    s = stream(e, m)
+    why = other_recording(e, m, s)
+    if why:
+        sys.exit(f"{why}. Nothing was changed")
+    return s
 
 
 def known_rev(rev, s):
@@ -247,9 +281,28 @@ def clean_line(l):
     return re.sub(r"\s+", " ", l).strip()
 
 
+def named_in(line):
+    """The name a subtitle line starts with ("Anna:", "Speaker 1:"), or None: up to three words, each with a capital or a number.
+    "The question is:" is the speaker's own phrase."""
+    m = SPEAKER_RE.match(line)
+    who = m and m.group(1).strip()
+    ok = who and not NUMBER_RE.fullmatch(who) and len(who.split()) <= 3 and all(w[0].isupper() or w[0].isdigit() for w in who.split())
+    return who if ok else None
+
+
 def cues_from(raw):
     """Subtitle cues -> clean cues: markup and sound tags out (kept as tags), "Name:" prefixes as the speaker, and the
     rolling captions of YouTube folded (each cue repeats the line before it, and 10 ms cues repeat it again)."""
+    said = [l for c in raw for l in map(clean_line, c["lines"]) if TAG_RE.sub("", l).strip()]
+    seen = {}
+    for l in said:
+        if named_in(l):
+            seen.setdefault(named_in(l), set()).add(l)
+    # a word before a colon is a name when the file names its speakers: one comes back, or the first line has one of several. Then
+    # one named once is a speaker too (a guest before a long answer: it went to the one who asked, and the camera with it);
+    # "Summary:" said once in a talk without names stays in the text (review 2026-12-23)
+    by_name = any(len(ls) > 1 for ls in seen.values()) or (bool(said) and named_in(said[0]) and len(seen) > 1)
+    names = set(seen) if by_name else set()
     out, prev_last, prev_end = [], None, None
     speaker = None
     for c in raw:
@@ -268,7 +321,7 @@ def cues_from(raw):
             if l.startswith(">>"):
                 speaker = None
             m = SPEAKER_RE.match(l)
-            if m and not NUMBER_RE.fullmatch(m.group(1).strip()):
+            if m and (l[0] in "[(" or named_in(l) and (l.startswith(">>") or named_in(l) in names)):
                 speaker = m.group(1).strip()
                 l = l[m.end():]
             l = l.lstrip(">").strip()
@@ -355,7 +408,16 @@ def cmd_init(a):
         off = 0.0
     with editing_json(e / "longform.json", {}) as m:
         # the same recording, moved: its clips were cut from this identity, and a new path made them all again (2026-12-20)
-        was = (m.get("source") or {}).get("identity")
+        old = m.get("source") or {}
+        was = old.get("identity")
+        if not was and old.get("duration") and (abs(old["duration"] - pr["dur"]) > 0.05 or (old.get("w"), old.get("h")) != (pr["w"], pr["h"])):
+            was = {"size": None}  # a series from before the mark: another length or picture is another recording
+        if was and was.get("size") != src.stat().st_size:
+            # another recording takes the place: a text that does not say whose it is, is of the one before (review 2026-12-23)
+            for f in (transcript_file(e, m), e / "cues.json"):
+                text = load_json(f) if f.is_file() else None
+                if isinstance(text, dict) and not text.get("source_identity"):
+                    save_json(f, {**text, "source_identity": was})
         m.update({"schema": SCHEMA, "source": {"file": rel(src, project), "name": src.name,
                                                "identity": was if same_file(was, src) else file_identity(src),
                                                "duration": round(pr["dur"], 3), "w": pr["w"], "h": pr["h"],
@@ -382,6 +444,7 @@ def cmd_import(a):
     if not f.is_file():
         sys.exit(f"no such file: {f}")
     raw = f.read_bytes()
+    mark = file_identity(source_path(e, m)) if source_there(m) else m["source"].get("identity")  # it may be on a disk that is not plugged in
     try:  # a UTF-16 file by its mark, else UTF-8; cp1251 came in "imported" as U+FFFD in place of every letter (#31)
         text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -394,11 +457,15 @@ def cmd_import(a):
             if errs:
                 sys.exit("not a valid word-level transcript:\n  " + "\n  ".join(errs[:10]))
             tf = transcript_file(e, m)
+            if of_another(e, m, doc) and not a.force:
+                sys.exit(f"{f} is the text of another recording (its source_identity is of another file than {m['source']['name']}): "
+                         f"its times are not this one's. If it does fit, --force takes it")
             if tf.exists() and not a.force:
                 sys.exit(f"{tf} exists (a word-level transcript of the recording): --force replaces it")
             doc.setdefault("source", m["source"]["name"])
             doc.setdefault("timeline", "video")
             doc["model"] = doc.get("model") or f"imported from {f.name}"
+            doc["source_identity"] = mark
             save_json(tf, doc)
             print(f"{tf}: {len(doc['words'])} words, word by word (it is used instead of any cues)")
             return
@@ -410,19 +477,20 @@ def cmd_import(a):
     dur = m["source"]["duration"]
     if cues[-1]["end"] > dur + 5:
         warn(f"the subtitles run to {tc(cues[-1]['end'])}, the recording is {tc(dur)}: another file or another cut?")
-    save_json(e / "cues.json", {"from": f.name, "source": m["source"]["name"], "cues": cues})
+    save_json(e / "cues.json", {"from": f.name, "source": m["source"]["name"], "source_identity": mark, "cues": cues})
     words = sum(len(c["text"].split()) for c in cues)
     music = sum(1 for c in cues if any(MUSIC_RE.search(t) for t in c.get("tags", [])))
     spk = sorted({c["speaker"] for c in cues if c.get("speaker")})
     print(f"{e / 'cues.json'}: {len(cues)} cues, {words} words, {tc(cues[0]['start'])}-{tc(cues[-1]['end'])}"
           + (f"; speakers: {', '.join(spk)}" if spk else "") + (f"; {music} cue(s) tagged music" if music else ""))
     if transcript_file(e, m).is_file():
-        print(f"note: {transcript_file(e, m).name} (word by word) exists and is used first")
+        print(f"note: {transcript_file(e, m).name} (word by word) " + ("is of another recording and is not used" if of_another(
+            e, m, load_json(transcript_file(e, m))) else "exists and is used first"))
 
 
 def outline_lines(e, m):
     """[(start, end, speaker, text, marks)] — phrases of the word-level transcript, or the cues."""
-    s = stream(e, m)
+    s = text_of_recording(e, m)
     lines = []
     if s["kind"] == "words":
         from structure import join_punct, phrases
@@ -742,7 +810,7 @@ def asked_key(card):
 def cmd_check(a):
     e = series_dir(a.edit)
     m = manifest(e)
-    s = stream(e, m)
+    s = text_of_recording(e, m)
     dur = m["source"]["duration"]
     f, _ = load_cards(e)
     n_err = 0
@@ -992,7 +1060,7 @@ def cmd_extract(a):
     card = next((c for c in doc["clips"] if str(c["id"]) == str(a.id)), None)
     if card is None:
         sys.exit(f"no card {a.id} in {f}")
-    s = stream(e, m)
+    s = text_of_recording(e, m)
     ck = card.get("check") or {}
     if not a.force:
         if not known_rev(ck.get("rev"), s) or not ck.get("key"):
@@ -1017,14 +1085,14 @@ def cmd_extract(a):
     voice_over_refusal(ce)  # before the first change of the clip's folder: a refusal leaves it exactly as it was
     (ce / "src").mkdir(parents=True, exist_ok=True)
     (ce / "transcripts").mkdir(exist_ok=True)
-    pad = float(a.pad if a.pad is not None else m.get("pad", PAD))
+    rec = (m.get("clips") or {}).get(str(card["id"])) or {}
+    pad = float(a.pad if a.pad is not None else rec_pad(m, rec))  # the clip's own margin: the series' one cut it again, edits and all
     fps = float(m["source"].get("fps") or 30)
     dur_src = float(m["source"]["duration"])
     tf = transcript_file(e, m)
     parent = load_json(tf) if s["kind"] == "words" else None
     lang = (parent or {}).get("language_code") or a.language
     inputs = inputs_of(m, parts, pad, s["rev"])
-    rec = (m.get("clips") or {}).get(str(card["id"])) or {}
     pieces = []
     recut = len(rec.get("pieces") or []) != len(parts)  # a piece added or dropped: the old cut.json no longer fits
     from transcribe import check_doc, source_wav
@@ -1350,10 +1418,13 @@ def brief_turns(words, who_of):
 
 def plan_cuts(cands, words, who_of, end):
     """The shot changes: a change of piece always; a speaker change when the new speaker talks CAM_MIN or more (a
-    short "wow" from the interviewer is heard over the current shot); otherwise the best pause CAM_MIN-CAM_MAX into the shot
+    short "wow" from the interviewer is heard over the current shot) and no change of piece or start of the video is nearer
+    than CAM_MIN (two changes in half a second are a jerk; review 2026-12-23); otherwise the best pause CAM_MIN-CAM_MAX into the shot
     (the score, then the closest to CAM_AIM), never leaving a last shot under CAM_MIN. No pause in reach: the first one
     after it, and the long hold is reported."""
-    forced = [c for c in cands if c["source"] or (c["change"] and turn_len(words, who_of, c["t"]) >= CAM_MIN)]
+    pieces = [0.0] + [c["t"] for c in cands if c["source"]]
+    forced = [c for c in cands if c["source"] or (c["change"] and turn_len(words, who_of, c["t"]) >= CAM_MIN
+                                                  and all(abs(c["t"] - t) >= CAM_MIN - 1e-6 for t in pieces))]
     cuts, t0 = [], 0.0
     while True:
         f = next((c for c in forced if c["t"] > t0 + 1e-6), None)
@@ -1651,6 +1722,9 @@ def cmd_status(a):
     print(f"{m['source']['name']} ({tc(m['source']['duration'])}); transcript: "
           + ("none yet" if not s else f"{s['file'].name} ({'word by word' if s['kind'] == 'words' else 'subtitles'})")
           + f"; preset: {m.get('preset') or '—'}")
+    why = other_recording(e, m, s) if s and source_there(m) else None
+    if why:
+        print(f"  ! {why}")
     used = []
     total_mb = 0.0
     for c in cards:
@@ -1716,7 +1790,7 @@ def main():
     p = sub.add_parser("mark"); p.add_argument("edit"); p.add_argument("ids", nargs="+")
     p.add_argument("--as", dest="status", required=True, choices=STATUSES)
     p = sub.add_parser("extract"); p.add_argument("edit"); p.add_argument("id")
-    p.add_argument("--pad", type=float, help=f"seconds kept around each piece (default {PAD:g})")
+    p.add_argument("--pad", type=float, help=f"seconds kept around each piece (default: as this clip was cut before, else {PAD:g})")
     p.add_argument("--model", help="Whisper model for pieces when the recording has no word-level transcript (default medium)")
     p.add_argument("--language", help="the speech language for Whisper on the pieces")
     p.add_argument("--force", action="store_true", help="extract a card that is not approved or not checked")

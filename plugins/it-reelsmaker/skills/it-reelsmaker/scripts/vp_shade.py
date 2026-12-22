@@ -4,7 +4,7 @@ import sys
 
 from reels_common import (SUB_BLOCK_H, cam_fit, edit_dir, framed_at, framed_source, framed_sub_area, load_config,
                           load_json)
-from passport import picture_of
+from passport import picture_of, reel_mode
 from vp_core import (fmt_t, plan_duration, plan_path, srgb_lum)
 from vp_camera import (camera_at, camera_view, plan_camera, subtitle_top)
 from vp_scenes import (hidden_windows, hides_subtitles)
@@ -29,13 +29,28 @@ def cmd_shade(a):
     import subprocess
     from reels_common import local_media_args
     e = edit_dir(a.edit)
+    s, _, _, _, brand = load_config(e)
+    colors = (brand or {}).get("colors") or {}
+    if reel_mode(e).picture is None and colors.get("primary") and not (a.zone or a.scene):
+        # "scenes + voice": the subtitles sit on the scenes' field, and the kit picks the text by it (SceneLayer.tsx lightField)
+        from brand import contrast
+        style = str(s.get("style") or (brand.get("styles") or {}).get("default") or "marker").lower()
+        own = ((brand.get("looks") or {}).get(style) or {}).get("field")
+        field, usual = own or colors["primary"], colors.get("text_on_primary") or "#FFFFFF"
+        inks = [a.color] if a.color else [c for c in colors.get("speakers") or [] if c] or [usual]
+        if own and contrast(usual, field) < 4.5 <= contrast(colors["primary"], field):
+            inks = [c if contrast(c, field) >= 4.5 else colors["primary"] for c in inks]
+        ink = min(inks, key=lambda c: contrast(c, field))
+        ratio = contrast(ink, field)
+        print(f"scenes over a voice: the subtitles sit on the scenes' field {field}, not over a video; the text there is {ink}, "
+              f"{ratio:.1f}:1" + ("; no darkening is needed" if ratio >= 4.5 else f" (4.5 needed): pick another field "
+              f"(brand.looks.{style}.field) or the plate subtitles") + ". Where a B-roll insert covers the field, check a still")
+        return
     video = picture_of(e, "so there is nothing to darken")
     if not video.exists():
         sys.exit(f"no {video}: the shade is measured on the rough cut (cut.py)")
     plan = load_json(plan_path(e)) or {}
     cap = load_json(e / "captions.json") or {}
-    s, _, _, _, brand = load_config(e)
-    colors = (brand or {}).get("colors") or {}
 
     def lum(c):
         try:
