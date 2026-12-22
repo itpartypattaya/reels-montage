@@ -171,7 +171,7 @@ def box(server, project, tmp_path, monkeypatch):
 
     def install(where, body):
         where.parent.mkdir(parents=True, exist_ok=True)
-        where.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8", newline="\n")
+        where.write_bytes(("#!/bin/sh\n" + body + "\n").encode("utf-8"))
         where.chmod(0o755)
     install(path / "free", "echo 'Mem: 16000 1 1 1 1 15000'")
     install(path / "df", "echo head; echo '/dev/x 90000 1 80000 1% /tmp'")
