@@ -39,8 +39,8 @@ import argparse, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from passport import patched, stage_marks
-from reels_common import copy_over, load_json, local_media_args, locked, put_in_place, remotion_tmp, save_json
+from passport import patched, stage_marks, stale_note
+from reels_common import command_line, copy_over, load_json, local_media_args, locked, npx, put_in_place, remotion_tmp, save_json
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -50,7 +50,7 @@ PSNR_MIN = 35.0  # a frame redrawn by Remotion vs the old one: 41-45 dB in a mea
 
 
 def run(args, cwd=None, what="command"):
-    r = subprocess.run(local_media_args(args), cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+    r = subprocess.run(command_line(local_media_args(args)), cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                        errors="replace")
     if r.returncode != 0:
         # the gist of the error is at the start; the tail is a Node/Rust stack trace, drop it
@@ -96,10 +96,6 @@ def vdur(p):
     out = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "csv=p=0",
                str(p)], what="ffprobe").stdout.strip().strip(",")
     return float(out) if out and out != "N/A" else None
-
-
-def npx():
-    return shutil.which("npx") or shutil.which("npx.cmd") or "npx"
 
 
 def find_remotion(render, given):
@@ -245,6 +241,8 @@ def main():
     ap.add_argument("--remotion", help="the Remotion project folder (default: searched upwards from the render)")
     ap.add_argument("--props", help="--props for Remotion: a JSON file (a relative path is from the current folder) or "
                                     "inline JSON")
+    ap.add_argument("--stale-props", action="store_true", help="render these props even though the plan, the words, the brand or the "
+                    "settings changed after the stage they are from (without it such a patch is refused, as in kit.py render)")
     ap.add_argument("--keep-temp", action="store_true")
     a = ap.parse_args()
     a.props = props_arg(a.props)
@@ -255,6 +253,12 @@ def main():
         sys.exit(f"no file {old}")
     if old.stem.endswith("-master"):
         print("⚠ this is a master: better patch the render itself, then rebuild the master with master_audio.py")
+    if a.props and not a.props.lstrip().startswith("{") and (Path(a.props).parent / "visual_plan.json").is_file():
+        stale = stale_note(Path(a.props).parent, a.props)
+        if stale and not a.stale_props:  # it drew the old frames again and called it done
+            sys.exit(f"not patched: {stale}. To render these props as they are: --stale-props")
+        if stale:
+            print(f"⚠ {stale}")
     rem = find_remotion(old, a.remotion)
     meta = probe_video(old)
     fps, n_old = meta["fps"], meta["frames"]

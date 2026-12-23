@@ -111,7 +111,7 @@ def main():
     skip = [n for n, st in results if st == "skip"]
     if skip:
         print(f"not checked: {', '.join(skip)} (doctor.py says what is missing): check those by eye")
-    print("all checks succeeded" if not bad else f"failed: {', '.join(bad)}: fix them before "
+    print(("all checks succeeded" if not skip else f"passed, but {len(skip)} not checked: {', '.join(skip)}") if not bad else f"failed: {', '.join(bad)}: fix them before "
           + ("showing the video" if a.render else "the full render"))
     sys.exit(1 if bad else 0)
 

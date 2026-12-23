@@ -40,23 +40,22 @@ srt     — SubRip subtitles for upload to the platform (YouTube, a player; on I
           subtitles (split at a sentence end or a comma nearest the middle, timed by its words; a translation by
           length). A line never ends with a short function word or a number torn from its word ("five / years"),
           as on the cards (typography.md, "Line breaks"); --lang takes the translation.
+Speech in a language written without spaces (Chinese, Japanese, Thai, ...) comes from the recognizer in pieces of 1-2
+characters: phrases, srt and the kit write them together, and a full-width stop, question or exclamation mark ends a phrase.
 """
 import argparse, hashlib, re, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import SHORT_WORDS, bare, edit_dir, load_json, no_break, save_json, utf8_stdio, warn
+from reels_common import (NO_SPACE, SENTENCE_END, SHORT_WORDS, WIDE_GAP, bare, edit_dir, load_json, no_break, no_gap, said_text,
+                          save_json, utf8_stdio, warn)
 
-SENTENCE_END = re.compile(r"[.!?…]['\")»”]*$")
 MAX_WORDS, PAUSE = 16, 0.5
 # a phrase this short joins its neighbor (T3: the 16-word limit left "areas." and "business." alone: one-word
 # translations and 0.46-0.59 s subtitles)
 MIN_WORDS, MIN_S = 3, 1.0
 WIDTH = 42  # characters per line of an .srt subtitle, 2 lines at most
 CPS_WARN, CPS_MAX = 17.0, 25.0
-# scripts written without spaces between words: CJK ideographs, kana, Thai, Lao, Khmer, Myanmar
-NO_SPACE = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u0e00-\u0e7f\u0e80-\u0eff"
-                      "\u1780-\u17ff\u1000-\u109f]")
 UNMARKED = 12  # characters of such a script in a row with no "|" or space: an unmarked phrase
 LANG = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
 
@@ -121,7 +120,7 @@ def phrases_of(cap, keep_words=False):
     out = []
     for k, g in enumerate(merge_short(groups), 1):
         out.append({"start": round(g[0]["start"], 3), "end": round(g[-1]["end"], 3),
-                    "src": " ".join(str(w["text"]).strip() for w in g), "seg": g[0].get("seg"), "id": f"p{k:03d}",
+                    "src": said_text(g), "seg": g[0].get("seg"), "id": f"p{k:03d}",
                     **({"speaker": g[0]["speaker"]} if g[0].get("speaker") else {}),
                     **({"keep": g[0]["keep"]} if g[0].get("keep") and all(w.get("keep") == g[0]["keep"] for w in g) else {}),
                     **({"_words": g} if keep_words else {})})
@@ -158,7 +157,8 @@ def take_translations(ps, old):
     """The translations of an earlier phrase list (old: [{src, text}] in order) for the phrases ps, matched by their
     words in order (the same phrase said twice may be translated twice differently: one each). A phrase that is
     several old ones joined (the short-phrase rule, a re-cut) gets their translations joined, when all have one."""
-    pool = [[str(p.get("src", "")), str(p.get("text") or "").strip(), False, p.get("speaker")] for p in old]
+    # WIDE_GAP: up to 1.47.1 a phrase in a script without spaces was kept with a space between its pieces
+    pool = [[WIDE_GAP.sub("", str(p.get("src", ""))), str(p.get("text") or "").strip(), False, p.get("speaker")] for p in old]
     exact = {}
     for p in ps:
         exact.setdefault(p["src"], []).append(p)
@@ -178,7 +178,7 @@ def take_translations(ps, old):
         for i in range(len(pool)):
             j, src = i, ""
             while j < len(pool) and not pool[j][2] and len(src) < len(p["src"]):
-                src = (src + " " + pool[j][0]).strip()
+                src = WIDE_GAP.sub("", (src + " " + pool[j][0]).strip())
                 j += 1
             if j - i > 1 and src == p["src"] and all(o[1] for o in pool[i:j]):
                 p["text"] = " ".join(o[1] for o in pool[i:j])
@@ -319,7 +319,7 @@ def cmd_apply(a):
     for gid in dict.fromkeys(w["keep"] for w in cap["words"] if w.get("keep") and w["keep"] not in whole):
         wlist = [w for w in cap["words"] if w.get("keep") == gid]
         p = next((p for p in ps if p["start"] <= wlist[0]["start"] <= p["end"]), None)
-        warn(f"keep {gid} «{' '.join(str(w['text']) for w in wlist)}» is part of the phrase {p['id'] if p else '?'}, not the "
+        warn(f"keep {gid} «{said_text(wlist)}» is part of the phrase {p['id'] if p else '?'}, not the "
              f"whole of it: the translation has no word-to-word map, so the mark is not carried and the kit may split "
              f"the translated phrase as usual")
     out = e / f"captions-{a.lang}.json"
@@ -349,7 +349,7 @@ def two_lines(t, width=WIDTH, units_=None):
         l1, l2 = joined(parts[:k]), joined(parts[k:])
         over = max(0, len(l1) - width) + max(0, len(l2) - width)
         # rather after punctuation, or before a conjunction or a preposition (a new clause starts there)
-        bonus = 8 if l1[-1] in ",;:.!?…" else 4 if bare(wlist[k]) in SHORT_WORDS else 0
+        bonus = 8 if l1[-1] in ",;:.!?…，、；：。！？" else 4 if bare(wlist[k]) in SHORT_WORDS else 0
         score = (over, no_break(wlist[k - 1], wlist[k]), max(len(l1), len(l2)) - bonus)
         if best is None or score < best[0]:
             best = (score, [l1, l2])
@@ -375,7 +375,7 @@ def pieces(units_, width=WIDTH):
     for k in range(1, len(units_)):
         a, b = joined(units_[:k]), joined(units_[k:])
         end = units_[k - 1]["text"].rstrip()[-1:]
-        strength = 3 if end in ".!?…" else 2 if end in ";:—–" else 1 if end == "," else 0
+        strength = 3 if end in ".!?…。！？" else 2 if end in ";:—–；：" else 1 if end in ",，、" else 0
         score = (in_keep(units_[k - 1], units_[k]), no_break(units_[k - 1]["text"], units_[k]["text"]),
                  not (fits(units_[:k], width) and fits(units_[k:], width)),
                  min(len(a), len(b)) < 16, -strength, abs(len(a) - len(b)))
@@ -397,8 +397,9 @@ def cmd_srt(a):
                  for w in timed_words(p)] for p in ps]  # a translation: its words timed by length
     else:
         ps = phrases_of(cap, keep_words=True)
-        runs = [[{"text": str(w["text"]).strip(), "start": w["start"], "end": w["end"], "glue": False, "keep": w.get("keep")}
-                 for w in p["_words"]] for p in ps]
+        runs = [[{"text": str(w["text"]).strip(), "start": w["start"], "end": w["end"], "keep": w.get("keep"),
+                  "glue": k > 0 and no_gap(p["_words"][k - 1]["text"], w["text"])}
+                 for k, w in enumerate(p["_words"])] for p in ps]
     out = Path(a.output) if a.output else e / f"subtitles{'.' + a.lang if a.lang else ''}.srt"
     out.parent.mkdir(parents=True, exist_ok=True)
     blocks = []

@@ -857,7 +857,6 @@ def look_text(c):
 
 
 def cmd_prepare(a):
-    focus = tuple(float(x) for x in a.focus.split(","))
     lut = a.lut
     look = None
     if a.look:
@@ -881,9 +880,11 @@ def cmd_prepare(a):
     elif a.lut:
         lut = resolve_lut(a.lut, None, None, None)
     try:
-        info = prepare(a.src, a.out, a.dur, a.start, a.fit, focus, a.speed, lut, a.lut_strength, a.grade, look)
+        info = prepare(a.src, a.out, a.dur, a.start, a.fit, a.focus, a.speed, lut, a.lut_strength, a.grade, look)
     except ShortSource as ex:
         sys.exit(f"✗ {ex}")
+    except RuntimeError as ex:
+        sys.exit(f"✗ {Path(a.src).name} was not prepared ({err_text(ex, 300)})")
     print(f"{a.out}: {info['w']}×{info['h']}, {info['dur']:.2f} s")
 
 
@@ -951,17 +952,32 @@ def cmd_pick(a):
             print(f"{a.insert}: look as the rough cut ({look_text(look)}){ign}")
     lut = None if look or graded else resolve_lut(a.lut, o.get("brand"), o.get("brand_dir"), o["project"])
     out = e / "inserts" / f"{i['id']}.mp4"
-    focus = tuple(float(x) for x in a.focus.split(","))
     try:
-        prepare(raw, out, i["dur"], a.start, a.fit, focus, a.speed, lut, a.lut_strength, look=look)
+        prepare(raw, out, i["dur"], a.start, a.fit, a.focus, a.speed, lut, a.lut_strength, look=look)
     except ShortSource as ex:
         return give_up("skipped", str(ex))
+    except RuntimeError as ex:  # ffmpeg could not read the clip
+        return give_up("skipped", f"{Path(raw).name} was not prepared ({err_text(ex, 200)})")
     i.update({"candidate": c, "file": rel(out, e), "src_in": 0.0, "status": "ready",
               "credit": {"provider": c["provider"], "id": c["id"], "author": c.get("author"), "page_url": c.get("page_url"),
                          "license": c.get("license")}})
     save_credit(e, i["credit"] | {"insert": i["id"], "file": rel(raw, e)} if p.online else None, insert=i["id"])
     put_insert(e, i, ("candidate", "file", "src_in", "status", "credit"))
     print(f"{a.insert}: ready -> {out} ({c['provider']} {c['id']})")
+
+
+def speed_arg(v):
+    if not float(v) > 0:
+        raise argparse.ArgumentTypeError(f"{v}: it must be above 0")
+    return float(v)
+
+
+def focus_arg(v):
+    try:
+        x, y = (float(k) for k in v.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{v}: X,Y as shares of the frame, 0.5,0.4")
+    return x, y
 
 
 def main():
@@ -986,14 +1002,14 @@ def main():
     p.set_defaults(fn=cmd_plan_search)
     p = sub.add_parser("pick"); p.add_argument("edit"); p.add_argument("insert"); p.add_argument("--candidate", type=int, help="its number in the list (default: the one picked before, else 0)")
     p.add_argument("--start", "--in", dest="start", type=float, default=0.0); p.add_argument("--fit", default="cover", choices=["cover", "contain"])
-    p.add_argument("--focus", default="0.5,0.5"); p.add_argument("--speed", type=float, default=1.0)
+    p.add_argument("--focus", type=focus_arg, default="0.5,0.5"); p.add_argument("--speed", type=speed_arg, default=1.0)
     p.add_argument("--lut"); p.add_argument("--lut-strength", type=float, default=0.7); p.add_argument("--yes", action="store_true")
     p.add_argument("--no-look", action="store_true", help="the project's own footage without the rough cut's look")
     p.set_defaults(fn=cmd_pick)
     p = sub.add_parser("prepare"); p.add_argument("src"); p.add_argument("--out", required=True)
     p.add_argument("--dur", type=float, required=True); p.add_argument("--start", "--in", dest="start", type=float, default=0.0)
-    p.add_argument("--fit", default="cover", choices=["cover", "contain"]); p.add_argument("--focus", default="0.5,0.5")
-    p.add_argument("--speed", type=float, default=1.0); p.add_argument("--lut"); p.add_argument("--lut-strength", type=float, default=0.7)
+    p.add_argument("--fit", default="cover", choices=["cover", "contain"]); p.add_argument("--focus", type=focus_arg, default="0.5,0.5")
+    p.add_argument("--speed", type=speed_arg, default=1.0); p.add_argument("--lut"); p.add_argument("--lut-strength", type=float, default=0.7)
     p.add_argument("--grade", help="a filter chain applied BEFORE the LUT (a correction)")
     p.add_argument("--edit", help="the video for --lut brand (otherwise found from the --out path)")
     p.add_argument("--look", metavar="EDIT", help="edit/<id>: that video's look from cut.json (correct, LUT, grade), as cut.py")

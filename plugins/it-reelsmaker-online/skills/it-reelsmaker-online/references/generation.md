@@ -42,11 +42,11 @@ Negative: text, captions, letters, logos, watermark, distorted hands, extra fing
 - no text in the frame; text is added as a layer of the video.
 
 **The `model` engine.**
-- The first run without confirmation only states the amount.
+- The first run without confirmation only states the amount and a plan id (exit code 3). `run --yes --plan <id>` pays for that very plan: a clip added, a prompt, a length, the model or the price changed → a new amount and a new “yes”. An insert declined or changed while the clips before it are being made is not sent.
 - **No double charging**: right after a job is submitted, its id and result URLs are written to the plan; a repeat run resumes the existing job instead of creating a new paid one. If the job failed at the provider, a new generation again needs the person's approval (“yes”).
 - **Checks before the price**: the prompt fields are non-empty strings; the provider/model pair is supported, and so is the duration for that model. Otherwise the insert stays a prompt (`pending`) with the reason.
 - A clip generated manually in any service is placed at `edit/<id>/generated/<id>.mp4` and picked up the same way.
-- To regenerate a finished clip on purpose, clear its job record and set the insert back to `pending`; the new run needs the person's approval (“yes”) again.
+- To regenerate a finished clip on purpose, clear its job record (`gen.job`) and set the insert back to `pending`; the new run needs the person's approval (“yes”) again. With `pending` alone nothing is ordered: `run` says the clip is already paid for and how to take it again for free.
 - An unsupported provider, model or duration leaves the insert `pending` with the reason, exit code 0, and the key is never sent anywhere.
 
 **AI label.** A photorealistic insert from a model requires the “AI info” label when published on Instagram (Meta's rules). Stylized graphics made with code do not.

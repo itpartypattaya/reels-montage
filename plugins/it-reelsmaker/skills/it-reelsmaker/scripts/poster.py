@@ -342,7 +342,8 @@ def cmd_pick(a):
     e = edit_dir(a.edit)
     render = Path(a.render) if a.render else last_render(e)
     if render is None:
-        sys.exit(f"no --render and no successful kit.py render recorded in {e / 'render.json'}: "
+        cut_off = " (the last one was cut off before its end: run it again)" if (load_json(e / "render.json") or {}).get("unfinished") else ""
+        sys.exit(f"no --render and no successful kit.py render recorded in {e / 'render.json'}{cut_off}: "
                  "give --render out/<file>.mp4")
     if not a.render:
         print(f"render: {render} (the last kit.py render, render.json)")
@@ -442,6 +443,7 @@ def cmd_bake(a):
                     ("color_transfer", "-color_trc"), ("color_range", "-color_range")):
         if before["color"].get(k):
             color += [flag, before["color"][k]]
+    done, out = out, out.with_name(f"{out.stem}.new{out.suffix}")  # as attach: the file before it stays until this one is checked
     out.parent.mkdir(parents=True, exist_ok=True)
     print(f"bake: {src.name} {w}×{h}, {before['frames']} frames, {before['fps']:.3f} fps — frame 0 ← {cover.name} "
           f"(libx264 crf 18, preset slow: a couple of minutes for a one-minute video)")
@@ -489,10 +491,11 @@ def cmd_bake(a):
     for f in fails:
         print("✗ " + f)
     if fails:
-        print(f"file {out}: do NOT deliver it, the check failed")
+        out.unlink(missing_ok=True)
+        print("the check failed: nothing was saved" + (f"; {done} is the file from before" if done.exists() else ""))
         sys.exit(1)
-    print(f"done: {out} (master_audio.py --cover does this itself; by hand: master_audio.py {out} -o <…>-master.mp4, "
-          f"then poster.py attach)")
+    put_in_place(out, done)
+    print(f"done: {done}; next: master_audio.py {done} -o <…>-master.mp4 --cover {cover}")
 
 
 # ─── guide ──────────────────────────────────────────────────────────────────────────────────────────

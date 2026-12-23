@@ -997,8 +997,10 @@ def cmd_check(a):
     rig = load_json(d / "rig.json")
     if not rig or not (d / str(rig.get("atlas", "atlas.png"))).is_file():
         die(f"no atlas in {rel(d, project)}: run mascot_atlas.py atlas first")
-    atlas = Image.open(d / rig["atlas"]).convert("RGBA")
+    atlas = Image.open(d / str(rig.get("atlas", "atlas.png"))).convert("RGBA")
     errors = []
+    nums = lambda v, n: isinstance(v, list) and len(v) == n and all(isinstance(x, (int, float)) for x in v)  # noqa: E731
+    errors += [f"{k} [{form}] is missing" for k, form in (("anchor", "x, y"), ("box", "width, height")) if not nums(rig.get(k), 2)]
     poses = rig.get("poses") or {}
     if "neutral" not in poses:
         errors.append("no neutral pose")
@@ -1006,8 +1008,15 @@ def cmd_check(a):
     for name, p in poses.items():
         if name not in POSES:
             errors.append(f"{name}: not a pose name")
+        lost = [k for k, n in (("cell", 4), ("offset", 2), ("mouth", 2)) if not nums(p.get(k), n)]
+        lost += ["mouthW"] if not nums([p.get("mouthW")], 1) else []
+        if lost:
+            errors.append(f"{name}: {', '.join(lost)}: missing, or not the numbers they were")
+            continue
         for kind in ("cell", "talk", "blink"):
-            if kind in p:
+            if kind in p and not nums(p[kind], 4):
+                errors.append(f"{name}: {kind} is [x, y, w, h]")
+            elif kind in p:
                 x, y, w, h = p[kind]
                 if x < 0 or y < 0 or x + w > W or y + h > H:
                     errors.append(f"{name}: {kind} is outside the atlas")

@@ -37,7 +37,7 @@ from array import array
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import edit_dir, find_brand, load_defaults, load_json, run, save_json, utf8_stdio, warn  # noqa: E402
+from reels_common import edit_dir, find_brand, load_defaults, load_json, local_media_args, run, save_json, utf8_stdio, warn  # noqa: E402
 import mascot_plan as vm  # noqa: E402
 
 THRESHOLD, FULL = 0.08, 0.63
@@ -89,9 +89,9 @@ def read_mono(src, rate=None):
         sys.exit(f"{src}: no audio track")
     # 16-bit samples in this machine's own byte order, so they load into an array as they are
     fmt = "s16le" if sys.byteorder == "little" else "s16be"
-    p = subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-map", "0:a:0", "-ac", "1",
+    p = subprocess.run(local_media_args(["ffmpeg", "-v", "error", "-i", str(src), "-map", "0:a:0", "-ac", "1",
                         "-af", "aresample=async=1:first_pts=0", "-ar", str(sr), "-f", fmt, "-acodec", "pcm_" + fmt,
-                        "-"], capture_output=True)
+                        "-"]), capture_output=True)
     if p.returncode != 0:
         sys.exit(f"{src}: ffmpeg could not read the audio: {p.stderr.decode('utf-8', 'replace')[-400:]}")
     data = p.stdout
@@ -359,6 +359,8 @@ def cmd_plan(a):
             except ValueError:
                 sys.exit(f"--at: expected X,Y, got {a.at!r}")
         if a.scale is not None:
+            if not vm.geo_scale({"scale": a.scale}):
+                sys.exit(f"--scale {a.scale:g}: {vm.SCALE_MIN:g}-{vm.SCALE_MAX:g}")
             m["scale"] = a.scale
         if a.auto_place:
             m["x"] = m["y"] = m["scale"] = None

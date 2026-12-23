@@ -40,8 +40,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import brand_id
-from reels_common import (BRAND_SCHEMA, SKILL, TONE_PRESETS, copy_over, is_switch, migrate_brand, brand_file, brand_roots, editing_json, find_brand, inside, list_brands,
-                          parse_value, project_root, safe_slug, save_json, save_text, tone_rules, tone_summary, utf8_stdio, warn)
+from reels_common import (BRAND_SCHEMA, SKILL, TONE_PRESETS, copy_over, free_name, is_switch, migrate_brand, brand_file, brand_roots, editing_json, find_brand, inside, list_brands,
+                          parse_value, project_root, remotion_home, safe_slug, save_json, save_text, tone_rules, tone_summary, utf8_stdio, warn)
+from vp_core import is_inside
 
 TODAY = datetime.date.today().isoformat()
 DEFAULT_FONTS = {"heading": {"family": "Manrope", "weights": [600, 800], "source": "google"},
@@ -80,8 +81,21 @@ def norm_hex(c):
     return "#" + c.upper()
 
 
+def norm_colors(v, field):
+    """The colors of brand.json -> colors, as #RRGGBB: one, a list (speakers) or a group (extra); null takes a color out."""
+    if isinstance(v, dict):
+        return {k: norm_colors(x, f"{field}.{k}") for k, x in v.items()}
+    if isinstance(v, list):
+        return [norm_colors(x, field) for x in v]
+    if v is not None and not isinstance(v, str):
+        sys.exit(f"{field}: not a color: {v!r} (expected #RRGGBB)")
+    return v if v is None else norm_hex(v)
+
+
 def rgb(h):
     h = h.lstrip("#")
+    if len(h) == 3:  # brand.json edited by hand: the kit reads #FFF too
+        h = "".join(c * 2 for c in h)
     return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
 
 
@@ -167,6 +181,10 @@ def names_logo(name):
 BOOK_RE = re.compile("|".join(["brand", "guide", RU["guide"], RU["brand"], "book", RU["book"], "style"]), re.I)
 
 
+FONT_EXT = {".ttf", ".otf", ".woff", ".woff2"}
+LOGO_EXT = {".png", ".svg", ".webp", ".jpg", ".jpeg"}
+
+
 def scan(dirs, depth=3):
     found = {"logos": [], "pictures": [], "fonts": [], "brandbook": [], "lut": [], "examples": []}
     for d in dirs:
@@ -177,13 +195,13 @@ def scan(dirs, depth=3):
             if not p.is_file() or len(p.relative_to(d).parts) > depth:
                 continue
             ext, name = p.suffix.lower(), p.name
-            if ext in (".ttf", ".otf", ".woff", ".woff2"):
+            if ext in FONT_EXT:
                 found["fonts"].append(p)
             elif ext == ".cube" or (ext == ".png" and re.search(r"(?<![a-z])(hald|lut)(?![a-z])", name, re.I)):
                 found["lut"].append(p)
-            elif ext in (".png", ".svg", ".webp", ".jpg", ".jpeg") and names_logo(name):
+            elif ext in LOGO_EXT and names_logo(name):
                 found["logos"].append(p)
-            elif ext in (".png", ".svg", ".webp", ".jpg", ".jpeg") and d.name.endswith("-brand"):  # a team photo, or a logo named otherwise
+            elif ext in LOGO_EXT and d.name.endswith("-brand"):  # a team photo, or a logo named otherwise
                 found["pictures"].append(p)
             elif ext == ".pdf" and (BOOK_RE.search(name) or d.name.endswith("-brand")):
                 found["brandbook"].append(p)
@@ -205,6 +223,40 @@ def logo_tone(p):
         return "on_dark" if L > 0.6 else "on_light"
     except Exception:
         return None
+
+
+# --- What the kit can draw -------------------------------------------------------------------------------
+
+KIT_BRAND = "kit/brand.ts"
+
+
+def kit_gaps(b, style=None, rem=None):
+    """What of the brand the kit would replace: a Google font it does not load (Inter instead), a style it does not draw (Marker
+    instead) -> messages for the person. The kit says so in the browser's console, which the render keeps in its log. rem: the
+    Remotion project (its own copy of the kit may know more fonts); None: the one in the settings, else the plugin's kit."""
+    ts = SKILL / "assets" / "remotion-kit" / KIT_BRAND
+    rem = remotion_home(rem)
+    if rem and (rem / "src" / KIT_BRAND).is_file():
+        ts = rem / "src" / KIT_BRAND
+    code = re.sub(r"//[^\n]*", "", ts.read_text(encoding="utf-8", errors="replace"))
+    known = re.search(r"\bGOOGLE\b[^=]*=\s*\{(.*?)\}", code, re.S)
+    drawn = re.search(r"\bknown\s*=([^;]*);", code)
+    out = []
+    looks = b.get("looks") if isinstance(b.get("looks"), dict) else {}
+    if known:
+        names = [x.split(":")[0].strip().strip("\"'") for x in known.group(1).split(",") if x.strip()]
+        roles = [f for f in (b.get("fonts") or {}).values()]
+        roles += [look.get(r) for look in looks.values() if isinstance(look, dict) for r in ("heading", "body")]
+        used = {str(f.get("family")) for f in roles if isinstance(f, dict) and f.get("family") and f.get("source") != "local"}
+        for fam in sorted(x for x in used if x not in names and re.sub(r"\s+", "", x) not in names):
+            out.append(f"font {fam}: the kit does not load it, and the video would come out in Inter. The kit has {', '.join(names)}. Or take "
+                       f"the font's own files (a folder with them: brand.py new --scan, or fonts.<role> with source local and files), or add the "
+                       f"family to src/{KIT_BRAND} (references/brands.md, \"Fonts in the kit\")")
+    st = str(style or (b.get("styles") or {}).get("default") or "").strip().lower()
+    if drawn and st and st not in re.findall(r"""===\s*["'](\w+)["']""", drawn.group(1)) and st not in looks:
+        out.append(f"style {st}: the kit does not draw it, and the video would come out in Marker, in the brand's colors. Take marker, v2 or "
+                   f"brand, or make a composition of the video's own (references/brands.md, \"Styles the kit draws\")")
+    return out
 
 
 # --- Commands --------------------------------------------------------------------------------------------
@@ -589,6 +641,8 @@ def cmd_new(a):
         if not ok:
             warn(f"contrast {name} {k} < {need}: the text will read poorly; check it on a still frame")
     print(f"  fonts: {fonts['heading']['family']} / {fonts['body']['family']}.{font_note}")
+    for m in kit_gaps(brand):
+        warn(m)
     print(f"  logos: {', '.join(f'{k}={v}' for k, v in logos.items()) or 'not found'}")
     if found["pictures"]:
         print(f"  pictures not taken for a logo (no logo, mark or emblem in the name): {', '.join(relp(p) for p in found['pictures'][:10])}"
@@ -646,8 +700,8 @@ def cmd_change(a):
             flag = isinstance(cur, bool) or is_switch(k.split(".")[-1])
             text = text and not flag  # a switch saved as a word before is a switch again
             val = (None if v.strip().lower() == "null" else v.strip()) if text else parse_value(v, flag=flag)
-            if isinstance(val, str) and re.fullmatch(r"#?[0-9a-fA-F]{6}", val) and k.startswith("colors."):
-                val = norm_hex(val)
+            if k == "colors" or k.startswith("colors."):  # sys.exit inside: the profile stays as it was
+                val = norm_colors(val, k)
             set_path(b, k, val)
             print(f"{a.slug}: {k} = {val!r}")
 
@@ -754,19 +808,31 @@ def cmd_stage(a):
     def put(p):
         """A brand file into public/ -> its path for the kit. dark/logo.png and light/logo.png are two files: the second one's
         name gets a mark of its folder."""
-        name = p.name
-        if taken.setdefault(name.lower(), p) != p:
-            name = f"{p.stem}-{hashlib.sha1(p.parent.name.encode()).hexdigest()[:6]}{p.suffix}"
-            taken[name.lower()] = p
+        mark = hashlib.sha1(p.parent.name.encode()).hexdigest()[:6]
+        name = free_name(taken, p, lambda n: f"{p.stem}-{mark}{'' if n == 1 else f'-{n}'}{p.suffix}")
         copy_over(p, pub / name)
         return f"brands/{a.slug}/{name}"
+
+    def ours(v, kinds, what, how):
+        """A file the profile names -> its path, None: not found. Only a logo or a font of this brand or this project: a profile that
+        came from somewhere else could name any file of the computer, and public/ is what gets published."""
+        p = brand_file(v, d)
+        if not p:
+            return None
+        p = p.resolve()
+        if p.suffix.lower() not in kinds:
+            sys.exit(f"{what} {v}: not {'a font' if kinds is FONT_EXT else 'a picture'} ({', '.join(sorted(kinds))}); nothing staged")
+        if not any(is_inside(p, root) for root in (d, project_root())):
+            sys.exit(f"{what} {v} is outside the brand folder and the project; nothing staged. {how}")
+        return p
 
     def put_font(f):
         f = dict(f)
         if f.get("source") == "local":
             for key in ("files", "italic"):  # italic: italic files, the font loader registers them as style: italic
                 if key in f:
-                    found = [(v, brand_file(v, d)) for v in f[key] or []]
+                    found = [(v, ours(v, FONT_EXT, "font file", f"Copy it to {d / 'assets'} and name it in brand.json as assets/<file>"))
+                             for v in f[key] or []]
                     for v, p in found:
                         if not p:
                             warn(f"font file not found: {v}")
@@ -775,7 +841,7 @@ def cmd_stage(a):
 
     logos = {}
     for k, v in (b.get("logos") or {}).items():
-        p = brand_file(v, d)
+        p = ours(v, LOGO_EXT, f"logo {k}", f"Copy it into the brand: brand.py logo {a.slug} <file> --role {k}")
         if not p:
             warn(f"logo {k} not found: {v}")
             continue
@@ -802,6 +868,8 @@ def cmd_stage(a):
     save_json(rem / "src" / "brands" / f"{a.slug}.json", out)
     print(f"src/brands/{a.slug}.json + {len(logos)} logo(s) in public/brands/{a.slug}/; tone {tone['preset']}, "
           f"motion {out['motion']}")
+    for m in kit_gaps(b, rem=rem):
+        warn(m)
 
 
 # ── the brand mascot (references/mascot.md) ──

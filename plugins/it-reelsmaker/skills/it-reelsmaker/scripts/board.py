@@ -28,14 +28,13 @@ Output: edit/<id>/board/board-01.jpg (-02, ...), edit/<id>/board/board.md; frame
 import argparse
 import math
 import re
-import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import edit_dir, load_json, project_root, project_settings, remotion_tmp, save_json  # noqa: E402
+from reels_common import command_line, edit_dir, load_json, npx, project_root, project_settings, remotion_tmp, save_json  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -43,10 +42,6 @@ if hasattr(sys.stdout, "reconfigure"):
 
 SETTLE_S = 0.3  # after the whole text is on screen: the frame the person judges, as a post would show it
 END_CARD_S = 2.6  # the kit's default end card length (ReelKit.tsx)
-
-
-def npx():
-    return shutil.which("npx") or shutil.which("npx.cmd") or "npx"
 
 
 def remotion_dir(given):
@@ -93,7 +88,7 @@ def render_frames(rem, comp, props_file, n, outdir, scale, fmt="jpeg", log="erro
            f"--image-format={fmt}", f"--scale={scale}", "--muted", f"--log={log}", f"--props={Path(props_file).resolve()}"]
     try:
         with remotion_tmp(rem, props_file, comp, quiet=True) as (_run_dir, extra):  # its temp files go when it ends
-            r = subprocess.run(cmd + extra, cwd=rem, capture_output=True, text=True, encoding="utf-8",
+            r = subprocess.run(command_line(cmd + extra), cwd=rem, capture_output=True, text=True, encoding="utf-8",
                                errors="replace")
     except OSError as x:
         sys.exit(f"cannot run npx ({x}): Node.js with Remotion is needed (doctor.py)")
@@ -274,6 +269,9 @@ def main():
     import visual_plan as vp
     e = edit_dir(a.edit)
     pf = props_path(e, a.props)
+    from passport import stale_note
+    if note := stale_note(e, pf):  # the sheet is what the person approves
+        print(f"warning: {note}")
     props = load_json(pf)
     plan = vp.load_plan(e) if vp.plan_path(e).is_file() else {}
     _s, _prov, doc, _bdir, _brand = vp.current_settings(e, plan)

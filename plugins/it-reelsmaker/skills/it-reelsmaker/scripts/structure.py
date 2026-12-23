@@ -48,12 +48,11 @@ import argparse, json, re, sys, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (AUDIO_EXT, NUMBER_RE, STEM_LEN, VIDEO_EXT,edit_dir, load_json, project_root, restart_at, save_json,
-                          significant, speaker_of, stem as stem_of, take_words, utf8_stdio, warn)
+from reels_common import (AUDIO_EXT, NO_SPACE, NUMBER_RE, SENTENCE_END, STEM_LEN, VIDEO_EXT, edit_dir, load_json, project_root, restart_at,
+                          said_text, save_json, significant, speaker_of, stem as stem_of, take_words, utf8_stdio, warn, words_in)
 from cut import punct_only
 from transcribe import join_hyphen_parts
 
-SENTENCE_END = re.compile(r"[.!?…]['\")»”]*$")
 # a phrase here is a unit of meaning, not a subtitle line: a 16-word cap split a 22-word question into two halves,
 # and neither half could be cut out cleanly
 MAX_WORDS, PAUSE = 40, 0.5
@@ -124,7 +123,7 @@ def phrases(words, breaks=()):
     def flush():
         if cur:
             out.append({"start": round(float(cur[0]["start"]), 3), "end": round(float(cur[-1]["end"]), 3),
-                        "text": " ".join(str(w["text"]).strip() for w in cur), "words": len(cur),
+                        "text": said_text(cur), "words": len(cur),
                         "speaker": speaker_of(cur[0]),
                         "inner": (float(cur[1]["start"]), float(cur[-2]["end"])) if len(cur) > 1 else None,
                         "est": sum(1 for w in cur if w.get("est")),
@@ -150,6 +149,7 @@ def phrases(words, breaks=()):
 
 def repeated(text):
     """A repeat for emphasis: one word three times ("no, no, no", "no-no-no", "very very very")."""
+    text = NO_SPACE.sub(r"\g<0> ", text)  # a script without spaces: character by character
     toks = [norm(t) for t in re.split(r"[\s" + re.escape(HYPHENS) + r"]+", text) if norm(t)]
     return any(toks[k] == toks[k + 1] == toks[k + 2] for k in range(len(toks) - 2))
 
@@ -437,9 +437,9 @@ def stream_repeats(words, toks, opens=()):
             n = 0
             while j + n < len(flat) and i + n < j and key[i + n] == key[j + n]:
                 n += 1
-            sig = sum(1 for _, t in flat[i:i + n] if significant(t))
+            sig = words_in(t for _, t in flat[i:i + n] if significant(t))
             opening = flat[j][0] in opens and flat[j - 1][0] != flat[j][0]  # the first word of a stretch, from its start
-            if n >= REPEAT_RUN and sig >= REPEAT_SIG + (not opening):
+            if words_in(t for _, t in flat[i:i + n]) >= REPEAT_RUN and sig >= REPEAT_SIG + (not opening):
                 out.append((flat[i][0], flat[j][0], flat[j + n - 1][0] + 1))
                 seen |= {(i + x, j + x) for x in range(n)}
                 break
@@ -458,7 +458,8 @@ def sentence_repeats(words, toks):
     out = []
     for x, (i, i1) in enumerate(sents):
         ka = [stem_of(t) if significant(t) else t for k in range(i, i1) for t in toks[k]]
-        if len(ka) < REPEAT_RUN or sum(1 for k in range(i, i1) for t in toks[k] if significant(t)) < REPEAT_SIG:
+        said = [t for k in range(i, i1) for t in toks[k]]
+        if words_in(said) < REPEAT_RUN or words_in(t for t in said if significant(t)) < REPEAT_SIG:
             continue
         for j, j1 in sents[x + 1:]:
             if float(words[j]["start"]) - float(words[i]["start"]) > TAKE_SPAN:
@@ -480,7 +481,7 @@ def stutters(words, toks):
     out = []
     for x in range(len(flat) - 1):
         (k, a), (k2, b) = flat[x], flat[x + 1]
-        if k == k2 or not significant(a):
+        if k == k2 or not significant(a) or words_in([a]) < 1:  # a doubled character is a word of its own in Chinese
             continue
         gap = float(words[k2]["start"]) - float(words[k]["end"])
         if a == b and gap < STUTTER_GAP:
@@ -523,14 +524,14 @@ def retakes(words, m=None):
             if b["start"] - a["start"] > TAKE_SPAN:
                 break
             sb = b["stems"][:SIGNATURE]
-            if len(sa) < 2 or len(sb) < 2:  # one word alike is no take
+            if words_in(sa) < 2 or words_in(sb) < 2:  # one word alike is no take
                 continue
             j = jaccard(sa, sb)
             if j >= TAKE_MIN:
                 add("take", a["w0"], a["w1"], b["w0"], b["w1"], j, "high" if j >= TAKE_HIGH else "medium")
             elif j >= TAKE_LOW and len(set(sa[:4]) & set(sb[:4])) >= 2:
                 add("take", a["w0"], a["w1"], b["w0"], b["w1"], j, "review")
-            elif (lead(sa, sb) >= min(3, len(sa)) >= 2 and a["end"] - a["start"] < FALSE_START[0]
+            elif (words_in(sa[:lead(sa, sb)]) >= min(3, words_in(sa)) >= 2 and a["end"] - a["start"] < FALSE_START[0]
                   and b["start"] - a["end"] <= FALSE_START[1]):
                 add("false start", a["w0"], a["w1"], b["w0"], b["w1"], j, "medium")
     seg_of = {k: s for s in segs for k in range(s["w0"], s["w1"])}
@@ -569,7 +570,7 @@ def member(words, w0, w1, m=None):
             if 0 <= k < len(words) else None
     r = cut_range(m, span, one(w0 - 1), one(w1)) if m is not None else None
     return {"start": round(span["start"], 3), "end": round(span["end"], 3),
-            "text": " ".join(str(words[k]["text"]).strip() for k in range(w0, w1)), "range": list(r) if r else None}
+            "text": said_text(words[w0:w1]), "range": list(r) if r else None}
 
 
 # ---- history: earlier edits of the same source ----

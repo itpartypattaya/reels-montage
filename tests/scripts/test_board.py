@@ -92,6 +92,7 @@ def test_the_sampled_render_is_one_remotion_call_on_the_first_n_frames(project, 
             (project / "frames" / f"element-{k}.jpeg").write_bytes(b"jpg")
         return R()
     monkeypatch.setattr(bd.subprocess, "run", run)
+    monkeypatch.setattr(bd, "npx", lambda: "npx")  # the arguments as a list; on Windows npx.cmd gets them as one line for cmd.exe
     pf = write_json(project / "edit" / "t" / "board-props.json", bd.sample_props(props(), [9, 300, 30]))
     assert json.loads(pf.read_text(encoding="utf-8"))["sample"] == {"frames": [9, 300, 30]}
     imgs, _ = bd.render_frames(project / "reels", "ReelKit", "edit/t/board-props.json", 3, project / "frames", 0.3334)

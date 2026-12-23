@@ -5,7 +5,7 @@ import hashlib, json, math, re, shutil, sys
 from pathlib import Path
 
 from reels_common import (CORNER_BOX, LINE_FACE_MARGIN, edit_dir, framed_at, framed_source, load_config,
-                          load_json, ui_safe, ui_zone, warn)
+                          load_json, local_media_args, ui_safe, ui_zone, warn)
 from vp_core import (NUM_RE, STATUSES, _ru, editing_plan, fmt_t, jround, no_footage, overlap, read_need, resolve_at, srgb_lum, word_pin)
 from pic_track import own_motion, pic_shots
 from vp_camera import (camera_at, plan_camera)
@@ -621,8 +621,8 @@ def _frames(f, start, dur, vf, size, fps=4, every=None):
            else ["-vf", f"fps={fps},{vf}"])
     try:
         # 2 ms early, as track.frames_of: a frame's time rounded up to the millisecond would start at the next one
-        out = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, start - 0.002):.3f}", "-t", f"{dur:.3f}", "-i", str(f),
-                              *sel, "-f", "rawvideo", "-"], capture_output=True, timeout=180)
+        out = subprocess.run(local_media_args(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, start - 0.002):.3f}", "-t", f"{dur:.3f}", "-i", str(f),
+                              *sel, "-f", "rawvideo", "-"]), capture_output=True, timeout=180)
     except (OSError, subprocess.SubprocessError) as err:
         return [], f"ffmpeg failed ({type(err).__name__})"
     frames = [out.stdout[k:k + size] for k in range(0, len(out.stdout) - size + 1, size)]

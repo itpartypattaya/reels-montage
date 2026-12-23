@@ -95,8 +95,17 @@ def camera_shots(e, plan, cap, quiet=False):
     doc = load_json(e / "camera.json", None)
     if not doc:
         return []
+    listed = doc.get("shots", []) if isinstance(doc, dict) else None
+    if not isinstance(listed, list) or not all(isinstance(sh, dict) for sh in listed):
+        sys.exit('camera.json: {"shots": [{"at": 0, "z": 1.1, "cx": 540, "cy": 960}, ...]}, an object with a list of shots')
     shots, files = [], source_files(e)
-    for k, sh in enumerate(doc.get("shots", [])):
+    for k, sh in enumerate(listed):
+        for field in ("src", "z", "cx", "cy", "drift"):
+            if field in sh:
+                try:
+                    float(sh[field])
+                except (TypeError, ValueError):
+                    sys.exit(f"camera.json shot {k}: {field} {sh[field]!r} is not a number")
         t = (src_to_out(float(sh["src"]), cap, sh.get("seg"), sh.get("source"), files, quiet) if "src" in sh
              else resolve_at(str(sh.get("at", 0)), plan, cap))
         z = float(sh.get("z", 1.0))

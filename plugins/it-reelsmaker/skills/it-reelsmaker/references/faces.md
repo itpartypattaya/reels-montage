@@ -27,10 +27,13 @@ The model sometimes sees a face where there is none: in knees, folded hands, clo
 **Plausibility filter** — applied when measuring and when reading any older measurement:
 - a box with confidence **≥ 0.85** is always a face and is never discarded;
 - a weak box is discarded if it is **directly below a face of the same person**: its top is below the chin of a confident face in that frame **and** its horizontal center is within that face ± half the face's width — hands, knees. A second person sitting alongside does not fall under this;
-- otherwise no single indirect sign decides anything (a tilted head can look “square”, a face in B-roll is smaller). A box is discarded only when **two of three** signs agree:
+- a weak box is also discarded when it is **far below a confident face and clearly smaller than it** (more than half a face's height under the chin, under 0.75 of its width), wherever it is across the frame: a hand or an object;
+- otherwise no single indirect sign decides anything (a tilted head can look “square”, a face in B-roll is smaller). A box is discarded only when **two of five** signs agree:
+  - **below the chin of a face in the frame**, also to the side of it (a hand held out);
   - **not face proportions** — h/w < 1.05 (a face box is taller than wide: 1.2–1.5);
   - **size unlike the faces around it** — width outside 0.35–1.8 of the median of confident faces in a ±2 s window (a shot change or B-roll does not break the comparison);
-  - **appeared in a single sample** with confidence < 0.7 — the time-adjacent samples (no more than 1.5 steps away) have nothing at this spot. For several widely spaced frames (checking a meme on three frames) this rule is off.
+  - **appeared in a single sample** with confidence < 0.8 — the time-adjacent samples (no more than 1.5 steps away) have nothing at this spot. For several widely spaced frames (checking a meme on three frames) this rule is off;
+  - **cut by the left or right edge of the frame**: a shoulder or an arm.
 
 A second real person in the frame (a two-person sketch, someone lower down at the side) is fine: they are not under someone else's face, and their box has face proportions and a similar size.
 

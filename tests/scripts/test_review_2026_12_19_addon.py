@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import ADDON, ffmpeg, make_video, needs_ffmpeg, run_script, write_json
+from conftest import ADDON, ffmpeg, generate, make_video, needs_ffmpeg, run_script, write_json
 from test_plan import plan_project
 from test_release_check import CHECK, fake_core
 from test_transcribe import late_audio_video
@@ -86,9 +86,9 @@ def test_a_failed_paid_job_is_not_bought_again_in_the_same_run(gen, tmp_path, mo
         sent.append(a)
         raise TimeoutError("x")
     monkeypatch.setattr(gen, "fal_submit", submit)
-    gen.cmd_run(SimpleNamespace(edit="4821", yes=True))
+    gen.cmd_run(SimpleNamespace(edit="4821", yes=True, plan="000000000000"))
     assert not sent and "job" not in read(plan)["inserts"][0]["gen"]
-    gen.cmd_run(SimpleNamespace(edit="4821", yes=True))  # the next yes is for the new one
+    generate(gen)  # the next yes is for the new one
     assert len(sent) == 1
 
 
@@ -125,7 +125,7 @@ def test_a_brands_setting_is_not_a_yes_to_a_paid_translation(tr, project, monkey
     monkeypatch.setenv("OPENAI_API_KEY", "k" * 20)
     sent = []
     monkeypatch.setattr(tr, "post", lambda u, body, h, t, a: sent.append(u) or shaped("openai", answer_for(json.loads(body)["input"])))
-    assert translate(tr) == 0 and not sent and "--yes" in capsys.readouterr().out
+    assert translate(tr) == 3 and not sent and "--yes" in capsys.readouterr().out
     write_json(project / "reel-defaults.json", {"settings": {"translation_provider": "openai"}})
     brand_with(project, translation_provider=None)
     b = read(project / "brands" / "acme" / "brand.json")

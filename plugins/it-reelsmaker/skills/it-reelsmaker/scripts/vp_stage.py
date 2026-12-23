@@ -96,6 +96,17 @@ def stage(a, e):
     rem = Path(a.remotion).resolve()
     if not (rem / "package.json").is_file() or not (rem / "src").is_dir():
         sys.exit(f"not a Remotion project (no package.json or src/): {rem}; nothing staged")
+    if a.props:  # the props carry the brand: asked for before anything is written
+        if not plan.get("brand"):
+            sys.exit(f"nothing staged: the video has no brand, and the props take its colors and fonts. Pick one: brand.py list, then brand.py "
+                     f"use <slug> --edit edit/{e.name} (a new one: brand.py new --name … --colors …)")
+        brand = load_json(rem / "src" / "brands" / f"{safe_slug(plan['brand'], 'the plan brand')}.json")
+        if not brand:
+            sys.exit(f"nothing staged: no src/brands/{plan['brand']}.json: run brand.py stage {plan['brand']} --remotion {a.remotion}")
+        made_from = brand.pop("made_from", None)  # the profile the Remotion project's copy was made from
+        if made_from and brand_id(plan["brand"], project_of(e)) not in (None, made_from):
+            sys.exit(f"nothing staged: the brand {plan['brand']} changed after it was put into the Remotion project, and the props take that "
+                     f"copy: run brand.py stage {plan['brand']} --remotion {a.remotion}, then this stage again")
     name = safe_slug(a.name or plan["id"], "--name", dots=True)
     pub = inside(rem / "public", rem / "public" / name / "inserts", "inserts folder")
     out, skipped, taken = [], [], {}
@@ -173,22 +184,16 @@ def stage(a, e):
     # on a missing brand left it behind, and the next one refused as "staged by an older version" (review 2026-12-19)
     plan_doc = (rem / "src" / "plans" / f"{name}.json", {"id": name, "duration": plan["duration"], "inserts": out,
                                                      **({"scenes": scenes} if scenes else {})})
-    print(f"src/plans/{name}.json: {len(out)} insert(s) go into the render" + (f"; no insert (fallback): {'; '.join(skipped)}" if skipped else "")
+    told = (f"src/plans/{name}.json: {len(out)} insert(s) go into the render" + (f"; no insert (fallback): {'; '.join(skipped)}" if skipped else "")
           + (f"; {len(scenes)} scene(s)" if scenes or any(x.startswith("c") for x in sk) else "")
           + (f"; {len(callouts)} callout(s)" if callouts else "") + (f" (not ready: {', '.join(sk)})" if sk else "")
           + ("; the cover: props.cover" if cover else ""))
     if not a.props:
         save_json(*plan_doc)
+        print(told)
     if a.props:
         # props of the universal template composition: rough cut, subtitles, brand, inserts;
         # `npx remotion render <Template> ... --props=<file>`
-        brand = load_json(rem / "src" / "brands" / f"{safe_slug(plan['brand'], 'the plan brand')}.json")
-        if not brand:
-            sys.exit(f"no src/brands/{plan['brand']}.json: run brand.py stage {plan['brand']} --remotion {a.remotion}")
-        made_from = brand.pop("made_from", None)  # the profile the Remotion project's copy was made from
-        if made_from and brand_id(plan["brand"], project_of(e)) not in (None, made_from):
-            sys.exit(f"the brand {plan['brand']} changed after it was put into the Remotion project, and the props take that "
-                     f"copy: run brand.py stage {plan['brand']} --remotion {a.remotion}, then this stage again")
         only = no_footage(plan)  # no rough cut on screen: "scenes only", "scenes + voice"
         voice = plan.get("format") == "scenes-voice"  # the narration (voice.wav) is the sound, its words the subtitles
         vid, src_v = rem / "public" / name / "video.mp4", e / "final.mp4"
@@ -338,6 +343,10 @@ def stage(a, e):
                            "finish": fin, "asked": {"name": name, **{k: v for k, v in (("lang", a.lang), ("subtitles", a.subtitles)) if v}}}
         save_json(Path(a.props), props)
         save_json(*plan_doc)
+        print(told)
+        from brand import kit_gaps
+        for m in kit_gaps(brand, props["style"], rem):  # validate ran quietly
+            warn(m)
         print(f"template props: {a.props}")
     else:  # an agent ran stage without --props and read the plans line as "done": no props, no render
         print(f"no --props: the template props (rough cut, subtitles, brand, scenes) are NOT written, the ReelKit render "

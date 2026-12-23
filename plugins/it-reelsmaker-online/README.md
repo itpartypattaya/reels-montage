@@ -1,6 +1,6 @@
 # IT Reelsmaker Online
 
-An optional add-on for [IT Reelsmaker](../it-reelsmaker/README.md). It adds three online sources to the visual plan of a video edit, and one heavy step on your own server:
+An optional add-on for [IT Reelsmaker](../it-reelsmaker/README.md). It adds online sources to the visual plan of a video edit, cloud services that receive your speech, text or voice when you ask for them (“Data and network” below), and one heavy step on your own server:
 
 - **vertical stock footage**: Pixabay, Pexels and Magnific;
 - **CC-licensed memes** from Openverse; GIPHY is used as a reference only;
@@ -11,7 +11,7 @@ An optional add-on for [IT Reelsmaker](../it-reelsmaker/README.md). It adds thre
 - **a narration in your own cloned voice** through ElevenLabs: it reads the reel's script, and the core cuts it like a
   voice note you recorded (paid; only your own voice, with your consent recorded; the price in credits first).
 
-The core plugin works without this add-on. Install the add-on only if you want these sources. Every download and every paid generation waits until you approve the visual plan, which lists the source, the size in MB and the price.
+The core plugin works without this add-on. Install the add-on only if you want these sources. Every download and every paid generation waits until you approve the visual plan, which lists the source, the size in MB and the price. A “yes” holds for that video, those clips and that price: a changed plan asks again, and a series preset does not carry it to the next video.
 
 ## Install
 
@@ -35,7 +35,7 @@ Add your own API keys in your terminal, one at a time. The key is typed with hid
 python <add-on scripts>/reels_online.py keys set PEXELS_API_KEY
 ```
 
-`keys list` shows which keys are set (values masked), `keys remove <NAME>` deletes one. Environment variables work too and take precedence over the file. The keys:
+`keys list` shows which keys are set (never a value), `keys remove <NAME>` deletes one. Environment variables work too and take precedence over the file. The keys:
 
 - `PIXABAY_API_KEY`
 - `PEXELS_API_KEY`

@@ -23,7 +23,8 @@ The audio sent is the core's edit/<id>/audio16k-<source stem>.wav (16 kHz mono o
 sound track can start ~0.1 s after the picture). The result goes into edit/<id>/transcripts/<source stem>.json, the
 file the core reads; the local transcript is kept as <stem>.local.json, an older transcript of another kind as
 <stem>.prev.json (.prev-2.json and on when that is taken: never written over), the provider's raw answer as
-<stem>.<provider>.raw.json (no key in any of them).
+<stem>.<provider>.raw.json (no key in any of them). An answer is paid for once: a run that broke off after it came is
+finished from that file, free; --force asks the provider again.
 
 Providers (references/sources.md): openai — text gpt-transcribe ($0.0045 per minute), word times whisper-1 ($0.006
 per minute, only with --words cloud); groq — text only, whisper-large-v3-turbo ($0.04 per hour; a free tier), a
@@ -37,7 +38,7 @@ Fallback: `transcription_fallback=groq` in the settings (reelcfg.py defaults --s
 (no key, no credits, no network) and a GROQ_API_KEY is set, the text comes from Groq instead, on the same local times.
 
 Paid: it runs with --yes, or without it when the person set `transcription_provider` in the project defaults or the
-video's reel.json (their standing choice). Otherwise it prints the price and exits. No key, no network, no credits:
+video's reel.json (their standing choice). Otherwise it prints the price and exits with code 3. No key, no network, no credits:
 a warning, exit code 2, and the local command to use instead (the edit continues with the core's transcriber).
 REELS_OFFLINE=1: no network at all.
 """
@@ -51,7 +52,7 @@ try:  # the core's modules: an older core lacks some of them, which would otherw
     from transcribe import check_doc, resolve_src, source_wav
 except ImportError as exc:
     sys.exit(f"the cloud transcript needs it-reelsmaker >= 1.5.0 (update the core plugin): {exc}")
-from reels_online import UA, api_key, err_text, offline, open_url, read_json_response, standing_choice
+from reels_online import NEEDS_YES, UA, api_key, err_text, offline, open_url, read_json_response, standing_choice
 
 OPENAI_URL = "https://api.openai.com/v1/audio/transcriptions"
 GROQ_URL = "https://api.groq.com/openai/v1/audio/transcriptions"  # OpenAI-compatible: the same multipart request
@@ -414,7 +415,8 @@ def set_aside(out, stem):
 
 
 def local_words(e, src, identity, a):
-    """The local transcript of this source (made now if missing) → doc, or None when there is no local model."""
+    """(the local transcript of this source, made now if missing, or None when there is no local model; where the
+    transcript that was in use went, when it was set aside for that)."""
     keep = e / "transcripts" / f"{src.stem}.local.json"
     out = e / "transcripts" / f"{src.stem}.json"
     for f in (out, keep):  # the one in use first: it may be corrected since the copy was made (review 2026-12-23)
@@ -423,23 +425,49 @@ def local_words(e, src, identity, a):
                 and same_request(d, SimpleNamespace(language=a.language, prompt=None))):
             if f is out:
                 shutil.copyfile(out, keep)
-            return d
+            return d, None
     prev = set_aside(out, src.stem)
     try:
         core.cmd_full(SimpleNamespace(edit=a.edit, source=a.source, force=True, model="medium", compute="int8",
                                       language=a.language))
     except SystemExit as ex:  # no faster-whisper or no model on this computer
         warn(f"no local transcript ({ex}); word times come from the cloud (--words cloud)")
+        return None, None
+    finally:
         if prev and not out.exists():
             prev.replace(out)
-        return None
     shutil.copyfile(out, keep)
     doc = load_json(keep)
     NOTED.update(long_starts(doc))  # the core printed its note on these words
+    return doc, prev
+
+
+def stays(out, base, prev):
+    """No cloud text came: the transcript that was in use is in use again (the local one made for the times stays as
+    <stem>.local.json); without one the edit goes on with the local transcript."""
+    if prev:
+        prev.replace(out)
+        warn(f"{out.name} stays as it was; the local transcript made now is {out.stem}.local.json")
+    elif base is not None and not out.exists():
+        save_json(out, base)
+
+
+def paid_answer(f, request, force):
+    """The answer the provider already gave to this very request, or None. --force asks anew, but never for an answer
+    that has not been made into a transcript yet: a run that broke off in between has paid for it."""
+    doc = load_json(f)
+    asked = doc.get("request") if isinstance(doc, dict) else None
+    if not isinstance(asked, dict) or {k: asked.get(k) for k in request} != request or (force and asked.get("taken")):
+        return None
     return doc
 
 
 def cmd_run(a):
+    with tempfile.TemporaryDirectory(prefix="reels-upload-") as tmp:
+        return transcribe(a, Path(tmp))
+
+
+def transcribe(a, tmp):
     NOTED.clear()
     project = project_root()
     e = edit_dir(a.edit, project, create=True)
@@ -452,7 +480,11 @@ def cmd_run(a):
     if hasattr(core, "own_name"):  # another recording with this file name has its transcript here (core 1.41)
         core.own_name(e, src, a.force)
     with locked(e / f"audio16k-{src.stem}.wav", stale=86400):
+        if hasattr(core, "own_name"):  # again: a run for the other recording may have ended while this one waited
+            core.own_name(e, src, a.force)
         wav, identity, off = source_wav(e, src)
+        # this run's own copy is measured and sent: another run may put another recording's sound under the shared name
+        wav = Path(shutil.copyfile(wav, tmp / wav.name))
     secs = wav_seconds(wav)
     cloud_words = a.words == "cloud"
     model = p["words_model"] if cloud_words else p["text_model"]
@@ -481,19 +513,34 @@ def cmd_run(a):
             return 2
         print(f"  over {p['max_bytes'] / 1e6:.0f} MB as WAV: sent as mono mp3 at {kbps} kbit/s "
               f"(≈ {secs * kbps * 1000 / 8 / 1e6:.1f} MB)")
+    # what the answer depends on, the sound itself included
+    asked = {"audio": hashlib.sha1(wav.read_bytes()).hexdigest(), "words": a.words, "language": a.language, "prompt": a.prompt}
+    raw_file = lambda name: e / "transcripts" / f"{src.stem}.{name}.raw.json"  # noqa: E731
+    used, request = a.provider, {**asked, "model": model}
+    raw = paid_answer(raw_file(used), request, a.force)
+    if raw is None and fbn:  # the main provider failed and the fallback's answer came
+        q = PROVIDERS[fbn]["text_model"]
+        raw = paid_answer(raw_file(fbn), {**asked, "model": q}, a.force)
+        if raw is not None:
+            used, model, request = fbn, q, {**asked, "model": q}
+            label = f"{fbn} {q} text + faster-whisper timing"
+    if raw is not None:
+        price = 0.0
+        print(f"  {used} has already answered this request ({raw_file(used).name}): nothing is sent or paid"
+              + ("" if raw["request"].get("taken") else ", the run before broke off") + "; --force asks again")
     if a.price:
         return 0
-    if not (a.yes or approved(e, a.provider)):
+    if raw is None and not (a.yes or approved(e, a.provider)):
         print(f"paid: run again with --yes after the person agrees (≈ ${price:.3f}), or set "
               f"transcription_provider={a.provider} in the project defaults (reelcfg.py defaults --set ...)")
-        return 0
+        return NEEDS_YES
     key = api_key(p["key"])
     fb = None if cloud_words else fallback_of(e, a.provider)
-    if not key and not fb:
+    if raw is None and not key and not fb:
         warn(f"{a.provider}: no {p['key']} key: the person adds it in their own terminal with reels_online.py keys set "
              f"{p['key']}. The edit goes on with the local transcriber: {LOCAL}")
         return 2
-    base = None if cloud_words else local_words(e, src, identity, a)
+    base, prev = (None, None) if cloud_words else local_words(e, src, identity, a)
     if base is not None and not any(w.get("type", "word") == "word" and str(w.get("text", "")).strip()
                                     for w in base.get("words", [])):
         base = None  # the local model heard no words: no times to lay the text on (they would be made up)
@@ -501,62 +548,63 @@ def cmd_run(a):
         warn(f"{a.provider} gives the text only and lays it on the local word times, and there are none (no local "
              f"model, or it heard no words): install the local transcriber (doctor.py) or use another provider. "
              f"Nothing was sent")
+        stays(out, base, prev)
         return 2
     if base is None and not cloud_words:  # no local model: the cloud's own word times cost more, so ask again
         print(f"no local word times, so they would come from {a.provider} {p['words_model']} at "
               f"≈ ${secs / 60 * p['words_usd_min']:.3f} instead of ≈ ${price:.3f}: nothing was sent. After the "
               f"person agrees: --words cloud --yes; or install the local transcriber (doctor.py)")
+        stays(out, base, prev)
         return 2
-    tmp, upload = None, wav
-    if kbps:  # packed only now, after the price was agreed; removed once the call is over (finally below)
-        tmp = tempfile.TemporaryDirectory(prefix="reels-upload-")
+    upload = wav
+    if raw is None and kbps:  # packed only now, after the price was agreed
         try:
-            upload = pack(wav, kbps, tmp.name)
+            upload = pack(wav, kbps, tmp)
         except (OSError, subprocess.CalledProcessError) as ex:
-            tmp.cleanup()
             warn(f"could not pack the audio into mp3 ({err_text(ex)}); nothing was sent. Local: {LOCAL}")
+            stays(out, base, prev)
             return 2
         packed = upload.stat().st_size
         if packed > p["max_bytes"]:
-            tmp.cleanup()
             warn(f"the mp3 came out at {packed / 1e6:.1f} MB, over {p['max_bytes'] / 1e6:.0f} MB; "
                  f"nothing was sent. Local: {LOCAL}")
+            stays(out, base, prev)
             return 2
-    used = a.provider
-    try:
-        if not key:
-            raise NoService(f"no {p['key']} key")
-        raw = provider_call(a.provider, upload, key, model, a.language, a.prompt, words=cloud_words)
-    except NoService as ex:
-        if not fb:
-            warn(f"{a.provider} {model}: {ex}. The edit goes on with the local transcriber: {LOCAL}")
-            if base is not None and not out.exists():
-                save_json(out, base)
-            return 2
-        # the person's standing fallback (transcription_fallback): the text from it, on the same local word times
-        q = PROVIDERS[fb]
-        warn(f"{a.provider} {model}: {ex}. Fallback: {fb} {q['text_model']} (text only, the local word times; "
-             f"≈ ${secs / 60 * q['text_usd_min']:.4f})")
-        used, model, price = fb, q["text_model"], secs / 60 * q["text_usd_min"]
-        label = f"{fb} {model} text + faster-whisper timing"
+    if raw is None:
         try:
-            raw = provider_call(fb, upload, api_key(q["key"]), model, a.language, a.prompt)
-        except NoService as ex2:
-            warn(f"{fb} {model}: {ex2}. The edit goes on with the local transcriber: {LOCAL}")
-            if base is not None and not out.exists():
-                save_json(out, base)
-            return 2
-    finally:
-        if tmp:
-            tmp.cleanup()
-    save_json(e / "transcripts" / f"{src.stem}.{used}.raw.json", raw)
+            if not key:
+                raise NoService(f"no {p['key']} key")
+            raw = provider_call(a.provider, upload, key, model, a.language, a.prompt, words=cloud_words)
+        except NoService as ex:
+            if not fb:
+                warn(f"{a.provider} {model}: {ex}. The edit goes on with the local transcriber: {LOCAL}")
+                stays(out, base, prev)
+                return 2
+            # the person's standing fallback (transcription_fallback): the text from it, on the same local word times
+            q = PROVIDERS[fb]
+            warn(f"{a.provider} {model}: {ex}. Fallback: {fb} {q['text_model']} (text only, the local word times; "
+                 f"≈ ${secs / 60 * q['text_usd_min']:.4f})")
+            used, model, price = fb, q["text_model"], secs / 60 * q["text_usd_min"]
+            label = f"{fb} {model} text + faster-whisper timing"
+            request = {**asked, "model": model}
+            try:
+                raw = provider_call(fb, upload, api_key(q["key"]), model, a.language, a.prompt)
+            except NoService as ex2:
+                warn(f"{fb} {model}: {ex2}. The edit goes on with the local transcriber: {LOCAL}")
+                stays(out, base, prev)
+                return 2
+        raw = {**raw, "request": request}
+        save_json(raw_file(used), raw)  # paid for: kept before anything is made of it
+    taken = lambda: save_json(raw_file(used), {**raw, "request": {**request, "taken": True}})  # noqa: E731
     text = str(raw.get("text") or "").strip()
     if cloud_words:
         timed = [{"text": str(w.get("word", "")).strip(), "start": round(float(w["start"]), 3),
                   "end": round(float(w["end"]), 3), "type": "word"}
                  for w in raw.get("words") or [] if str(w.get("word", "")).strip()]
         if text and not timed:  # laid on nothing, the words would get made-up times from 0.00
-            warn(f"{label}: the answer has no word times; kept the raw answer, the transcript is unchanged. Local: {LOCAL}")
+            warn(f"{label}: the answer has no word times; kept the raw answer, the transcript is unchanged. Local: {LOCAL}. "
+                 f"--force asks (and pays) again")
+            taken()
             return 2
         words, rep = lay_text(timed, text)
         lang = a.language or LANG_CODES.get(str(raw.get("language") or "").lower(), raw.get("language") or "")
@@ -576,14 +624,17 @@ def cmd_run(a):
     errors = [x for x in problems if not x.startswith("note:")]
     if errors:
         warn(f"{label}: the answer is not a usable transcript ({'; '.join(errors[:3])}); kept the raw answer. "
-             f"Local: {LOCAL}")
-        if base is not None and not out.exists():
-            save_json(out, base)
+             f"Local: {LOCAL}. --force asks (and pays) again")
+        taken()
+        stays(out, base, prev)
         return 2
+    if prev:
+        warn(f"the transcript before this one is kept as {prev.name}")
     # what is there now: the local run above may have set the old file aside and written its own (review 2026-11-17)
     if out.exists():
         keep_old(out, src.stem, {a.provider, used})
     save_json(out, doc)
+    taken()
     for n in problems:
         # the same long words on the same times: the local run has just named them, once is enough (the note came twice)
         if "longer than 1 s" in n and long_starts(doc) <= NOTED:

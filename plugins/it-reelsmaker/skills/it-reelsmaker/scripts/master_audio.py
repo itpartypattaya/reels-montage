@@ -104,11 +104,13 @@ def noise_floor(p):
 
 
 def loudnorm_2pass(inp, out, pre, target):
-    """Two-stage loudnorm in linear mode; pre: the filters before normalization."""
-    f1 = (pre + "," if pre else "") + f"loudnorm=I={target}:TP={TP_PROC}:LRA=11:print_format=json"
+    """Two-stage loudnorm in linear mode; pre: the filters before normalization. Stereo from the first filter on: a mono
+    sound measured and limited as mono lost 3 dB when it was laid into two channels after that (review 2026-12-23)."""
+    pre = "aformat=channel_layouts=stereo" + ("," + pre if pre else "")
+    f1 = f"{pre},loudnorm=I={target}:TP={TP_PROC}:LRA=11:print_format=json"
     r = run(["ffmpeg", "-hide_banner", "-nostats", "-i", inp, "-vn", "-af", f1, "-f", "null", "-"])
     m = json.loads(r.stderr[r.stderr.rfind("{"): r.stderr.rfind("}") + 1])
-    f2 = (pre + "," if pre else "") + (
+    f2 = f"{pre}," + (
         f"loudnorm=I={target}:TP={TP_PROC}:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
         f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")
     run(["ffmpeg", "-y", "-hide_banner", "-i", inp, "-vn", "-af", f2, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", out])
@@ -533,15 +535,18 @@ def no_speech_music(a, D):
     - a licensed track of a no-speech reel: it must last to the end of the video and not go silent before it (another
       stretch with --music-start, a repeat agreed with the person, or a silence on purpose). Under a voice it may end
       first: music_len names it.
-    -> True: music made in code (no fades of the master), None: a plain track, no music, or no folder, False: refused."""
+    -> True: music made in code (no fades of the master), None: a plain track or no music, False: refused."""
     # a cover can lie in any folder: only a reel's own names the reel; else it is the one this render was made for
     named = [d for d in video_dirs(a) if any((d / f).is_file() for f in ("reel.json", "visual_plan.json", "captions.json", "cut.json"))]
     dirs = named or reels_of(a.input)
     if not named and len(dirs) > 1:  # two reels name this file: whose it is, is not known
         dirs = []
     silent = next((x for x in dirs if no_speech(x)), None)
+    f, b = beats_for(a) if a.music else (None, None)
     if not dirs:
-        return None
+        if b is None:
+            return None
+        dirs = [Path(a.music).parent]  # no reel is known, but the track names itself as made in code: checked as such
     d = silent or next((x for x in dirs if reel_music(x)), dirs[0])
     src = reel_music(d).get("source")
     if not a.music:
@@ -554,7 +559,6 @@ def no_speech_music(a, D):
             print("⚠ no-speech reel: reel.json has no answer about the music (music.source code, own, app or none): "
                   "mastered with the scene sounds only")
         return None
-    f, b = beats_for(a)
     if b is not None:
         import hashlib
         h = hashlib.sha256(Path(a.music).read_bytes()).hexdigest()
@@ -660,10 +664,14 @@ def mix_sfx(a, tmp, D, base=None, ref=None, below=None):
     base = [Path.cwd(), here] + ([here.parent.parent] if here.parent.name == "edit" else [])
     ins, chains = ["-i", src], []
     for k, s in enumerate(sounds, 1):
-        f = next((b / s["file"] for b in base if (b / s["file"]).is_file()), Path(s["file"]))
+        try:
+            name, at, start = s["file"], float(s["at"]), float(s.get("start") or 0)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            sys.exit(f"--sfx {a.sfx}: sound {k} {json.dumps(s, ensure_ascii=False)[:80]}: each needs \"file\" and \"at\" (the second of "
+                     f"the video it lands on)")
+        f = next((b / name for b in base if (b / name).is_file()), Path(name))
         if not f.is_file():
-            sys.exit(f"--sfx: no sound file {s['file']}")
-        at, start = float(s["at"]), float(s.get("start") or 0)
+            sys.exit(f"--sfx: no sound file {name}")
         if not 0 <= at < D:
             sys.exit(f"--sfx: {f.name} at {at} s is outside the video (0–{D:.2f} s)")
         gain = s.get("gain_db")

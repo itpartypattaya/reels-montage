@@ -22,15 +22,15 @@ library_catalog.py. Rights: own: made by you; licensed: there is a license; cc: 
 with memes_policy=strict won't take such a meme); blocked: forbidden by third-party rights (set from the catalog), never
 burned in by any brand.
 """
-import argparse, datetime, json, re, sys
+import argparse, datetime, json, os, re, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reels_common import (GIF_EXT, IMAGE_EXT, VIDEO_EXT, edit_dir, editing_json, effective, library_dirs, load_config, load_json, media_kind,
-                          online, probe, project_root, rel, run, score, terms, utf8_stdio, warn)
+                          online, probe, project_root, put_in_place, rel, run, score, terms, utf8_stdio, warn)
 from vp_core import meets
 from library_catalog import ALPHA_PIX, webm_alpha
-from footage import put_insert, rights_blocked, save_credit, verdict_columns
+from footage import err_text, put_insert, rights_blocked, save_credit, verdict_columns
 
 RIGHTS_OK = {"own", "licensed", "cc", "library"}  # library: the asset library, rights per the catalog's verdict
 # "blocked": the catalog forbids it for third-party rights (a celebrity, a film still, stock people): no brand burns it in
@@ -256,6 +256,9 @@ def cmd_change(a):
             if k == "rights" and idx[a.id].get("library") and is_blocked(idx[a.id]):
                 sys.exit(f"{a.id}: blocked in the catalog of {idx[a.id]['library']} ({idx[a.id].get('verdict_why') or 'rights_block'}): "
                          f"a ban is lifted there (_catalog/verdicts.json), not here")
+            note = load_json((project / idx[a.id]["path"]).with_suffix(".json"), None)  # as it is now: the ban may be lifted, not indexed yet
+            if k == "rights" and isinstance(note, dict) and note.get("rights") == "blocked":
+                sys.exit(f"{a.id}: blocked in the note next to the file: a ban is lifted there (rights), then memes.py index")
             if k in ("path", "library", "verdicts", "verdict_why", "rights_block", "from_note"):
                 sys.exit(f"{k} is written by memes.py index, not by hand")
             idx[a.id][k] = v
@@ -331,7 +334,12 @@ def prepare_meme(src, out_base, mode, dur, audio=False):
         k = min(460 / im.width, 460 / im.height, 3.0)  # the ceiling meme_layout max_side: a meme never takes half the screen
         im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
         out.parent.mkdir(parents=True, exist_ok=True)
-        im.save(out)
+        new = out.with_name(f".{out.stem}.{os.getpid()}.tmp{out.suffix}")  # the meme already there stays until this one is whole
+        try:
+            im.save(new)
+            put_in_place(new, out)
+        finally:
+            new.unlink(missing_ok=True)
         return out
     dec, clear = [], False
     if mode == "popup":
@@ -359,7 +367,15 @@ def prepare_meme(src, out_base, mode, dur, audio=False):
     aud = ["-c:a", "libopus" if clear else "aac", "-b:a", "160k"] if audio and kind == "video" else ["-an"]
     enc = (["-c:v", "libvpx-vp9", "-auto-alt-ref", "0", "-b:v", "0", "-crf", "24"] if clear  # VP9 with alt-ref frames drops the alpha
            else ["-c:v", "libx264", "-crf", "18", "-movflags", "+faststart"])
-    run(["ffmpeg", "-v", "error", "-y", *inp, *args, "-t", f"{dur:.3f}", "-r", "30", *enc, *aud, out])
+    new = out.with_name(f".{out.stem}.{os.getpid()}.tmp{out.suffix}")
+    try:
+        run(["ffmpeg", "-v", "error", "-y", *inp, *args, "-t", f"{dur:.3f}", "-r", "30", *enc, *aud, new])
+        have = probe(new).get("dur") or 0
+        if have + 0.05 < dur:
+            sys.exit(f"{Path(src).name}: the prepared meme is {have:.2f} s instead of {dur} s: the file is damaged, take another one")
+        put_in_place(new, out)
+    finally:
+        new.unlink(missing_ok=True)
     return out
 
 
@@ -381,7 +397,10 @@ def cmd_prepare(a):
     if no:
         sys.exit(f"{a.id}: the brand does not use it ({no}): pick another one (memes.py search)")
     mode = a.mode or i.get("mode") or "popup"
-    out = prepare_meme(project / m["path"], e / "inserts" / i["id"], mode, i["dur"], audio=bool(i.get("audio")))
+    try:
+        out = prepare_meme(project / m["path"], e / "inserts" / i["id"], mode, i["dur"], audio=bool(i.get("audio")))
+    except (RuntimeError, OSError) as ex:
+        sys.exit(f"{a.id}: {m['path']} was not prepared ({err_text(ex, 200)}); the insert stays as it was")
     plate = False
     if out.suffix == ".png":
         from PIL import Image

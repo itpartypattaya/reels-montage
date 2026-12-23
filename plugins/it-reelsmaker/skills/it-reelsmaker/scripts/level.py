@@ -30,14 +30,14 @@ How (measured on the speech only, so pauses and room noise never set the gain):
   - the gain curve is applied with ffmpeg amultiply (the audio times a 48 kHz gain track), the video is copied.
 Report: the speech level per source and per piece before and after, the largest gain; captions.json -> "leveling".
 """
-import argparse, json, os, subprocess, sys, tempfile, wave
+import argparse, contextlib, json, os, subprocess, sys, tempfile, wave
 from array import array
 from math import log10, sqrt
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from passport import media_note, media_of, picture_of
-from reels_common import edit_dir, load_json, local_media_args, project_root, publish, utf8_stdio, warn
+from passport import media_note, media_of, picture_of, reel_mode
+from reels_common import edit_dir, load_json, local_media_args, locked, project_root, publish, utf8_stdio, warn
 
 HOP = 0.010          # s: analysis window, as in speech_mask.py
 MIN_SPEECH = 1.0     # s of speech: less than this in a piece -> its source's level
@@ -51,6 +51,7 @@ SLEW = 3.0           # dB per s inside a piece
 PEAK_LIMIT = -2.0    # dBFS sample peak after the gain (all channels, own rate): room for the AAC encode
 QUIETEST = -60.0     # dBFS: nothing quieter is speech (silence, a source without sound: its threshold sinks with it)
 SR_OUT = 48000
+BUILD_STALE = 3600   # s: a build's lock older than this is of a run that was killed; a rough cut takes minutes
 
 
 def pmean(dbs):
@@ -321,11 +322,17 @@ def main():
     utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("edit", help="the video folder, edit/<id>")
-    ap.add_argument("--check", action="store_true", help="only measure final.mp4, change nothing")
+    ap.add_argument("--check", action="store_true", help="only measure final.mp4 (a narration's voice.wav), change nothing")
     a = ap.parse_args()
     e = edit_dir(a.edit, project_root())
+    with contextlib.nullcontext() if a.check else locked(e / "clips", stale=BUILD_STALE):  # cut.py builds in the same folder
+        run_level(a, e)
+
+
+def run_level(a, e):
     cap = load_json(e / "captions.json")
-    final = picture_of(e, "and its voice.wav was leveled by cut.py")
+    mode = reel_mode(e)
+    final = mode.track if a.check and mode.cut == "narration" else picture_of(e, "and its voice.wav was leveled by cut.py")
     if not isinstance(cap, dict) or not final.is_file():
         sys.exit(f"no rough cut in {e}: run cut.py first")
     segs = [(s["source"], s["out_start"], s["out_dur"]) for s in cap.get("segments", [])]

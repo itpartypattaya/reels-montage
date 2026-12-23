@@ -63,7 +63,7 @@ claude plugin install it-reelsmaker@itparty
 
 （用中文说也可以，例如：“用 IMG_4821.MOV 给 Acme 剪一条 Reels，节奏紧凑，Marker 风格，打开字幕。”）
 
-需要 `ffmpeg`、Node.js 18+ 和 Python 3.9+。插件会帮你创建 Remotion 项目（`python scripts/kit.py new reels`），首次运行时会提示你填写项目设置。完整的依赖和设置说明见[插件 README](plugins/it-reelsmaker/README.md)（英文）。
+需要 `ffmpeg` 5.1+、Node.js 18+ 和 Python 3.9+。插件会帮你创建 Remotion 项目（`python scripts/kit.py new reels`），首次运行时会提示你填写项目设置。完整的依赖和设置说明见[插件 README](plugins/it-reelsmaker/README.md)（英文）。
 
 ## 工作流程
 
@@ -88,7 +88,7 @@ claude plugin install it-reelsmaker@itparty
 | 插件 | 作用 |
 |---|---|
 | [`it-reelsmaker`](plugins/it-reelsmaker/README.md) | 核心插件：把口播素材剪成竖屏短视频，把长录像变成一组短视频，用视觉场景做宣传片和以你的声音为主线的讲解视频，可选品牌吉祥物。在本地运行，不使用 AI 生成，不接入素材库服务。 |
-| [`it-reelsmaker-online`](plugins/it-reelsmaker-online/README.md) | 可选扩展：在线视频素材、采用知识共享（CC）许可的梗图或梗视频，以及付费的 AI 视频生成（用作 B-roll），每一项都要在你确认方案之后才会执行。 |
+| [`it-reelsmaker-online`](plugins/it-reelsmaker-online/README.md) | 可选扩展：在线视频素材、采用知识共享（CC）许可的梗图或梗视频，以及付费的 AI 视频生成（用作 B-roll），每一项都要在你确认方案之后才会执行。此外还有云端转写（会上传语音音频）、字幕翻译（会上传字幕文本）以及用你自己的克隆声音配音（会上传你的录音和脚本文本），仅在你提出要求时使用。 |
 
 ```bash
 claude plugin install it-reelsmaker-online@itparty

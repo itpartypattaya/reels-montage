@@ -65,7 +65,7 @@ def test_each_provider_fills_the_phrases_and_the_core_checks_them(tr, project, m
         return shaped(provider, answer_for(user))
     monkeypatch.setattr(tr, "post", fake)
 
-    assert run(tr, "--provider", provider) == 0 and not seen  # paid: only the estimate without --yes
+    assert run(tr, "--provider", provider) == 3 and not seen  # paid: only the estimate without --yes, nothing translated
     assert run(tr, "--provider", provider, "--yes") == 0
     u, headers, body = seen[0]
     assert u == url and KEY in str(headers[header])

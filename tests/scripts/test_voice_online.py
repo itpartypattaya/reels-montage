@@ -318,7 +318,7 @@ def test_forget_deletes_remotely_only_what_the_add_on_created_and_only_on_yes(vo
         deleted.append((req.get_method(), req.full_url))
         return Resp({"status": "ok"})
     ro.open_url = fake
-    assert call(voice, "forget", "made", "--remote") == 0 and not deleted  # no yes: only the question
+    assert call(voice, "forget", "made", "--remote") == 3 and not deleted  # no yes: only the question, nothing done
     assert call(voice, "forget", "made", "--remote", "--yes") == 0
     assert deleted == [("DELETE", "https://api.elevenlabs.io/v1/voices/abcdefgh1234")]
 
@@ -334,7 +334,7 @@ def test_the_plan_prices_each_block_and_binds_the_yes_to_the_exact_requests(voic
     out = capsys.readouterr().out
     assert f"≤ {len(TEXT1)} credits" in out and f"≤ {len(TEXT2)} credits" in out
     assert f"at most {len(TEXT1) + len(TEXT2)} credits" in out and pid in out
-    assert call(voice, "run", e) == 0 and not voice.fake.paid()                 # no yes: the price only
+    assert call(voice, "run", e) == 3 and not voice.fake.paid()                 # no yes: the price only, nothing done
     code = call(voice, "run", e, "--yes", "--plan", pid)                        # the switch is off
     assert "generate_voice_now" in str(code) and not voice.fake.paid()
     turn_on(e)
@@ -635,7 +635,7 @@ def test_check_writes_its_own_transcript_and_keeps_the_main_one(voice, project, 
     voice.fake.tts = [(tts_answer(tmp_path, TEXT1, WORDS1, 2.5), {})]
     assert call(voice, "run", e, "--yes", "--plan", pid) == 0
     main = (e / "transcripts" / "narration.json").read_text(encoding="utf-8")
-    monkeypatch.setenv("PYTHONPATH", STUBS)  # faster-whisper stand-in: hears "Hello big world."
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([STUBS, os.environ["PYTHONPATH"]]))  # faster-whisper stand-in: hears "Hello big world."
     capsys.readouterr()
     assert call(voice, "check", e) == 0
     assert (e / "transcripts" / "narration.check.json").is_file()

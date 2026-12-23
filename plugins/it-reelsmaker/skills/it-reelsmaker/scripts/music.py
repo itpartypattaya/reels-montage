@@ -260,10 +260,11 @@ def play(style, buf, rng, prog, beat, k0, k1, start=None, cut=None, light=False)
                 put(buf, bell(ch[-1] + 12, beat * 4, 0.12 * v), at + beat * 0.02, 0.3, end)
 
 
-def button(buf, rng, style, prog, at):
-    """The punchline's accent: kick, a held chord and a cymbal, all gone by BUTTON_S."""
+def button(buf, rng, style, prog, at, n):
+    """The punchline's accent: kick, a held chord and a cymbal, all gone by BUTTON_S or by the video's last sample n: a button
+    in the last seconds was cut off at full sound (review 2026-12-23)."""
     np = _np()
-    end = int(round((at + BUTTON_S) * RATE))
+    end = min(int(round((at + BUTTON_S) * RATE)), n)
     ch = prog[0]
     if style != "ambient":
         put(buf, kick(rng, 1.0), at, 0, end)
@@ -420,8 +421,9 @@ def compose(dur, bpm, style, seed, marks):
         active = out
     if btn is not None:
         buf[:, int(round(btn * RATE)):] = 0
-        button(buf, rng, style, prog, btn)
-        silence.append({"from": round(min(dur, btn + BUTTON_S), 3), "to": round(dur, 3), "why": "button"})
+        button(buf, rng, style, prog, btn, n)
+        if btn + BUTTON_S < dur:
+            silence.append({"from": round(btn + BUTTON_S, 3), "to": round(dur, 3), "why": "button"})
     buf = buf[:, :n]
     f = min(n, int(START_S * RATE))
     buf[:, :f] *= np.linspace(0, 1, f)

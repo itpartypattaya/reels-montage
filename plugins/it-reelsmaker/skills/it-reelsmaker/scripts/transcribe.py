@@ -62,7 +62,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reels_common import (ANALYSIS_AF, audio_offset, edit_dir, file_identity, load_json, locked, probe, project_root, run,
-                          same_file, save_json, utf8_stdio, warn)
+                          said_text, same_file, save_json, utf8_stdio, warn)
 
 SNIP_MAX = 5.0
 # a sample of speech with fillers and repeats, in the transcript's own language: Whisper follows its style; a prompt in
@@ -281,6 +281,7 @@ def cmd_audio(a):
     src = resolve_src(a.source, project, e)
     own_name(e, src, a.force)
     with locked(e / f"audio16k-{src.stem}.wav", stale=86400):
+        own_name(e, src, a.force)  # again: a run for the other recording may have ended while this one waited
         wav, _, off = source_wav(e, src, a.force)
     (e / "transcripts").mkdir(exist_ok=True)  # the folder the transcript is saved into
     print(f"{wav}: 16 kHz mono on the video timeline" + (f" (the sound track starts {off:.3f} s after the picture; "
@@ -308,6 +309,7 @@ def cmd_full(a):
             return
         print(f"the cached transcript was made with {' and '.join(other)}: transcribing again", file=sys.stderr)
     with locked(wav, stale=86400):
+        own_name(e, src, a.force)  # again: a run for the other recording may have ended while this one waited
         wav, identity, off = source_wav(e, src, a.force)
         model = load_model(a.model, a.compute)
         dur = probe(src).get("dur") or 0
@@ -457,7 +459,7 @@ def cmd_splice(a):
         if words == (doc.get("words") or []):  # the same splice again: no second record and no second backup
             print(f"{f}: {t0:.2f}-{t1:.2f} s already has these words: nothing to do")
             return
-        new["text"] = " ".join(str(w.get("text", "")) for w in words if isinstance(w, dict) and w.get("type", "word") == "word")
+        new["text"] = said_text(w for w in words if isinstance(w, dict) and w.get("type", "word") == "word")
         problems = [p for p in check_doc(new) if not p.startswith("note:")]
         if problems:
             sys.exit(f"the spliced transcript fails the check, nothing saved: {'; '.join(problems)}")

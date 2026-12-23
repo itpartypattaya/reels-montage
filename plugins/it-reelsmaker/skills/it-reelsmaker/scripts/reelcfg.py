@@ -37,7 +37,7 @@ edited in the file by hand. The file stays in the project: plugin updates never 
 workflow=quick|standard|full: how many questions and stops the agent makes (SKILL.md, section 6); standard by default.
 `preset` keeps a series' answers in <project>/presets/<name>.json: the video's settings (brand, style, subtitles,
 inserts, profile, format and label, workflow, ...) and its finish (corner logo, end card or sting with the card's
-lines, from the last stage); `use` writes them into the next video's reel.json, and visual_plan.py stage draws that
+lines, from the last stage), but not a yes to a paid or cloud service: that is asked for each video; `use` writes them into the next video's reel.json, and visual_plan.py stage draws that
 finish until the video's own stage changes it. Measured values (subtitles_shade, window), a one-off tone_override
 and the hook stay per video.
 """
@@ -68,6 +68,11 @@ WORKFLOWS = ("quick", "standard", "full")
 PER_VIDEO = {"subtitles_shade": "measured on this video", "window": "measured on this video",
              "tone_override": "a one-off permission for this video", "brand_snapshot": "a copy kept by the plan",
              "notes": "this video's notes", "finish": "kept apart as the preset's finish"}
+# nor the person's yes to a paid or a cloud service: given for one video, it sent the next client's sound out and spent
+# money without a question (review 2026-12-23). For every video of the project it is a project default
+ONE_YES = "a yes to a paid or cloud service, given for one video; for every video: reelcfg.py defaults --set"
+PER_VIDEO.update({k: ONE_YES for k in ("transcription_provider", "transcription_fallback", "translation_provider",
+                                       "translation_model", "generate_now", "generate_voice_now")})
 PRESETS = "presets"  # <project>/presets/<name>.json
 
 
@@ -225,7 +230,8 @@ def cmd_preset(a):
     if not a.edit:
         sys.exit("preset use needs the video: reelcfg.py preset use <name> edit/<id>")
     e = edit_dir(a.edit, create=True)
-    settings = {k: v for k, v in renamed(doc.get("settings") or {}).items() if k not in PER_VIDEO}  # edited by hand
+    kept = renamed(doc.get("settings") or {})
+    settings = {k: v for k, v in kept.items() if k not in PER_VIDEO}  # edited by hand, or saved by an older version
     over = {**settings, **({"finish": doc["finish"]} if isinstance(doc.get("finish"), dict) else {})}
     with editing_json(e / "reel.json", {}) as reel:
         was = renamed(reel)
@@ -234,6 +240,9 @@ def cmd_preset(a):
         to_new_names(reel)
     print(f"{e / 'reel.json'}: preset {a.name}: " + ", ".join(f"{k}={v}" for k, v in settings.items())
           + f"; {finish_line(doc.get('finish'))}")
+    left = [f"{k} ({PER_VIDEO[k]})" for k in kept if k in PER_VIDEO]
+    if left:
+        print("  not taken from the preset: " + ", ".join(left))
     if changed:
         print("  changed this video's own choices: " + ", ".join(changed))
     for m in framed_issues(load_json(e / "reel.json", {}) or {}):  # the window is each video's own and is not in a preset

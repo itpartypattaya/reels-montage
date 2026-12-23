@@ -100,11 +100,11 @@ import argparse, functools, json, math, os, sys, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from level import describe as describe_level, level_audio
+from level import BUILD_STALE, describe as describe_level, level_audio
 from passport import media_of
 from pic_track import copy_shots, one_mark
-from reels_common import (PHOTO_EXT, brand_file, edit_dir, file_mark, inside, load_config, load_json, probe, project_root, publish, run, safe_slug,
-                          significant, speaker_of, take_words, utf8_stdio, warn)
+from reels_common import (PHOTO_EXT, brand_file, edit_dir, file_mark, inside, load_config, load_json, locked, no_gap, probe, project_root, publish,
+                          run, safe_slug, said_text, significant, speaker_of, take_words, utf8_stdio, warn, words_in)
 
 FADE = 0.03
 MIN_WORD = 0.08  # s: the shortest word on the subtitle timeline
@@ -176,6 +176,13 @@ def load_cut(e, project, speed_arg=None):
     cut = load_json(f)
     if not isinstance(cut, dict):
         sys.exit(f"no cut list: {f} (see python scripts/cut.py --help for its format)")
+    for field, kind, items, ex in (("sources", dict, (dict, str), '{"main": "IMG_4821.MOV"}'),
+                                   ("ranges", list, dict, '[{"source": "main", "start": 0.7, "end": 6.4}]'),
+                                   ("extract", dict, dict, '{"insert_a": {"source": "main", "start": 41.0, "end": 44.0}}')):
+        v = cut.get(field) or kind()
+        bad = [v] if not isinstance(v, kind) else [x for x in (v.values() if kind is dict else v) if not isinstance(x, items)]
+        if bad:
+            sys.exit(f"cut.json: {field}: {json.dumps(bad[0], ensure_ascii=False)[:80]}: expected {ex}")
     try:
         fps = float(cut.get("fps", 30))
     except (ValueError, TypeError):
@@ -282,7 +289,7 @@ def load_cut(e, project, speed_arg=None):
         src = x.get("source") or (next(iter(sources)) if len(sources) == 1 else None)
         if src not in sources:
             sys.exit(f"cut.json: extract {name}: unknown source")
-        validate_range(x, sources[src], fps, f"extract {name}")
+        extras[name] = {**x, "end": validate_range(x, sources[src], fps, f"extract {name}")[1]}
     return {"fps": fps, "speed": speed, "sources": sources, "ranges": ranges, **base,
             "fix": fix_map(cut.get("fix")), "fix_at": word_fixes(cut.get("fix_at"), "fix_at", ("to",), sources),
             "retime": word_fixes(cut.get("retime"), "retime", ("start", "end"), sources), "extract": extras,
@@ -445,6 +452,13 @@ def validate_range(r, source, fps, label):
         sys.exit(f"cut.json: {label}: finite start/end and source duration required")
     if not all(math.isfinite(v) for v in (s, t, dur)) or s < 0 or t <= s or t > dur + 1 / fps:
         sys.exit(f"cut.json: {label}: invalid range or outside source duration")
+    last = math.floor(dur * fps + 1e-6) / fps
+    if source["info"].get("w") is not None and round(t * fps) > round(last * fps):
+        # speech up to the very end of the recording: its sound is often a little longer than its picture, and the build
+        # stopped after all the encoding on the one frame that is not there (review 2026-12-23)
+        if t > dur + 1e-6:
+            warn(f"{label} ends at {t:.3f} s, the picture of the source at {dur:.3f} s: cut at {last:.3f} s, its last frame")
+        t = last
     n = round((round(t * fps) - round(s * fps)) / source["speed"])
     if n < 1:
         sys.exit(f"cut.json: {label}: range must contain at least one output frame")
@@ -782,6 +796,9 @@ def timeline(c, words, said=None):
         offset = frames / fps
     if not c["ranges"] and c.get("clock"):  # a no-speech reel: no sound, the timed text is the clock
         return [], [], c["clock"]["duration"]
+    for before, w in zip(captions, captions[1:]):  # a script without spaces: the kit and the .srt write the two together
+        if no_gap(before["text"], w["text"]):
+            w["glue"] = True
     return segments, captions, offset
 
 
@@ -817,7 +834,7 @@ def mark_keep(c, said, captions):
                 continue
             for w in wlist:
                 w["keep"] = gid
-            groups.append((gid, " ".join(str(w["text"]) for w in wlist), wlist[0]["start"], len(wlist)))
+            groups.append((gid, said_text(wlist), wlist[0]["start"], len(wlist)))
     return groups, problems
 
 
@@ -884,12 +901,13 @@ def repeats_at_joins(c, captions):
                 n = 0
                 while i + n < len(a) and j + n < len(b) and a[i + n][0] == b[j + n][0]:
                     n += 1
-                if (n >= JOIN_REPEAT and sum(1 for t, _ in a[i:i + n] if significant(t)) >= 2
+                if (words_in(t for t, _ in a[i:i + n]) >= JOIN_REPEAT
+                        and words_in(t for t, _ in a[i:i + n] if significant(t)) >= 2
                         and (best is None or n > best[0])):
                     best = (n, i, j)
         if best:
             n, i, j = best
-            out.append((k, " ".join(t for t, _ in a[i:i + n]), a[i][1], b[j][1]))
+            out.append((k, said_text({"text": t} for t, _ in a[i:i + n]), a[i][1], b[j][1]))
     return out
 
 
@@ -1078,6 +1096,16 @@ def main():
     a = ap.parse_args()
     project = project_root()
     e = edit_dir(a.edit, project)
+    if a.dry_run:
+        return rough_cut(a, project, e)
+    # two builds of one video share the files of clips/: one laid the other's pieces into its own cut, of the same length, and
+    # no check saw it (review 2026-12-23)
+    with locked(e / "clips", stale=BUILD_STALE):
+        rough_cut(a, project, e)
+
+
+def rough_cut(a, project, e):
+    """The segments, words and warnings; without --dry-run the build too."""
     own = has_own_picture(e)
     if not own and not a.dry_run and not a.no_balance and not sound_only(e, project):
         auto_balance(e, a.speed)  # the picture is the sound's ranges: balance.py reads them from cut.json itself

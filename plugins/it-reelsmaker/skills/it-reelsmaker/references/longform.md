@@ -74,7 +74,7 @@ Ranking is in words, not numbers: `wave` 1 (publish first), 2, 3, and `status: r
 
 ## What check reports
 
-**Errors** (exit code 1; a card with errors cannot be approved or extracted): a piece not found; found twice in the window (a retake, a refrain: more words or a closer `near`); end before start; outside the recording; inside an `excluded` stretch.
+**Errors** (exit code 1; a card with errors cannot be approved or extracted): a piece not found; found twice in the window (a retake, a refrain: more words or a closer `near`); end before start; outside the recording; inside an `excluded` stretch. A stretch excluded after the check or the approval counts too: `status` names the card, `mark --as approved` and `extract` refuse it. `excluded` without `end` runs to the end of the recording, without `start` from its beginning.
 
 **Warnings** (with the words and seconds as evidence; the person decides on the list): starts or ends mid-sentence (only when the transcript has punctuation: plain auto-captions have none, and the check says so); the first words point back; the clip's speech is outside `length`; a piece shorter than 1.5 s; shares more than 3 s with another card; says much the same as another card (half of its longer words); the speaker changes inside a piece; seconds snapped more than 1 s.
 

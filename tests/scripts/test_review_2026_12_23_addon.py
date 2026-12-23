@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import ADDON, write_json
+from conftest import ADDON, generate, write_json
 from test_plan import plan_project
 from test_release_check import CHECK
 from test_review_2026_12_19_addon import gen, read, server  # noqa: F401
@@ -34,7 +34,7 @@ def paid(gen, tmp_path, monkeypatch):
     """Three inserts with a yes to the price; -> (genfootage, the plan file, run)."""
     monkeypatch.delenv("REELS_OFFLINE", raising=False)
     plan = write_json(tmp_path / "visual_plan.json", {"inserts": [new_insert(i) for i in ("b01", "b02", "b03")]})
-    return gen, plan, lambda: gen.cmd_run(SimpleNamespace(edit="4821", yes=True))
+    return gen, plan, lambda: generate(gen)
 
 
 def closed_port():

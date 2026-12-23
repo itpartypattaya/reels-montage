@@ -61,7 +61,7 @@ Then, in Claude Code, in your editing folder:
 
 > Edit a reel from IMG_4821.MOV for Acme: tight pacing, Marker style, subtitles on.
 
-You need `ffmpeg`, Node.js 18+ and Python 3.9+. The plugin creates the Remotion project for you (`python scripts/kit.py new reels`) and asks for its settings on the first run. Full requirements and settings: [plugin README](plugins/it-reelsmaker/README.md).
+You need `ffmpeg` 5.1+, Node.js 18+ and Python 3.9+. The plugin creates the Remotion project for you (`python scripts/kit.py new reels`) and asks for its settings on the first run. Full requirements and settings: [plugin README](plugins/it-reelsmaker/README.md).
 
 ## How it works
 
@@ -86,7 +86,7 @@ This repository is a Claude Code plugin marketplace, `itparty`, with two plugins
 | Plugin | What it does |
 |---|---|
 | [`it-reelsmaker`](plugins/it-reelsmaker/README.md) | The core: edits vertical short videos from talking-head footage, turns long recordings into series of clips, makes promos and voice-led explainers from designed scenes, with an optional brand mascot. Runs locally, no AI generation, no stock services. |
-| [`it-reelsmaker-online`](plugins/it-reelsmaker-online/README.md) | Optional add-on: online stock footage, CC-licensed memes and paid AI video generation for B-roll, each only after you approve the plan. |
+| [`it-reelsmaker-online`](plugins/it-reelsmaker-online/README.md) | Optional add-on: online stock footage, CC-licensed memes and paid AI video generation for B-roll, each only after you approve the plan; a cloud transcript (the speech audio leaves your computer), subtitle translation (the subtitle text does) and a narration in your own cloned voice (your recordings and the script do), only when you ask for them. |
 
 ```bash
 claude plugin install it-reelsmaker-online@itparty
