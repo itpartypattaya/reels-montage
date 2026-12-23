@@ -2,10 +2,10 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
-## Unreleased
+## 1.48.0
 
 Fixes from the second part of the review of 2026-12-23: the cut, the sound, the text, the plan, the brand and the render. After the update run
-`kit.py update` in your Remotion project (the subtitles and the counter hook changed).
+`kit.py update` in your Remotion project (kit 1.27.0: the subtitles and the counter hook changed).
 
 **What may stop you now, where it was silent before:** a card of a long recording inside a stretch you excluded after its check is not
 approved or extracted; `master_audio.py` checks music made in code against its `beats.json` also without `--edit`. In the plan's check:

@@ -2,7 +2,7 @@
 
 What changed in IT Reelsmaker Online. The newest version is on top.
 
-## Unreleased
+## 1.9.0
 
 - **Money.** `gen run` names a plan id with the price, and `--yes` needs it (`--yes --plan <id>`), as the voice does: a clip added or changed
   after your “yes” is not paid for. An insert you declined while the one before it was being made is not sent. A “yes” to a cloud
