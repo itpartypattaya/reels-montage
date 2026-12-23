@@ -244,7 +244,13 @@ def test_new_sound_and_its_words_take_their_places_together(voice, project, tmp_
     with open(files[1], "rb") if os.name == "nt" else monkeypatch.context() as held:  # an editor holds the transcript open
         if os.name != "nt":
             import reels_common
-            held.setattr(reels_common, "save_json", lambda *a: (_ for _ in ()).throw(PermissionError(13, "in use")))
+            save = reels_common.save_json
+
+            def refuse(p, *a, **kw):  # this one file, as on Windows: the others are written
+                if str(p) == str(files[1]):
+                    raise PermissionError(13, "in use")
+                return save(p, *a, **kw)
+            held.setattr(reels_common, "save_json", refuse)
         assert "is open in another program" in str(call(voice, "build", e))
     assert [f.read_bytes() for f in files] == before
     assert call(voice, "build", e) == 0 and len(voice.fake.paid()) == 3
