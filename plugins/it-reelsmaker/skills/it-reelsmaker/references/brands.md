@@ -78,7 +78,7 @@ The name, the colors and the **brand tone** are asked for (eight presets, see â€
   - `light`: the lightest (> 0.75), otherwise `#FFFFFF`.
 - **Text color on a background.** The first brand color with a WCAG contrast â‰¥ 4.5; the brand's own dark color is preferred over black. If `accent` on `primary` gives a contrast < 3, warn.
 - **Materials.** The agent looks for them in `<project>/<slug>-brand/`, `<project>/brand/` and in any folders it is given:
-  - logos: by `logo`, `mark`, `emblem` in the name (or the same word in the brand's language); the other pictures of `<slug>-brand/` are only listed: a team photo is not a logo, and one that is goes in with `brand.py logo <slug> <file>`;
+  - logos: by `logo` in the name, or `mark`, `icon`, `sign`, `emblem` as a word of its own (`packaging-design.jpg` is not a logo; or the same word in the brand's language); the other pictures of `<slug>-brand/` are only listed: a team photo is not a logo, and one that is goes in with `brand.py logo <slug> <file>`;
   - fonts: `.ttf/.otf/.woff2`;
   - LUT: `.cube` or hald `.png`;
   - brand book: `.pdf`;

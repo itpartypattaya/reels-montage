@@ -103,6 +103,15 @@ def put_in_place(tmp, out):
             time.sleep(0.05)
 
 
+def copy_over(src, dst):
+    """A copy that the next run can replace: a read-only file (a logo or a picture from a read-only share) gives a read-only copy,
+    and the second stage stopped on it."""
+    if Path(dst).exists():
+        os.chmod(dst, 0o644)
+    shutil.copy2(src, dst)
+    os.chmod(dst, 0o644)
+
+
 def publish(docs, tmp, out):
     """A finished media file and the JSON files that describe it ([(path, document)]) take their places together, or none does.
     The documents go first and come back when the file cannot follow: a rough cut of 2 s stood beside the words of the 4 s
@@ -1274,22 +1283,36 @@ def audio_offset(p):
 ANALYSIS_AF = "aresample=16000:async=1:first_pts=0"
 
 
+def packets_end(p, stream=None):
+    """Where the last packet of a file ends, in seconds from its start, or None. A browser's recording (WebM) does not say its
+    length: it is written as it goes. The file is read once, nothing is decoded."""
+    r = run(["ffprobe", "-v", "error", *(["-select_streams", stream] if stream else []), "-show_entries",
+             "packet=pts_time,duration_time:format=start_time", "-of", "json", str(p)], check=False)
+    try:
+        d = json.loads(r.stdout or "{}")
+        t0 = float((d.get("format") or {}).get("start_time") or 0)
+        ends = [float(x["pts_time"]) + float(x.get("duration_time") or 0) for x in d.get("packets", []) if "pts_time" in x]
+    except ValueError:
+        return None
+    return round(max(ends) - t0, 3) if ends and max(ends) > t0 else None
+
+
 def probe(p):
-    """w, h, dur, fps, has_audio, vcodec, pix_fmt, matrix (color_space), transfer (color_transfer), start (the file's first second on
+    """w, h, dur, fps, has_audio, vcodec, pix_fmt, matrix (color_space), transfer (color_transfer), format, start (the file's first second on
     its own clock; the phone rotation tag applied; a HEIC: of its upright JPEG, an unreadable one: nothing known)."""
     if Path(p).suffix.lower() in HEIF_EXT:
         try:
             p = photo_file(p)
         except UnreadablePhoto:
             return {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None, "matrix": None,
-                    "transfer": None, "start": 0.0}
+                    "transfer": None, "format": None, "start": 0.0}
     r = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(p)], check=False)
     try:
         d = json.loads(r.stdout or "{}")
     except Exception:
         d = {}
     info = {"w": None, "h": None, "dur": None, "fps": None, "has_audio": False, "vcodec": None, "pix_fmt": None, "matrix": None,
-            "transfer": None, "start": 0.0}
+            "transfer": None, "format": (d.get("format") or {}).get("format_name"), "start": 0.0}
     for s in d.get("streams", []):
         if s.get("codec_type") == "video" and (s.get("disposition") or {}).get("attached_pic"):
             continue  # cover art of a recording (a phone memo, an mp3): a sound-only file, not a one-frame video
@@ -1321,6 +1344,8 @@ def probe(p):
             info["dur"] = float(d["format"]["duration"])
         except Exception:
             pass
+    if info["dur"] is None and d.get("streams") and Path(p).suffix.lower() not in IMAGE_EXT:
+        info["dur"] = packets_end(p)
     if Path(p).suffix.lower() in IMAGE_EXT and info["w"] and photo_orientation(p) in TURNED:
         info["w"], info["h"] = info["h"], info["w"]  # a phone photo stored sideways: its upright size
     return info
@@ -1463,12 +1488,12 @@ def photo_file(p):
     if key in _HEIF_CACHE and _HEIF_CACHE[key].is_file():
         return _HEIF_CACHE[key]
     import hashlib
-    tag = hashlib.sha1("|".join(map(str, key)).encode("utf-8")).hexdigest()[:10]
+    tag = hashlib.sha1("|".join(map(str, (*key, "sdr"))).encode("utf-8")).hexdigest()[:10]  # "sdr": made anew by 1.47.1, HDR converted
     out = project_root() / "_footage_index" / "heic" / f"{p.stem}-{tag}.jpg"
     if not out.is_file():
         way = (f"{p.name}: {{}}; export it as JPEG (iPhone: Settings -> Camera -> Formats -> Most Compatible, or "
                f"share it as JPEG) or use ffmpeg 7.1 or newer")
-        r = run(["ffprobe", "-v", "error", "-show_entries", "stream=index,width,height", "-show_stream_groups", "-of",
+        r = run(["ffprobe", "-v", "error", "-show_entries", "stream=index,width,height,color_transfer", "-show_stream_groups", "-of",
                  "json", str(p)], check=False)
         try:
             d = json.loads(r.stdout or "{}")
@@ -1497,9 +1522,28 @@ def photo_file(p):
             tmp.unlink(missing_ok=True)
             raise UnreadablePhoto(way.format(f"this ffmpeg gives {got[0]}x{got[1]} of a {want[0]}x{want[1]} photo "
                                              "(one tile of it, not the photo)"))
+        _heif_sdr(p, streams[0].get("color_transfer"), tmp)
         os.replace(tmp, out)
     _HEIF_CACHE[key] = out
     return out
+
+
+def _heif_sdr(p, curve, jpg):
+    """An HDR HEIC (HLG or PQ: some cameras and phones) -> its JPEG `jpg` made again in ordinary colors: a JPEG has no mark for HDR, so
+    nothing after it could tell. In two steps, through a 16-bit PNG: ffmpeg takes no filter on a tiled HEIC."""
+    from cut import to_sdr
+    vf = to_sdr(p, {"transfer": curve})
+    if not vf:
+        return
+    png, new = jpg.with_suffix(".png"), jpg.with_name(jpg.stem + ".sdr.jpg")
+    try:
+        run(["ffmpeg", "-v", "error", "-y", "-i", str(p), "-frames:v", "1", "-pix_fmt", "rgb48be", str(png)])
+        marks = f"setparams=range=pc:colorspace=gbr:color_primaries=bt2020:color_trc={curve}"  # the PNG loses them
+        run(["ffmpeg", "-v", "error", "-y", "-i", str(png), "-vf", f"{marks},{vf}", "-frames:v", "1", "-q:v", "1", str(new)])
+        os.replace(new, jpg)
+    finally:
+        png.unlink(missing_ok=True)
+        new.unlink(missing_ok=True)
 
 
 def _heif_size(d):

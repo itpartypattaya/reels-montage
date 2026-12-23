@@ -62,7 +62,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cut import load_cut, lut_inputs, to_sdr, video_graph
+from cut import key_lead, load_cut, lut_inputs, to_sdr, video_graph
 from reels_common import (PHOTO_EXT, edit_dir, editing_json, local_media_args, photo_file, photo_input, project_root, rel,
                           utf8_stdio, warn)
 from reels_common import probe as media_probe
@@ -245,6 +245,9 @@ def seek(sv, t):
 def frame_input(sv, t):
     """The source as ffmpeg's input for its frame at second t. A HEIC is read through its upright JPEG, as cut.py
     reads it (reels_common.photo_file): ffmpeg refuses a filter on a tiled HEIC itself (Codex review of PR #63)."""
+    lead = key_lead(sv["path"], sv.get("info"), t)
+    if lead:  # opened earlier, at a key frame, and read up to t
+        return ["-ss", f"{t - lead:.3f}", "-i", sv["path"], "-ss", f"{lead:.3f}"]
     return [*seek(sv, t), "-i", photo_file(sv["path"])]
 
 

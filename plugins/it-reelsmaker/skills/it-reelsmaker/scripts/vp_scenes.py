@@ -1,10 +1,10 @@
 """The visual plan's designed scenes: their timing and reading time, boxes and free zones, add and check,
 and what a stage hands the kit for them. Part of visual_plan.py, with no command line
 of its own: the other scripts take these names from visual_plan."""
-import filecmp, json, math, re, shutil, sys, unicodedata
+import filecmp, json, math, re, sys, unicodedata
 from pathlib import Path
 
-from reels_common import (FRAMED_HOOK_MIN, MEME_SIZES, SUB_BLOCK_H, SUB_TOP_KIT, edit_dir, framed_area,
+from reels_common import (FRAMED_HOOK_MIN, MEME_SIZES, SUB_BLOCK_H, SUB_TOP_KIT, copy_over, edit_dir, framed_area,
                           framed_at, inside, load_json, media_kind, numbers, probe, ui_zone, voice_mode, warn, HEIF_EXT, UnreadablePhoto,
                           photo_file)
 from vp_core import (HEADROOM_BAND, HEADROOM_MIN, SCENE_MODES, STATUSES, TRANSITIONS, WINDOW_DEFAULT, WINDOW_SLOTS,
@@ -417,7 +417,7 @@ def add_scene(a):
                 k += 1
                 dst = dst_dir / f"{mp.stem}-{k}{mp.suffix}"
             if not dst.exists():
-                shutil.copy2(mp, dst)
+                copy_over(mp, dst)
             mp = dst
             print(f"scene media -> {mp}")
         rel_ = mp.resolve().relative_to(e.resolve()).as_posix() if mp.exists() else a.media
@@ -1093,7 +1093,7 @@ def public_copy(e, src, pub, taken, id_):
         name = f"{id_}-{src.name}"
         taken[name.lower()] = src.resolve()
     pub.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, pub / name)
+    copy_over(src, pub / name)
     return name
 
 

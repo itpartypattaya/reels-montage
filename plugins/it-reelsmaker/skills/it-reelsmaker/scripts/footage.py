@@ -757,7 +757,9 @@ def prepare_shot(src, out, dur, start=0.0, fit="cover", focus=(0.5, 0.5), speed=
         sdr = to_sdr(src, info)
         body = framing(f"[0:v]{pre}fps={fps}:start_time=0,", sdr)
         if zp:
-            body += "," + zp.replace("zoompan=", "zoompan=d=1:", 1)
+            # ffmpeg before 7 drops the color mark here, and the last step then converted an HDR clip once more
+            matrix = "bt709" if sdr else info.get("matrix")
+            body += "," + zp.replace("zoompan=", "zoompan=d=1:", 1) + (f",setparams=colorspace={matrix}" if matrix not in (None, "", "unknown") else "")
         inputs = ["-ss", f"{start - lead:.3f}", "-t", f"{lead + dur * speed + 0.5:.3f}", "-i", src]
     filt = look_chain(look or {}, body, "v", matrix=None if is_img else info.get("matrix"), converted=not is_img and bool(sdr))
     if look:

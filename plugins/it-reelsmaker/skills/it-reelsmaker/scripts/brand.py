@@ -40,7 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import brand_id
-from reels_common import (BRAND_SCHEMA, SKILL, TONE_PRESETS, is_switch, migrate_brand, brand_file, brand_roots, editing_json, find_brand, inside, list_brands,
+from reels_common import (BRAND_SCHEMA, SKILL, TONE_PRESETS, copy_over, is_switch, migrate_brand, brand_file, brand_roots, editing_json, find_brand, inside, list_brands,
                           parse_value, project_root, safe_slug, save_json, save_text, tone_rules, tone_summary, utf8_stdio, warn)
 
 TODAY = datetime.date.today().isoformat()
@@ -147,8 +147,23 @@ def color_checks(c):
 
 # --- Finding brand materials ---------------------------------------------------------------------------
 
-LOGO_RE = re.compile("|".join(["logo", "logotip", RU["logo"], "mark", RU["mark"], "emblem", RU["emblem"], "icon",
-                               RU["icon"], "sign"]), re.I)
+# mark, icon and sign are words of their own, or the ends of brandmark, favicon and the like: packaging-design.jpg and marketing.jpg
+# were taken for logos. "logo" counts anywhere (acmelogo.svg)
+_L = r"[^\W\d_]"
+MARK_RE = re.compile(rf"(?<!{_L})(?:(?:brand|word|logo|letter|trade)?marks?|(?:fav|app)?icons?|emblems?|{RU['mark']}\w?)(?!{_L})"
+                     rf"|(?<!{_L})(?:{RU['emblem']}|{RU['icon']})", re.I)
+LOGO_RE = re.compile(rf"logo|{RU['logo']}|(?<!{_L})signs?(?!{_L})", re.I)
+
+
+def words_apart(name):
+    """AcmeIcon.png -> Acme-Icon.png: the words of a name written together with capitals."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", Path(name).stem)
+
+
+def names_logo(name):
+    return bool(LOGO_RE.search(name) or MARK_RE.search(words_apart(name)))
+
+
 BOOK_RE = re.compile("|".join(["brand", "guide", RU["guide"], RU["brand"], "book", RU["book"], "style"]), re.I)
 
 
@@ -166,7 +181,7 @@ def scan(dirs, depth=3):
                 found["fonts"].append(p)
             elif ext == ".cube" or (ext == ".png" and re.search(r"(?<![a-z])(hald|lut)(?![a-z])", name, re.I)):
                 found["lut"].append(p)
-            elif ext in (".png", ".svg", ".webp", ".jpg", ".jpeg") and LOGO_RE.search(name):
+            elif ext in (".png", ".svg", ".webp", ".jpg", ".jpeg") and names_logo(name):
                 found["logos"].append(p)
             elif ext in (".png", ".svg", ".webp", ".jpg", ".jpeg") and d.name.endswith("-brand"):  # a team photo, or a logo named otherwise
                 found["pictures"].append(p)
@@ -348,7 +363,7 @@ def store(bdir, src):
     for n in range(1, 1000):
         dst = adir / (src.name if n == 1 else f"{src.stem}-{n}{src.suffix}")
         if not dst.exists():
-            shutil.copy2(src, dst)
+            copy_over(src, dst)
             return f"assets/{dst.name}"
         if dst.resolve() == src.resolve():
             return f"assets/{dst.name}"
@@ -412,8 +427,7 @@ def logo_role(p, taken=None, role=None):
     """Logo role: on_dark (light, for a dark background / over video), on_light (dark), mark_*: a compact mark."""
     if not role or role == "auto":
         tone = logo_tone(p) if Path(p).suffix.lower() != ".svg" else None
-        mark = bool(re.search("|".join(["mark", RU["mark"], "emblem", RU["emblem"], "icon", RU["icon"], "avatar",
-                                        RU["avatar"]]), Path(p).name, re.I))
+        mark = bool(MARK_RE.search(words_apart(Path(p).name)) or re.search(f"avatar|{RU['avatar']}", Path(p).name, re.I))
         if not mark:
             try:
                 from PIL import Image
@@ -431,13 +445,6 @@ def logo_role(p, taken=None, role=None):
              f"brand.py logo ... --role {role}")
         role = spare
     return role
-
-
-def copy_over(src, dst):
-    """A copy into public/ that the next stage can replace: a read-only file (a logo from a read-only share) gives a read-only copy."""
-    if dst.exists():
-        os.chmod(dst, 0o644)
-    shutil.copy2(src, dst)
 
 
 @contextlib.contextmanager

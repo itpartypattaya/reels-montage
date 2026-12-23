@@ -53,7 +53,8 @@ def fake_ffmpeg(monkeypatch, version, help_text):
     import doctor
     answers = {"-version": f"ffmpeg version {version} Copyright (c) 2000-2022 the FFmpeg developers",
                "-encoders": " V....D libx264  libx264 H.264\n V....D libvpx-vp9  libvpx VP9",
-               "-filters": " ... loudnorm  A->A  EBU R128\n ... haldclut  VV->V  Hald CLUT",
+               "-filters": " ... loudnorm  A->A  EBU R128\n ... haldclut  VV->V  Hald CLUT\n"
+                           " ... tonemap  V->V  Conversion\n ... zscale  V->V  Apply resizing, colorspace",
                "-h": help_text}
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(doctor, "out", lambda cmd: answers[cmd[2]])

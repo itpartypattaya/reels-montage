@@ -2,6 +2,19 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.47.1
+
+What 1.47.0 left open. Nothing needs a change in your files.
+
+- **.ts recordings** (a stream, a TV or camcorder recording) with rare key frames are cut where you ask: a piece from the middle came out
+  empty and stopped the build.
+- **Recordings made in a browser** (WebM without a length) can be cut, used as B-roll and mastered.
+- **HDR photos in HEIC** keep their colors, as HDR video does since 1.47.0. HEIC photos are read once more on the first run.
+- **A camera move on an HDR clip** keeps the colors with ffmpeg 5 and 6 too: red came out darker.
+- **Read-only files** (from a shared drive or an archive) can be staged again in every part of a reel, not only in a brand.
+- **Logos.** `packaging-design.jpg` or `marketing.jpg` in the brand's folder is no longer taken for a logo.
+- **The doctor** says whether your ffmpeg can convert HDR.
+
 ## 1.47.0
 
 Fixes from a full review of the plugin, most of them places where a video came out wrong and nothing said so. Nothing needs a

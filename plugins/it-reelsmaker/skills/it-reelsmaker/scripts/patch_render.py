@@ -40,7 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import patched, stage_marks
-from reels_common import load_json, local_media_args, locked, put_in_place, remotion_tmp, save_json
+from reels_common import copy_over, load_json, local_media_args, locked, put_in_place, remotion_tmp, save_json
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -407,7 +407,7 @@ def main():
         shutil.move(str(result), str(part))                          # a copy that stopped left no render at all
         if a.in_place:
             prev = old.with_name(old.stem + ".prev.mp4")
-            shutil.copy2(old, prev)
+            copy_over(old, prev)
             print(f"old render -> {prev.name}")
         put_in_place(part, final)
         sheet = seams_sheet(final, fps, [p for p in points if 0 <= p < n_old], final.with_name(final.stem + "-seams.jpg"), work)
