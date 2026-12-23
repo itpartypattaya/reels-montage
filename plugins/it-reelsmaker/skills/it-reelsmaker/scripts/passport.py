@@ -260,14 +260,21 @@ def staged_parts(e, lang):
             "brand": brand_id(plan.get("brand"), home),
             "camera": None if only else _hash([cam, _anchors(cam.get("shots") or [], plan, cap)]),
             "measures": _hash([None if only else load_json(e / "faces.json"), mouth, *([marks] if marks and not only else [])]),
-            # the narration by its content (a WAV of a minute is read at once), the rough cut by its size, as media_of
+            # the narration by its content (a WAV of a minute is read at once), the rough cut by its size and three pieces of it: a cut
+            # graded again can have the size of the one before to the byte (review 2026-12-23)
             "media": (None if not used else "no file" if not m.track.is_file() else _sha1(m.track) if m.cut == "narration"
-                      else m.track.stat().st_size)}
+                      else file_mark(m.track))}
 
 
 def _sha1(f):
     from cut_voice import sha1_file
     return sha1_file(f)
+
+
+def _same_media(was, now):
+    """The older marks with the rough cut's mark of now, when they know its size alone (an older version wrote them) and it is the same."""
+    known = isinstance(was.get("media"), int) and str(now.get("media")).split("-")[0] == str(was["media"])
+    return {**was, "media": now["media"]} if known else was
 
 
 def stale_parts(e, props):
@@ -281,6 +288,7 @@ def stale_parts(e, props):
     if Path(props).resolve() == (Path(e) / "reelkit-props.json").resolve() and not _mark(was, "asked").get("lang") \
             and reel_mode(e).planned not in ("scenes-only", "silent"):  # these have no subtitles
         now["lang"] = _setting_lang(e)
+    was = _same_media(was, now)
     unknown = {k for k in ("brand",) if was.get(k) is None or now[k] is None}
     return [k for k in PARTS if k in was and k not in unknown and was[k] != now[k]]
 
@@ -358,6 +366,7 @@ def stale_note(e, props):
 
 def _other_frames(was, now):
     """What differs between the renders of two stages, in words; []: they draw the same."""
+    was = _same_media(was, now)
     if "look" in was and all(was.get(k) == now.get(k) for k in ("look", "files", "media", "brand")):
         return []
     parts = [PARTS[k] for k in PARTS if now.get(k) != was.get(k)]
@@ -470,7 +479,7 @@ def render_state(e):
     if not isinstance(rec, dict):
         return None, None
     if not rec.get("ok"):
-        return "failed", "the last render failed (render.log)"
+        return "failed", "the last render was cut off before its end" if rec.get("unfinished") else "the last render failed (render.log)"
     if not rec.get("out"):
         return "missing", "render.json does not name its file"
     if not Path(str(rec["out"])).is_file():

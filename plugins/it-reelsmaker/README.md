@@ -58,7 +58,7 @@ A few more things are in the kit and the references but not yet checked in a fin
 ## Requirements
 
 - [Claude Code](https://code.claude.com) on your computer. The skill runs local programs and reads your video files, so claude.ai chat and Cowork without computer access can't run it; in those apps it says so instead of pretending.
-- `ffmpeg` and `ffprobe`.
+- `ffmpeg` and `ffprobe` 5.1 or newer (7.1 for HEIC photos; a full build with `zscale` for HDR video).
 - Node.js 18+ and a [Remotion](https://www.remotion.dev/) project. No project yet: `python scripts/kit.py new reels` creates one with the plugin's Remotion kit wired in, then run `npm install` in that folder. Remotion has its own license: free for individuals, non-profits and companies of up to 3 employees; a larger company (an agency, for example) needs a Remotion company license ([license terms](https://github.com/remotion-dev/remotion/blob/main/LICENSE.md)).
 - Python 3.9 or newer, for the plugin's scripts (rough cut, speech mask, visual plan, brands, cover, mastering), plus [Pillow](https://pypi.org/project/pillow/) (`pip install Pillow`) for contact sheets, covers and logos.
 - A word-level transcriber. The default is local [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper).

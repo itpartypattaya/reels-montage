@@ -19,8 +19,9 @@ import argparse, hashlib, math, os, re, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (SKILL, edit_dir, effective, forbidden_hits, locked, online, rel, remotion_tmp, save_json,
-                          save_text, utf8_stdio, warn)
+from reels_common import (SKILL, command_line, edit_dir, effective, forbidden_hits, inside, locked, npx, online, rel, remotion_tmp,
+                          safe_slug, save_json, save_text, utf8_stdio, warn)
+from vp_core import COMPONENT
 
 FIELDS = ["subject", "action", "camera", "composition", "lighting", "mood", "start", "end"]
 CODE_STYLE = "clean flat motion graphics in the brand colors, calm easing, no photorealism"
@@ -232,8 +233,25 @@ def comp_name(pid, iid):
 
 
 def comp_of(plan, i):
-    """The insert's component: the one its scene was written under, else a new name."""
-    return ((i.get("gen") or {}).get("remotion") or {}).get("component") or comp_name(plan["id"], i["id"])
+    """The insert's component: the one its scene was written under (load_plan has checked that name), else a new name. It becomes a
+    file of src/gen/, a name in its code and an argument of the render."""
+    comp = ((i.get("gen") or {}).get("remotion") or {}).get("component") or comp_name(plan["id"], i["id"])
+    if not COMPONENT.fullmatch(comp):
+        sys.exit(f"{i['id']}: no component name can be made of this id ({comp}): Latin letters and digits only; rename the insert in "
+                 f"the plan")
+    return comp
+
+
+def own_scene(plan, iid):
+    """The insert a scene is written for, or a stop before anything is changed: a mistyped id took a prepared B-roll or a designed
+    scene out of the video (review 2026-12-23)."""
+    i = next((x for x in plan["inserts"] if x["id"] == iid), None)
+    if not i:
+        sys.exit(f"no insert {iid}")
+    if i.get("kind") != "broll" or i.get("source") != "generated":
+        sys.exit(f"{iid} is not a code scene (kind {i.get('kind')}, source {i.get('source')}): this command is for B-roll with source "
+                 f"generated; nothing was changed")
+    return i
 
 
 SCENE_TMPL = '''import React from "react";
@@ -276,6 +294,27 @@ def ensure_registry(rem):
     return reg
 
 
+IMPORT_RE = re.compile(r"""^import\b[^;]*?["'][^"'\n]+["'];?[ \t]*$""", re.M)
+GEN_RE = re.compile(r"^export\s+const\s+GEN\b[^=]*=\s*\[", re.M)
+
+
+def registered(reg, comp):
+    """The text of src/gen/registry.ts with this scene in it. The file is the person's: a formatter may have changed its quotes, its
+    semicolons and its line breaks. One without the GEN list stops here, before anything is written."""
+    t = reg.read_text(encoding="utf-8")
+    imp = f'import {{ {comp}, DURATION as D_{comp} }} from "./{comp}";'
+    entry = f'  {{ id: "{comp}", component: {comp}, durationInFrames: D_{comp} }},'
+    if not re.search(rf"""\bid:\s*["']{comp}["']""", t):
+        if not GEN_RE.search(t):
+            sys.exit(f"{reg}: no `export const GEN: GenEntry[] = [` list to add the scene to; nothing was written. Restore the list, or "
+                     f"add by hand:\n{imp}\n{entry}")
+        t = GEN_RE.sub(lambda m: m.group(0) + "\n" + entry + ("" if t[m.end():m.end() + 1] == "\n" else "\n"), t, count=1)
+    if not re.search(rf"""from\s*["']\./{comp}["']""", t):
+        last = max((m.end() for m in IMPORT_RE.finditer(t)), default=0)
+        t = t[:last] + ("\n" if last else "") + imp + ("" if last else "\n") + t[last:]
+    return t
+
+
 def outside_plugin(rem):
     """The scene goes into the person's Remotion project, never into the plugin folder (it is replaced on update)."""
     plugin = os.path.normcase(str(SKILL.parents[1]))
@@ -302,37 +341,34 @@ def root_hint(rem):
 def cmd_scaffold(a):
     e = edit_dir(a.edit)
     plan, _ = plan_of(e)
-    i = next((x for x in plan["inserts"] if x["id"] == a.insert), None)
-    if not i or i.get("source") != "generated":
-        sys.exit(f"{a.insert}: no such insert with source=generated")
+    i = own_scene(plan, a.insert)
     rem = outside_plugin(Path(a.remotion).resolve())
-    if not (rem / "src" / "brands" / f"{plan['brand']}.json").exists():
+    # both stand in the scene's code: the name in a comment and in an import
+    pid, slug = safe_slug(plan["id"], "the plan id", dots=True), safe_slug(plan["brand"], "the plan brand")
+    if not (rem / "src" / "brands" / f"{slug}.json").exists():
         sys.exit(f"no src/brands/{plan['brand']}.json; first run python scripts/brand.py stage {plan['brand']} "
                  f"--remotion {a.remotion}")
     g = i.setdefault("gen", {})
     g["engine"] = "code"
     sec = math.ceil(num(g.get("seconds"), 6) or 6)
     comp = comp_of(plan, i)
-    f = rem / "src" / "gen" / f"{comp}.tsx"
-    if f.exists() and not a.force:
-        print(f"{f} already exists; write the scene in it (--force overwrites it with the stub)")
-    else:
-        f.parent.mkdir(parents=True, exist_ok=True)
-        fields = "; ".join(f"{k}: {g.get(k)}" for k in FIELDS if g.get(k))
-        # the texts stand in comments: a line break or */ in one would end the comment and break the scene
-        note = lambda x: re.sub(r"\s+", " ", str(x)).replace("*/", "* /").strip()  # noqa: E731
-        f.write_text(SCENE_TMPL.format(brand=plan["brand"], pid=plan["id"], iid=i["id"], dur=i["dur"], sec=sec,
-                                       what=note(i["what"]), why=note(i["why"]),
-                                       fields=note(fields) or "(fill in gen in the plan)", frames=sec * 30, comp=comp,
-                                       what_short=note(i["what"])[:60]), encoding="utf-8")
+    f = inside(rem / "src" / "gen", rem / "src" / "gen" / f"{comp}.tsx", "the scene's file")
     reg = rem / "src" / "gen" / "registry.ts"
     with locked(reg):
         ensure_registry(rem)
-        t = reg.read_text(encoding="utf-8")
-        if f'"{comp}"' not in t:
-            t = t.replace('import React from "react";\n', f'import React from "react";\nimport {{ {comp}, DURATION as D_{comp} }} from "./{comp}";\n', 1)
-            t = t.replace("\n];", f'\n  {{ id: "{comp}", component: {comp}, durationInFrames: D_{comp} }},\n];', 1)
-            save_text(reg, t)
+        new = registered(reg, comp)  # a registry it cannot go into stops here, before the scene's file is written
+        if f.exists() and not a.force:
+            print(f"{f} already exists; write the scene in it (--force overwrites it with the stub)")
+        else:
+            fields = "; ".join(f"{k}: {g.get(k)}" for k in FIELDS if g.get(k))
+            # the texts stand in comments: a line break or */ in one would end the comment and break the scene
+            note = lambda x: re.sub(r"\s+", " ", str(x)).replace("*/", "* /").strip()  # noqa: E731
+            f.write_text(SCENE_TMPL.format(brand=slug, pid=pid, iid=i["id"], dur=note(i["dur"]), sec=sec,
+                                           what=note(i["what"]), why=note(i["why"]),
+                                           fields=note(fields) or "(fill in gen in the plan)", frames=sec * 30, comp=comp,
+                                           what_short=note(i["what"])[:60]), encoding="utf-8")
+        if new != reg.read_text(encoding="utf-8"):
+            save_text(reg, new)
     g["remotion"] = {"component": comp, "file": rel(f, rem)}
     put(e, i, ("gen",))
     print(f"{f}\ncomposition {comp} in src/gen/registry.ts; next: write the scene, then "
@@ -370,9 +406,10 @@ def safe_ingest(e, i, src):
 def cmd_render(a):
     e = edit_dir(a.edit)
     plan, _ = plan_of(e)
-    i = next((x for x in plan["inserts"] if x["id"] == a.insert), None)
-    if not i:
-        sys.exit(f"no insert {a.insert}")
+    i = own_scene(plan, a.insert)
+    if (i.get("gen") or {}).get("engine") == "model":  # its clip came from the add-on: the render would put a scene in its place
+        sys.exit(f"{a.insert} is made by a model (gen.engine), not by code; nothing was changed. To draw it in code instead: "
+                 f"codescene.py scaffold {a.edit} {a.insert} --remotion {a.remotion}")
     rem = Path(a.remotion).resolve()
     if not (rem / "package.json").is_file():
         sys.exit(f"not a Remotion project (no package.json): {rem}")
@@ -389,15 +426,14 @@ def cmd_render(a):
         i["status"] = "pending"
         i.pop("file", None)
         put(e, i)
-    npx = "npx.cmd" if sys.platform == "win32" else "npx"
     # --no: use the project's own Remotion, never install packages on the fly
-    cmd = [npx, "--no", "remotion", "render", comp, str(new), "--codec=h264", "--muted", "--log=error"]
+    cmd = [npx(), "--no", "remotion", "render", comp, str(new), "--codec=h264", "--muted", "--log=error"]
     try:
         with remotion_tmp(rem):  # its temp files go when it ends; a code scene keeps the whole public/
-            r = subprocess.run(cmd, cwd=rem, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            r = subprocess.run(command_line(cmd), cwd=rem, capture_output=True, text=True, encoding="utf-8", errors="replace")
         code, out, err = r.returncode, r.stdout, r.stderr
     except OSError as ex:  # npx is not installed or not on PATH
-        code, out, err = 1, "", f"{npx}: {ex}"
+        code, out, err = 1, "", f"npx: {ex}"
     if code == 0 and new.exists():
         os.replace(new, raw)
     if code != 0 or not raw.exists():

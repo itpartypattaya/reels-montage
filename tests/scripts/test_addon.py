@@ -97,7 +97,7 @@ def test_keys_never_reach_the_output(project, tmp_path):
     code = ("import reels_online as o; "
             "print(o.scrub('GET https://x.test/api/?key=sk_test_1234567890abcdef&q=pool Authorization: Bearer abcdefghijklmnopqrstuv'))")
     import subprocess, sys, os
-    e = {**os.environ, "REELS_KEYS_FILE": str(keys), "PYTHONPATH": str(ADDON), **OFF}
+    e = {**os.environ, "REELS_KEYS_FILE": str(keys), "PYTHONPATH": os.pathsep.join([str(ADDON), os.environ["PYTHONPATH"]]), **OFF}
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=e, check=True).stdout
     assert "sk_test_1234567890abcdef" not in out and "abcdefghijklmnopqrstuv" not in out and "***" in out
 
@@ -168,7 +168,7 @@ def test_keys_set_list_remove_keep_other_lines(monkeypatch, tmp_path, capsys):
     assert "# my keys" in text and "GIPHY_API_KEY=giphy-0000000000" in text and "PEXELS_API_KEY=pexels-secret-value-1234" in text
     assert ro.api_key("PEXELS_API_KEY") == "pexels-secret-value-1234"
     out = capsys.readouterr().out
-    assert "pexels-secret-value-1234" not in out and "...1234" in out
+    assert "1234" not in out and "PEXELS_API_KEY: saved" in out
     ro.cmd_keys_list(SimpleNamespace())
     out = capsys.readouterr().out
     assert "secret" not in out and "PEXELS_API_KEY" in out and "(file)" in out

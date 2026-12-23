@@ -8,7 +8,7 @@ plugin folder path contains the version):
     python <add-on scripts>/reels_online.py link [--project DIR]     # online_scripts -> <project>/it-reelsmaker.json
     python <add-on scripts>/reels_online.py unlink [--project DIR]   # remove that key
     python <core scripts>/addon.py memes|gen|matte|transcribe|translate|voice ...   # the add-on's commands, via the core
-    python <add-on scripts>/reels_online.py keys list                 # which keys are set (values masked)
+    python <add-on scripts>/reels_online.py keys list                 # which keys are set (never a value)
     python <add-on scripts>/reels_online.py keys set PEXELS_API_KEY   # in your own terminal: hidden input
     python <add-on scripts>/reels_online.py keys remove PEXELS_API_KEY
 
@@ -29,6 +29,7 @@ CACHE = Path.home() / ".cache" / "it-reelsmaker"
 # the add-on folders linked on this computer; the core (1.41+) loads no other folder a project names (addon_known there)
 LINKED_ADDONS = Path.home() / ".config" / "it-reelsmaker" / "addons.json"
 MAX_DL_MB = 300
+NEEDS_YES = 3  # the exit code of a paid command that stopped at the price: not done, and not a failure (2) either
 
 
 def _version():
@@ -139,10 +140,6 @@ def known_keys():
     return sorted(names)
 
 
-def _mask(v):
-    return f"set, ends ...{v[-4:]}" if len(v) >= 12 else "set"
-
-
 def _keys_lines():
     return KEYS_FILE.read_text(encoding="utf-8-sig").splitlines() if KEYS_FILE.is_file() else []  # Notepad's BOM
 
@@ -191,7 +188,7 @@ def cmd_keys_list(a):
     print(f"keys file: {KEYS_FILE}" + ("" if KEYS_FILE.is_file() else " (not created yet)"))
     for n in known_keys():
         env, fv = os.environ.get(n), file_keys.get(n)
-        state = (_mask(env) + " (environment)") if env else (_mask(fv) + " (file)") if fv else "not set"
+        state = "set (environment)" if env else "set (file)" if fv else "not set"
         print(f"  {n:24} {state}")
     # a name the add-on does not know is not shown: a key pasted on a line of its own ("abc...==") reads as a name
     other = len(set(file_keys) - set(known_keys()))
@@ -216,7 +213,7 @@ def cmd_keys_set(a):
         _write_keys(lines)
     global _KEYS
     _KEYS = None
-    print(f"{name}: saved to {KEYS_FILE} ({_mask(value)})")
+    print(f"{name}: saved to {KEYS_FILE}")
     if os.environ.get(name):
         print(f"note: the environment variable {name} is also set and takes precedence over the file")
 

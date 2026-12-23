@@ -88,7 +88,7 @@ from pic_track import follows_sound
 # because the other scripts and the tests take them from visual_plan. Each module imports what it uses by
 # name, so a test that replaces a function patches it where the caller looks it up (vp_scenes.camera_at
 # for the scenes), not here.
-from vp_core import (plain_word, SAID_NEAR, _said, _spoken, _number, _anchor_word, _word_at, follow_word, _find_said,
+from vp_core import (COMPONENT, plain_texts, plain_word, SAID_NEAR, _said, _spoken, _number, _anchor_word, _word_at, follow_word, _find_said,
                      ABSTRACT_RE, AND_RE, CTA_RE, EMO_RE, END_CARD_S, FILLER_RE, GEN_FIELDS, HEADROOM_BAND,
                      HEADROOM_MIN, KEEP_ON_INIT, KINDS, LIST_RE, NUM_RE, POINT_RE, QUOTE_RE, SCENE_MODES, SLOGAN_RE,
                      SOURCES, STATUSES, TRANSITIONS, UI_RE, WHY_OLD_FINISH, WINDOW_DEFAULT, WINDOW_SLOTS, _LIN,
@@ -99,7 +99,7 @@ from vp_core import (plain_word, SAID_NEAR, _said, _spoken, _number, _anchor_wor
                      SHAPES, VOICE_MAX_S, shape_error)  # noqa: F401
 from vp_camera import (camera_at, camera_off_on_moves, camera_shots, camera_view, chin_on_screen, plan_camera,
                        same_source, source_files, src_to_out, subtitle_top, subtitles_in)  # noqa: F401
-from vp_scenes import (POINT_LANGS, DOT_GROUPS, number_text,
+from vp_scenes import (POINT_LANGS, DOT_GROUPS, media_issue, number_text,
                        CHAT_FROM, COVER_MODES, EXPERIMENTAL_MODES, EXPERIMENTAL_SCENES, INTERACTIONS, JOIN_EMPTY_MAX,
                        RUBRIC_BOX, SCENE_SOUNDS, SCENE_SOURCES, SCENE_TYPES, SPEAKER_WINDOW, SPLIT_BOX, UNDER_RUBRIC, SPLIT_CAM, VOICE_SUB_GAP,
                        WINDOW_SCENE_BOX, add_scene, subtitle_band_off_camera, voice_stage, check_scenes, comment_word, default_box, experimental, faces_seen,
@@ -414,7 +414,7 @@ def cmd_add(a):
         start = resolve_at(a.at, plan, cap)
         kind = a.kind
         pre = KINDS[kind]["prefix"]
-        n = 1 + max([int(i["id"][1:]) for i in plan["inserts"] if i["id"].startswith(pre)] or [0])
+        n = 1 + max([int(i["id"][1:]) for i in plan["inserts"] if i["id"].startswith(pre) and i["id"][1:].isdigit()] or [0])
         mode = a.mode or KINDS[kind]["modes"][0]
         seg = next((g for g in plan["segments"] if g["start"] <= start < g["end"]), None)
         ins = {"id": f"{pre}{n:02d}", "kind": kind, "segment": seg["id"] if seg else None, "start": round(start + a.offset, 3),
@@ -593,6 +593,12 @@ def cmd_keep(a):
     if a.start is None or a.end is None or not a.box or not a.what:
         sys.exit("keep-clear: --from, --to, --box and --what are needed (or --remove N)")
     box = numbers(a.box, 4, "--box", int)
+    if a.start < 0 or a.end <= a.start:
+        sys.exit(f"keep-clear: --from {a.start:g} --to {a.end:g}: --to comes after --from, both in seconds of the video")
+    x, y, w, h = box
+    # a presenter's figure may stand partly outside the frame (matte.py place prints its box so); any other zone is on the screen
+    if min(w, h) <= 0 or x >= 1080 or y >= 1920 or x + w <= 0 or y + h <= 0 or not a.matte and (min(x, y) < 0 or x + w > 1080 or y + h > 1920):
+        sys.exit(f"keep-clear: --box {a.box}: x,y,w,h inside the 1080x1920 frame")
     entry = {"start": a.start, "end": a.end, "box": box, "what": a.what}
     if a.cam:  # the span's camera, so that validate checks the face where the viewer sees it
         entry["cam"] = numbers(a.cam, 3, "--cam")
@@ -700,7 +706,7 @@ def main():
                         "text or number comes from (speech|brief|brand|client|agent)")
     p.add_argument("--transition", choices=TRANSITIONS, help="the entrance (B-roll and memes: cut; a scene: per the scene tone)")
     p.add_argument("--transition-out", choices=TRANSITIONS)
-    p.add_argument("--meme-id"); p.add_argument("--position", default="top")
+    p.add_argument("--meme-id"); p.add_argument("--position", default="top", help=argparse.SUPPRESS)  # did nothing: memes.py place
     p.add_argument("--box", help="the window box x,y,w,h (B-roll --mode window); without it, the first free slot")
     p.add_argument("--cam", help="z,cx,cy of the camera at this point: the rough cut's faces are checked in screen coordinates")
     p.add_argument("--covers", nargs="+", metavar="DNN", help="picture defects this insert covers (defects.py: d01…)")
@@ -781,7 +787,7 @@ def main():
     g = p.add_mutually_exclusive_group()
     g.add_argument("--corner", action="store_true", help="the brand mark in the corner")
     g.add_argument("--no-corner", action="store_true", help="take the corner mark off")
-    p.add_argument("--copy-video", action="store_true")
+    p.add_argument("--copy-video", action="store_true", help=argparse.SUPPRESS)  # did nothing: stage always copies the rough cut
     p.set_defaults(fn=cmd_export)
     a = ap.parse_args()
     # the reel's own settings and interface zone, wherever it runs (stage does the same)

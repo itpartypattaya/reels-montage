@@ -33,7 +33,7 @@ It writes `online_scripts` into the project's `it-reelsmaker.json` (`unlink` rem
 | `python <core scripts>/addon.py memes search "facepalm" [--provider openverse\|giphy]` | online meme candidates |
 | `python <core scripts>/addon.py memes fetch openverse:<id> --yes` | download an approved CC image into `memes/online/` with its attribution |
 | `python <core scripts>/addon.py gen manifest\|validate edit/<id>` | model prompts (`generated/prompts.md`, `prompts.json`) with the price |
-| `python <core scripts>/addon.py gen run edit/<id> --yes` | paid generation, only after the approved price; the clip is picked up by the core's `codescene.py ingest` |
+| `python <core scripts>/addon.py gen run edit/<id> [--yes --plan <id>]` | paid generation: first the price and a plan id, then `--yes --plan <id>` after the approval; the clip is picked up by the core's `codescene.py ingest` |
 | `python <core scripts>/addon.py matte cut edit/<id> --from … --to … [--host H]` | figure cut-out on your own server (below) |
 | `python <core scripts>/addon.py transcribe edit/<id> <source> --provider openai [--language ru] [--yes]` | a more accurate transcript (below); `--price` only names the price |
 | `python <core scripts>/addon.py translate edit/<id> --to en --provider anthropic\|openai\|gemini [--yes]` | subtitle translation through an API (below) |
@@ -73,8 +73,8 @@ Online sources are off until turned on for a video (`reelcfg.py save edit/<id> -
 
 ## Rules
 
-- **Only after a “yes”.** The plan is shown to the person with the list of downloads (source, MB) and paid runs (≈ $). Downloads and generation happen only after the person approves that plan. A first generation run without approval only names the price.
-- **Network and keys.** Check offline mode and the key **before every** network action, not only at search time. Keys come from environment variables or from a file outside the project (`references/sources.md`). **Never ask the person to paste a key into the chat, and never run `keys set` yourself:** to add a key, the person runs `python <add-on scripts>/reels_online.py keys set <NAME>` in their own terminal (hidden input; it refuses to run without a terminal); you may run `keys list` (values masked) to see what is set. Mask API keys, authorization headers and `key=`/`token=` in URLs in all output and saved errors; keys are never written to project files or git.
+- **Only after a “yes”.** The plan is shown to the person with the list of downloads (source, MB) and paid runs (≈ $). Downloads and generation happen only after the person approves that plan. A first generation run without approval only names the price and a plan id; `--yes --plan <id>` pays for exactly those clips, prompts, lengths and price, and anything changed since asks again. A paid command that stops at the price ends with exit code 3: nothing was done, ask the person.
+- **Network and keys.** Check offline mode and the key **before every** network action, not only at search time. Keys come from environment variables or from a file outside the project (`references/sources.md`). **Never ask the person to paste a key into the chat, and never run `keys set` yourself:** to add a key, the person runs `python <add-on scripts>/reels_online.py keys set <NAME>` in their own terminal (hidden input; it refuses to run without a terminal); you may run `keys list` (it prints no part of a value) to see what is set. Mask API keys, authorization headers and `key=`/`token=` in URLs in all output and saved errors; keys are never written to project files or git.
 - **Stock.** Download only what was selected. Record attribution in `edit/<id>/inserts/credits.json` and in the post caption. Never present a stock person as “our client or candidate”: stock licenses forbid implied endorsement.
 - **Online memes.** Embed only CC0, PDM, CC BY and CC BY-SA, with attribution; check the license on the image's detail page. GIPHY is a reference only (an Instagram sticker or a re-shoot). Film stills, celebrity photos and other people's memes featuring people — never.
   `memes fetch` names the file by its bytes, not by the link: emoji sets often come as **SVG**, which `memes.py` cannot read and this add-on cannot draw without native libraries. Search marks SVG results; prefer a raster one. A fetched SVG stays as `.svg` next to its sidecar (license, attribution): convert it yourself to a PNG of the same name (≥ 600 px, transparent background) with a tool you trust, then `memes.py index`.
@@ -105,7 +105,10 @@ report's lines before the cut plan. The local transcript is made first if missin
   It leaves the computer: say so when offering it.
 - **Paid, so only after a “yes”:** name the price (`--price`), run with `--yes`; or the person sets
   `transcription_provider=openai` in the project defaults (`reelcfg.py defaults --set …`) once, which is their
-  standing choice for every video (the same setting in a brand profile is not a “yes”).
+  standing choice for every video (the same setting in a brand profile is not a “yes”). Set for one video, it holds for that
+  video: a series preset does not carry it, nor `translation_provider`, `generate_now` and `generate_voice_now`.
+- **Paid once:** the answer is kept in `transcripts/<stem>.<provider>.raw.json`; a run that broke off after it came is finished
+  from that file for free. `--force` asks, and pays, again.
 - **Fallback:** no key, no network, no credits, a refused request → a warning, exit code 2, the local transcript
   stays as it was; the edit goes on with it. Key: `OPENAI_API_KEY`, added by the person with `keys set`.
 
@@ -138,7 +141,8 @@ off-camera voice. Offer it only when the add-on is linked and the person names i
   paragraph, ≤ 1000 characters each). Numbers, dates and abbreviations: best written in words.
 - **Paid, the price first**: `voice plan edit/<id>` names credits per block and a plan id; show it, and only after the
   person's explicit “yes” to that price run `voice run edit/<id> --yes --plan <id>` (`generate_voice_now=true` for the
-  video). A changed text, voice or setting is a new plan and a new “yes”. A block left `unknown` is never sent again by
+  video). A changed text, voice or setting is a new plan and a new “yes”. A recording of the person's own named “narration”
+  (its transcript, its source in `cut.json`) stops the run before anything is paid: give it another name. A block left `unknown` is never sent again by
   the script: follow its message (history, `recover`, `clear`).
 - **Listen before editing**: the person listens to `generated/narration.wav` whole; stress and pronunciation are checked
   by nothing else (`voice check` compares words only). Then picture blocks or scenes as for a recorded narration

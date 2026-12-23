@@ -23,7 +23,7 @@ import { Brand, Look, alpha, styleLook } from "./brand";
 import { fitSize, noBreak, useFontsReady } from "./Phrase";
 import { contrast } from "./scenes/parts";
 
-// glue: no space before the word (subs.py: a translation into a script written without spaces, word boundaries marked);
+// glue: no space before the word (a script written without spaces: cut.py for the speech, subs.py for a translation);
 // phrase: the id of a translated phrase (subs.py apply): its words are spread over the phrase by length;
 // speaker: who says it (cut.py), the subtitle color per speaker;
 // keep: a group id (cut.py: cut.json → keep): neighboring words with the same id are never split between blocks
@@ -40,7 +40,8 @@ export type SubtitleMode = "accent" | "plate" | "typewriter" | "none";
 type Chunk = { words: Word[]; start: number; end: number };
 
 const PAUSE = 0.25; // s: a pause this long ends a chunk (typography.md: by phrases and pauses)
-const SENTENCE_END = /[.!?\u2026]["\u00bb\u201d)]*$/;
+// the full-width marks of Chinese and Japanese too, here and in bestSplit
+const SENTENCE_END = /[.!?\u2026\u3002\uff01\uff1f\uff61]["\u00bb\u201d\u300d\u300f\uff09)]*$/;
 
 // The speech in chunks of up to maxWords words / maxChars characters. First the phrases: a cut between segments, a pause
 // of PAUSE or more, a sentence end. A phrase that does not fit is split where it reads as two — never inside what noBreak
@@ -62,7 +63,7 @@ export const bestSplit = (wlist: Word[]): number => {
     const a = wlist.slice(0, k);
     const b = wlist.slice(k);
     const gap = Math.min(PAUSE, Math.max(0, wlist[k].start - wlist[k - 1].end));
-    const strong = /[;:—–]$/.test(wlist[k - 1].text) ? 0.6 : /,$/.test(wlist[k - 1].text) ? 0.3 : 0;
+    const strong = /[;:—–\uff1b\uff1a]$/.test(wlist[k - 1].text) ? 0.6 : /[,\uff0c\u3001]$/.test(wlist[k - 1].text) ? 0.3 : 0;
     const score = [inKeep(wlist[k - 1], wlist[k]) ? 1 : 0, noBreak(wlist[k - 1].text, wlist[k].text) ? 1 : 0,
       a.length === 1 || b.length === 1 ? 1 : 0, Math.abs(wordsLen(a) - wordsLen(b)) / wordsLen(wlist) - 2 * gap - strong];
     const j = bestScore ? score.findIndex((v, i) => v !== (bestScore as number[])[i]) : -1;

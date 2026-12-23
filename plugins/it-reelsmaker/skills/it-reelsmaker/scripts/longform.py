@@ -57,8 +57,9 @@ import argparse, hashlib, json, math, os, re, subprocess, sys, time, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (NUMBER_RE, edit_dir, editing_json, file_identity, is_project, load_json, locked, probe,
-                          project_root, project_settings, rel, run, safe_slug, same_file, save_json, save_text, speaker_of, utf8_stdio, warn)
+from reels_common import (NO_SPACE, NUMBER_RE, SENTENCE_END, edit_dir, editing_json, file_identity, is_project, load_json, locked, probe,
+                          project_root, project_settings, rel, run, safe_slug, said_text, same_file, save_json, save_text, speaker_of,
+                          utf8_stdio, warn)
 from passport import measured, measured_note, render_state, stage_state  # noqa: E402
 from pic_track import follows_sound  # noqa: E402
 
@@ -76,8 +77,8 @@ OVERLAP_MAX = 3.0    # s two cards may share without a warning
 DUP_MIN = 0.5        # word overlap of two cards' texts read as "much the same"
 LENGTH = (15.0, 60.0)
 BEAT_GAP = 2.0       # s of silence before a line: a possible seam between topics (outline mark)
-SENTENCE_END = re.compile(r"[.!?…]['\")»”]*$")
-TERM_RE = re.compile(r"[^\W_]+", re.UNICODE)
+# a script without spaces character by character: a recognizer's pieces and the words of a card would not meet otherwise
+TERM_RE = re.compile(rf"{NO_SPACE.pattern}|(?:(?!{NO_SPACE.pattern})[^\W_])+", re.UNICODE)
 STATUSES = ("proposed", "approved", "reserve", "rejected")
 BACKREF_FIRST = set("he she they it this that these those also because which then so and but "
                     "\u043e\u043d \u043e\u043d\u0430 \u043e\u043d\u0438 \u043e\u043d\u043e \u044d\u0442\u043e \u044d\u0442\u043e\u0442 \u044d\u0442\u0430 \u044d\u0442\u0438 \u0442\u043e\u0442 \u0442\u0430 \u0442\u0435 \u0442\u0430\u043c \u0442\u043e\u0433\u0434\u0430 \u0442\u043e\u0436\u0435 \u0442\u0430\u043a\u0436\u0435 \u043f\u043e\u0442\u043e\u043c\u0443 \u043f\u043e\u044d\u0442\u043e\u043c\u0443 \u0438 \u0430 \u043d\u043e".split())
@@ -705,7 +706,7 @@ def resolve_part(s, p, dur, prev_end=None):
         return None, ["a piece needs from_words + to_words (with near), or start + end"], notes
     wlist = s["words"]
     r = {"start": round(wlist[w0]["start"], 3), "end": round(wlist[w1]["end"], 3), "w0": w0, "w1": w1,
-         "first": " ".join(w["text"] for w in wlist[w0:w0 + 6]), "last": " ".join(w["text"] for w in wlist[max(w0, w1 - 5):w1 + 1])}
+         "first": said_text(wlist[w0:w0 + 6]), "last": said_text(wlist[max(w0, w1 - 5):w1 + 1])}
     if r["end"] <= r["start"]:
         errs.append(f"{tc(r['start'])}: the last words come before the first ones")
     elif r["end"] > dur + 0.5:  # words of subtitles longer than the recording (another version of it)
@@ -714,7 +715,34 @@ def resolve_part(s, p, dur, prev_end=None):
 
 
 def quote(wlist, i, j):
-    return " ".join(w["text"] for w in wlist[max(0, i):max(0, j)])
+    return said_text(wlist[max(0, i):max(0, j)])
+
+
+def excluded_of(doc, dur):
+    """The stretches not to be touched (clips.json -> excluded): [{start, end, why}] in seconds. Without "end" to the end of
+    the recording, without "start" from its beginning."""
+    out = []
+    for n, x in enumerate(doc.get("excluded") or [], 1):
+        s, e = seconds(x.get("start"), "excluded start"), seconds(x.get("end"), "excluded end")
+        if s is None and e is None:
+            sys.exit(f"excluded {n} ({x.get('why') or 'no reason given'}): give its start, its end or both")
+        out.append({"start": s or 0.0, "end": dur if e is None else e, "why": x.get("why")})
+    return out
+
+
+def in_excluded(r, excluded):
+    """Where a piece {start, end} lies inside the excluded stretches: a list of messages."""
+    held = [(min(r["end"], x["end"]) - max(r["start"], x["start"]), x) for x in excluded]
+    return [f"{o:.2f} s inside the excluded stretch {tc(x['start'])}–{tc(x['end'])}" + (f" ({x['why']})" if x.get("why") else "")
+            for o, x in held if o > 0.01]  # a name is said in 0.2 s; under that it is the rounding of two edges
+
+
+def excluded_now(card, doc, dur):
+    """The pieces of a checked card that lie in a stretch excluded since: a list of messages. The check may be older than the
+    list of what not to touch (a topic is named once the person has seen the cards)."""
+    ex = excluded_of(doc, dur)
+    return [f"piece {chr(97 + k)}: {m}" for k, p in enumerate(card.get("parts") or []) if p.get("resolved")
+            for m in in_excluded(p["resolved"], ex)]
 
 
 def check_card(s, card, others, excluded, length, dur):
@@ -735,11 +763,7 @@ def check_card(s, card, others, excluded, length, dur):
         res.append(r)
         if r["end"] - r["start"] < 1.5:
             warns.append(f"{lab}: only {r['end'] - r['start']:.1f} s")
-        for x in excluded:
-            o = min(r["end"], x["end"]) - max(r["start"], x["start"])
-            if o > 0.01:  # a name is said in 0.2 s; under that it is the rounding of two edges
-                errs.append(f"{lab}: {o:.2f} s inside the excluded stretch {tc(x['start'])}–{tc(x['end'])}"
-                            + (f" ({x['why']})" if x.get("why") else ""))
+        errs += [f"{lab}: {x}" for x in in_excluded(r, excluded)]
         if s["punct"]:
             w0, w1 = r["w0"], r["w1"]
             if w0 > 0 and not SENTENCE_END.search(wlist[w0 - 1]["text"]) and wlist[w0]["start"] - wlist[w0 - 1]["end"] < 0.3:
@@ -815,10 +839,7 @@ def cmd_check(a):
     f, _ = load_cards(e)
     n_err = 0
     with editing_json(f, {}) as doc:
-        excluded = []
-        for x in doc.get("excluded") or []:
-            excluded.append({"start": seconds(x.get("start"), "excluded start"), "end": seconds(x.get("end"), "excluded end"),
-                             "why": x.get("why")})
+        excluded = excluded_of(doc, dur)
         length = tuple(float(v) for v in (doc.get("length") or LENGTH))
         cards = doc["clips"]
         gone = [x for x in a.clip or [] if x not in {str(c["id"]) for c in cards}]
@@ -916,8 +937,8 @@ def cmd_sheet(a):
             L.append(f"- ⚠ {x}")
         L.append("")
     if doc.get("excluded"):
-        L += ["## Excluded", ""] + [f"- {tc(seconds(x.get('start')))}–{tc(seconds(x.get('end')))}: {x.get('why', '')}"
-                                    for x in doc["excluded"]] + [""]
+        L += ["## Excluded", ""] + [f"- {tc(x['start'])}–{tc(x['end'])}: {x['why'] or ''}"
+                                    for x in excluded_of(doc, m["source"]["duration"])] + [""]
     out = e / "series.md"
     out.write_text("\n".join(L), encoding="utf-8")
     print(f"{out}: {len(cards)} card(s); show it to the person, then: longform.py mark {e.name} <ids> --as approved")
@@ -925,6 +946,7 @@ def cmd_sheet(a):
 
 def cmd_mark(a):
     e = series_dir(a.edit)
+    dur = manifest(e)["source"]["duration"]
     f, _ = load_cards(e)
     if a.status not in STATUSES:
         sys.exit(f"--as: {', '.join(STATUSES)}")
@@ -940,6 +962,10 @@ def cmd_mark(a):
                 ck = c.get("check") or {}
                 if not ck or ck.get("errors") or not ck.get("key"):
                     refused.append(f"{i}: " + ("not checked yet (longform.py check)" if not ck else "has errors"))
+                    continue
+                banned = excluded_now(c, doc, dur)
+                if banned:
+                    refused.append(f"{i}: {'; '.join(banned)}")
                     continue
                 c["approved_rev"] = ck["key"]
             c["status"] = a.status
@@ -975,7 +1001,7 @@ def slice_doc(parent, t0, t1, lang, ident_, off, frag_name):
         s0, s1 = float(w["start"]), float(w["end"])
         if s0 >= t0 - 0.005 and s1 <= t1 + 0.005:
             words.append({**w, "start": round(max(0.0, s0 - t0), 3), "end": round(min(t1 - t0, s1 - t0), 3)})
-    return {"language_code": lang, "text": " ".join(str(w["text"]).strip() for w in words), "words": words,
+    return {"language_code": lang, "text": said_text(words), "words": words,
             "source": frag_name, "source_identity": ident_, "model": f"{parent.get('model') or 'transcript'} (slice)",
             "timeline": "video", "audio_offset": off,
             "slice_of": {"source": parent.get("source"), "start": round(t0, 3), "end": round(t1, 3)}}
@@ -1069,6 +1095,9 @@ def cmd_extract(a):
             sys.exit(f"card {a.id} was changed after its check: longform.py check {e.name}, then the person approves it again")
         if ck.get("errors"):
             sys.exit(f"card {a.id} has errors (longform.py check): fix them first")
+        banned = excluded_now(card, doc, m["source"]["duration"])
+        if banned:  # named after the check: the clip had the very words the person asked to leave out (review 2026-12-23)
+            sys.exit(f"card {a.id}: {'; '.join(banned)}: change its pieces, then longform.py check {e.name}")
         if card.get("status") != "approved":
             sys.exit(f"card {a.id} is {card.get('status', 'proposed')}: the person approves the list first "
                      f"(longform.py mark {e.name} {a.id} --as approved), or --force")
@@ -1380,7 +1409,7 @@ def cut_points(words, segs, who_of):
         if gap < CAM_GAP - 1e-6:
             continue
         txt = str(a["text"]).strip()
-        punct = 1.5 if SENTENCE_END.search(txt) else 0.5 if re.search(r"[,;:—–-]['\")»”]*$", txt) else 0.0
+        punct = 1.5 if SENTENCE_END.search(txt) else 0.5 if re.search(r"[,;:—–，、；：-]['\")»”]*$", txt) else 0.0
         t = round((a["end"] + b["start"]) / 2, 3)
         out.append({"t": t, "kind": "pause", "score": min(gap, 0.8) * 2 + punct, "seg": seg_at(segs, t), "gap": gap,
                     "after": txt, "change": who_of(a) != who_of(b), "source": False})
@@ -1731,7 +1760,8 @@ def cmd_status(a):
         ck = c.get("check") or {}
         chk = ("not checked" if not ck else "STALE (transcript changed)" if s and not known_rev(ck.get("rev"), s)
                else "STALE (card changed)" if ck.get("asked") not in (None, asked_key(c))
-               else f"{len(ck.get('errors') or [])} errors" if ck.get("errors") else "ok")
+               else f"{len(ck.get('errors') or [])} errors" if ck.get("errors")
+               else "IN AN EXCLUDED STRETCH (change its pieces)" if excluded_now(c, doc, m["source"]["duration"]) else "ok")
         rec = (m.get("clips") or {}).get(str(c["id"]))
         line = f"  {c['id']:<4} {str(c.get('title', ''))[:34]:<34} {c.get('status', 'proposed'):<9} check {chk}"
         if rec:

@@ -5,7 +5,7 @@
 import React from "react";
 import { interpolate } from "remotion";
 import { glue, phraseGap } from "../Phrase";
-import { BigNumber, LABEL_SIZE, TextBlock, bigNumberSize, caretOn, useFontsLoaded, wordTimes } from "./parts";
+import { BigNumber, LABEL_SIZE, Label, TextBlock, bigNumberSize, caretOn, useFontsLoaded, wordTimes } from "./parts";
 import { both, easeOut, exit } from "./tones";
 import type { SceneCtx } from "./types";
 
@@ -76,7 +76,9 @@ export const Hook: React.FC<{ c: SceneCtx }> = ({ c }) => {
   if (variant === "counter" && spec.value) {
     const v = spec.value;
     const p = interpolate(frame, [tl.lead, tl.lead + Math.max(tl.inF, 24)], [0, 1], { ...clamp, easing: easeOut });
-    const numSize = bigNumberSize(v, c.mode === "full" ? 240 : 200, fonts.heading, c.inner.w - (plates ? 0.32 * 200 : 0), ready);
+    // with a label above it the number leaves room for it: number + caption (0.36 of the number per line) in what is left of the zone
+    const most = label ? Math.floor((c.inner.h - labelH - 14) / (1.1 + 0.36 * 1.21 * lines.length)) : Infinity;
+    const numSize = bigNumberSize(v, Math.min(c.mode === "full" ? 240 : 200, most), fonts.heading, c.inner.w - (plates ? 0.32 * 200 : 0), ready);
     const capSize = Math.round(Math.min(72, numSize * 0.36));
     const m = both(frame, tl.lead, end, tone, bt);
     // number → caption gap measured between visible edges: from the digits' baseline (~0.135 of the font size below it in the line) to the top of the caption letters
@@ -86,8 +88,9 @@ export const Hook: React.FC<{ c: SceneCtx }> = ({ c }) => {
     const mt = Math.round(gap - 0.135 * numSize - 0.19 * capSize);
     return (
       <div style={{ opacity: m.opacity, transform: m.transform, transformOrigin: "0% 50%", display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+        {label ? <Label text={label} font={fonts.body} surf={surf} chip={chip} maxWidth={c.inner.w} /> : null}
         <span style={{ display: "inline-block", backgroundColor: plates ? surf.hiBg : undefined, padding: plates ? "0.02em 0.16em 0.04em" : 0,
-          fontSize: numSize, lineHeight: 1 }}>
+          marginTop: label ? 18 : 0, fontSize: numSize, lineHeight: 1 }}>
           <BigNumber v={v} p={p} size={numSize} font={fonts.heading} color={plates ? surf.hiText : surf.accent} sufColor={plates ? surf.hiText : surf.text} />
         </span>
         <div style={{ marginTop: plates ? 0 : mt }}>

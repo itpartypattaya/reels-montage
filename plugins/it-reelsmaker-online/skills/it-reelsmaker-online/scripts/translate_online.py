@@ -19,7 +19,7 @@ A minute of speech is a couple of thousand tokens; the estimate prints the token
 is the provider's rate for that model (its price page): the command does not guess it.
 
 Paid: --yes, or the person's standing choice `translation_provider` in the project defaults or reel.json; otherwise
-only the estimate. No key, no network, a refused request: a warning, exit code 2, and the core way (the agent
+only the estimate and exit code 3. No key, no network, a refused request: a warning, exit code 2, and the core way (the agent
 translates in the session). REELS_OFFLINE=1: no network at all.
 """
 import argparse, json, re, sys
@@ -30,7 +30,7 @@ try:  # the core's modules: subs.py came with the core 1.5.0; without it this wo
     import subs
 except ImportError as exc:
     sys.exit(f"subtitle translation needs it-reelsmaker >= 1.5.0 (update the core plugin): {exc}")
-from reels_online import api_key, standing_choice
+from reels_online import NEEDS_YES, api_key, standing_choice
 from transcribe_online import NoService, post
 
 PROVIDERS = {
@@ -152,12 +152,14 @@ def cmd_run(a):
     f = subs.subs_file(e, a.to)
     cap = subs.load_cap(e)
     doc = load_json(f)
-    if not doc or doc.get("captions") != subs.fingerprint(cap):
-        subs.cmd_phrases(argparse.Namespace(edit=a.edit, lang=a.to))
-        doc = load_json(f)
+    stale = not doc or doc.get("captions") != subs.fingerprint(cap)
+    if stale:  # counted in memory: until the person agrees, the file with the translations made so far is not touched
+        doc = {"phrases": subs.take_translations(subs.phrases_of(cap), (doc or {}).get("phrases", []))}
     todo = [p for p in doc["phrases"] if a.force or not str(p.get("text") or "").strip()]
     if not todo:  # nothing to send; the phrase times may still be new (a re-cut): the core check rebuilds the subtitles
         print(f"{f}: every phrase is translated already (--force to translate all again)")
+        if a.price:
+            return 0
         subs.cmd_apply(argparse.Namespace(edit=a.edit, lang=a.to))
         return 0
     system, user = brief(a.to, cap.get("language") or "", brand, todo if not a.force else doc["phrases"])
@@ -170,7 +172,11 @@ def cmd_run(a):
                       and standing_choice(prov, "translation_provider"))):
         print(f"paid: run again with --yes after the person agrees, or set translation_provider={provider} in the "
               f"project defaults")
-        return 0
+        return NEEDS_YES
+    if stale:
+        subs.cmd_phrases(argparse.Namespace(edit=a.edit, lang=a.to))
+        doc = load_json(f)
+        todo = [p for p in doc["phrases"] if a.force or not str(p.get("text") or "").strip()]
     key = api_key(PROVIDERS[provider]["key"])
     try:
         if not key:

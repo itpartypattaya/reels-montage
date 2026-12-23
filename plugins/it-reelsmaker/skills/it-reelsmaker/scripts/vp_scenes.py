@@ -4,12 +4,12 @@ of its own: the other scripts take these names from visual_plan."""
 import filecmp, json, math, re, sys, unicodedata
 from pathlib import Path
 
-from reels_common import (FRAMED_HOOK_MIN, MEME_SIZES, SUB_BLOCK_H, SUB_TOP_KIT, copy_over, edit_dir, framed_area,
-                          framed_at, inside, load_json, media_kind, numbers, probe, ui_zone, voice_mode, warn, HEIF_EXT, UnreadablePhoto,
-                          photo_file)
+from reels_common import (FRAMED_HOOK_MIN, GIF_EXT, IMAGE_EXT, MEME_SIZES, SUB_BLOCK_H, SUB_TOP_KIT, copy_over, edit_dir, framed_area,
+                          framed_at, free_name, inside, load_json, media_kind, numbers, probe, run, ui_zone, voice_mode, warn, HEIF_EXT,
+                          UnreadablePhoto, photo_file)
 from vp_core import (HEADROOM_BAND, HEADROOM_MIN, SCENE_MODES, STATUSES, TRANSITIONS, WINDOW_DEFAULT, WINDOW_SLOTS,
                      current_settings, editing_plan, find_spoken, fmt_t, format_label, is_inside, item_time, jround, meets,
-                     near_match, no_footage, norm_words, overlap, plan_duration, read_need, resolve_at, shape_error, word_pin, SHAPES)
+                     near_match, no_footage, norm_words, overlap, plain_texts, plan_duration, read_need, resolve_at, shape_error, word_pin, SHAPES)
 from vp_camera import (camera_at, camera_view, plan_camera)
 from pic_track import on_graphic, over_speaker, pic_shots, purposes
 from vp_script import ENDING_ROLES
@@ -466,6 +466,7 @@ def add_scene(a):
               "sound": a.sound, "hide_subtitles": bool(a.hide_subtitles) or (voice_mode(s) != "off_camera" and (
                   mode in ("split", "panel", "window", "full") or a.type in ("slogan", "hook", "quote", "list"))),
               "status": "planned", "fallback": "main footage"}
+        plain_texts(sc, "add")
         if a.type == "cover" and a.frame_at is not None:
             sc["frame_at"] = round(a.frame_at, 3)  # the video second under the cover (the cover composition, stage -> cover.frameAt)
         if a.cam:
@@ -536,6 +537,25 @@ def scenes_only_cover(plan, s, doc):
     cov = union([(x["start"], x["start"] + x["dur"]) for x in tl])
     vis = union([(a / fps, b / fps) for _, a, b in text_frames(tl, s, tones, fps, True) if b > a])
     return cov, vis
+
+
+def media_issue(f, kind, dur):
+    """Why the kit cannot show this file in a scene of dur seconds, or None. Found at the render before, 8-10 minutes later."""
+    ext = f.suffix.lower()
+    is_ = "video" if media_kind(f) == "video" else "image" if ext in IMAGE_EXT | GIF_EXT | {".svg"} else None
+    if not is_:
+        return f"{ext or 'a file with no extension'} is no picture or video the kit shows (PNG, JPG, WebP, GIF, SVG; MP4, MOV, WebM)"
+    if kind and kind != is_:
+        return f"kind {kind}, but the file is {'a video' if is_ == 'video' else 'a picture'}"
+    if ext == ".svg":
+        return None if f.stat().st_size else "the file is empty"
+    r = run(["ffmpeg", "-v", "error", "-i", f, "-map", "0:v:0", "-frames:v", "1", "-f", "framecrc", "-"], check=False)
+    if not any(x and not x.startswith("#") for x in r.stdout.splitlines()):
+        return "the file does not open: it is damaged, or not what its name says"
+    have = probe(f)["dur"] if is_ == "video" else None
+    if have and isinstance(dur, (int, float)) and have + 0.05 < dur:
+        return f"the recording is {have:.2f} s, the scene {dur} s: a shorter scene, or a longer recording"
+    return None
 
 
 def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail=0.0):
@@ -633,7 +653,7 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
             if not isinstance(it, dict):
                 E(sc, f"item {k + 1}: not an object")
                 continue
-            if typ != "contrast" and not str(it.get("text", "")).strip():  # for contrast an item is only the time of the second line
+            if typ != "contrast" and not (it.get("text") or "").strip():  # for contrast an item is only the time of the second line
                 E(sc, f"item {k + 1}: no text")
                 continue
             try:
@@ -655,6 +675,13 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
             E(sc, f"{len(items)} items: a funnel reads with at most 6 bars (their captions get too small); cut it or split it into two scenes")
         elif typ == "list" and len(items) > 5:
             W(sc, f"{len(items)} items: 3-5 work better in a list")
+        if items and (typ in ("hook", "quote", "slogan", "stat", "ui", "cta")
+                      or typ == "word" and sc.get("variant") not in ("funnel", "timeline")):
+            E(sc, f"items: the kit draws none in {typ}{' ' + sc['variant'] if sc.get('variant') else ''}, and the plan shows them for approval: "
+                  f"put the words into text.lines, or make it a list")
+        if typ == "chat" and (len(lines) > 2 or str(text.get("label") or "").strip()):
+            E(sc, "chat: the kit draws text.lines = [name, status] over the messages, no third line and no label: drop them, or make "
+                  "the words a message (items)")
         media = sc.get("media") or {}
         if "media" in spec["need"] and not media.get("file"):
             E(sc, "no media.file: a screenshot or a screen recording")
@@ -664,6 +691,8 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
                 E(sc, f"media {media['file']} is outside the video folder: put it in {e.name}/inserts/ (add --media copies it for you)")
             elif not mf.exists():
                 E(sc, f"media file {media['file']} not found")
+            elif why := media_issue(mf, media.get("kind"), sc.get("dur")):
+                E(sc, f"media {media['file']}: {why}")
         if typ == "word" and not media.get("file") and not sc.get("variant"):
             E(sc, f"word: media or a variant is needed ({', '.join(variants)})")
         inter = sc.get("interaction") or {}
@@ -1088,10 +1117,7 @@ def public_copy(e, src, pub, taken, id_):
     scenes showed it: review 2026-12-19). taken: {name there: source} of this stage. Only a file of this video: a plan
     that came from somewhere else could name any file of the computer, and public/ is what gets published."""
     inside(e, src, f"{id_}: the file")
-    name = src.name
-    if taken.setdefault(name.lower(), src.resolve()) != src.resolve():
-        name = f"{id_}-{src.name}"
-        taken[name.lower()] = src.resolve()
+    name = free_name(taken, src, lambda n: f"{id_}-{src.name}" if n == 1 else f"{id_}-{n}-{src.name}")
     pub.mkdir(parents=True, exist_ok=True)
     copy_over(src, pub / name)
     return name

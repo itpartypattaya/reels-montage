@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import ADDON, ffmpeg, make_video, needs_ffmpeg, run_script, write_json
+from conftest import ADDON, ffmpeg, generate, make_video, needs_ffmpeg, run_script, write_json
 import cut
 import reels_common as common
 
@@ -351,7 +351,7 @@ def test_submitting_state_refuses_second_run(generation, tmp_path, monkeypatch, 
     monkeypatch.setattr(generation, "plan_of", lambda e: (plan, ({}, None, None, None, None)))
     monkeypatch.setattr(generation, "effective", lambda s: ({"generate_now": True}, {}))
     monkeypatch.setattr(generation, "fal_submit", lambda *a: pytest.fail("second paid submit"))
-    generation.cmd_run(SimpleNamespace(edit="4821", yes=True))
+    generate(generation)
     assert "Check the provider dashboard" in capsys.readouterr().out
     write_json(tmp_path / "visual_plan.json", plan)
     assert generation.reserve_submit(tmp_path, copy.deepcopy(i)) is None
@@ -374,7 +374,7 @@ def test_resume_refuses_other_provider_before_key(generation, tmp_path, monkeypa
     monkeypatch.setattr(generation, "plan_of", lambda e: ({"inserts": [i]}, ({}, None, None, None, None)))
     monkeypatch.setattr(generation, "effective", lambda s: ({"generate_now": True}, {}))
     monkeypatch.setattr(generation, "api_key", lambda k: pytest.fail("read unrelated key"))
-    generation.cmd_run(SimpleNamespace(edit="4821", yes=True))
+    generate(generation)
 
 
 def test_new_job_does_not_reuse_old_raw(generation, tmp_path, monkeypatch):
@@ -412,9 +412,9 @@ def test_lost_submit_response_is_unknown_and_never_resubmits(generation, tmp_pat
         assert job["state"] == "submitting"  # durable before the external call
         raise TimeoutError("lost response")
     monkeypatch.setattr(generation, "fal_submit", submit)
-    generation.cmd_run(SimpleNamespace(edit="4821", yes=True))
+    generate(generation)
     assert common.load_json(path)["inserts"][0]["gen"]["job"]["state"] == "unknown"
-    generation.cmd_run(SimpleNamespace(edit="4821", yes=True))
+    generate(generation)
     assert len(calls) == 1
 
 
@@ -435,10 +435,10 @@ def test_rejected_submit_releases_reservation(generation, tmp_path, monkeypatch)
         calls.append(args)
         raise urllib.error.HTTPError("https://queue.fal.run/x", 401, "Unauthorized", {}, None)
     monkeypatch.setattr(generation, "fal_submit", submit)
-    generation.cmd_run(SimpleNamespace(edit="4821", yes=True))
+    generate(generation)
     saved = common.load_json(path)["inserts"][0]
     assert "job" not in saved["gen"] and "nothing was charged" in saved["fallback"]
-    generation.cmd_run(SimpleNamespace(edit="4821", yes=True))
+    generate(generation)
     assert len(calls) == 2  # a definite rejection may be retried
 
 

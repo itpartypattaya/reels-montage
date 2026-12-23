@@ -30,8 +30,8 @@ import http.client, urllib.error, uuid, wave
 from pathlib import Path
 
 try:  # the core's scripts folder is on sys.path when this runs through the core's addon.py
-    from reels_common import (edit_dir, editing_json, effective, load_config, load_json, locked, project_root, rel, run,
-                              safe_slug, save_json, utf8_stdio, warn)
+    from reels_common import (edit_dir, editing_json, effective, load_config, load_json, locked, project_root, publish, rel,
+                              run, safe_slug, save_json, utf8_stdio, warn)
 except ImportError as exc:  # no core on the path at all, or an older core without one of these names
     sys.exit("run this through the core: python <it-reelsmaker scripts>/addon.py voice <command> ..."
              if isinstance(exc, ModuleNotFoundError) else
@@ -395,7 +395,7 @@ def cmd_clone(a):
           "BEFORE uploading. The person confirms the recording is only their own voice.")
     if not a.yes:
         print("This needs the person's explicit “yes”; then repeat with --yes")
-        return
+        return ro.NEEDS_YES
     key = need_key()
     # the MP3 copies of the person's voice: in the system's temporary folder, never the project (it may be synced or
     # committed, and a run stopped half way would leave them there)
@@ -457,7 +457,7 @@ def cmd_forget(a):
         if not a.yes:
             print(f"ready to delete the voice {rec['voice_id']} from ElevenLabs (cannot be undone). This needs the "
                   f"person's explicit “yes”; then repeat with --yes")
-            return
+            return ro.NEEDS_YES
         key = need_key()
         try:
             api("DELETE", f"/v1/voices/{rec['voice_id']}", key, timeout=30)
@@ -1025,12 +1025,13 @@ def cmd_run(a):
         print("✗ " + blocked_message(b, gen["attempts"][b["fingerprint"]]))
     if blocked:
         sys.exit(2)
+    not_ours(e, gen)  # before any money: the build would stop on it
     if not buy:
         return build(e, req)
     if not a.yes:
         print(f"ready to voice {len(buy)} block(s), at most {total} credits (plan {pid}). This needs the person's "
               f"explicit “yes” to that price; then: voice run edit/<id> --yes --plan {pid}")
-        return
+        return ro.NEEDS_YES
     eff, why = effective(req["settings"])
     if not eff.get("generate_voice_now"):
         sys.exit(f"not started: generate_voice_now is off ({why.get('generate_voice_now')}); the person turns it on: "
@@ -1258,8 +1259,30 @@ def pause_after(b):
     return PAUSE_SENTENCE if SENTENCE_END.search(b["text"]) else PAUSE_PHRASE
 
 
+def not_ours(e, gen):
+    """The build writes generated/narration.wav, transcripts/narration.json and the source "narration" of cut.json. Another
+    narration under that name (the person's own recording, its words corrected by hand) stops it: the words and the cut of that
+    recording were replaced without a word (review 2026-12-23)."""
+    project, narration = project_root(), e / "generated" / "narration.wav"
+    transcript = e / "transcripts" / "narration.json"
+    doc = load_json(transcript)
+    synthetic = str((doc or {}).get("model") or "").startswith("elevenlabs:")
+    found = [rel(transcript, project)] if doc is not None and not synthetic else []
+    if narration.is_file() and not synthetic and not gen.get("build"):
+        found.append(rel(narration, project))
+    src = ((load_json(e / "cut.json") or {}).get("sources") or {}).get("narration")
+    file = src.get("file") if isinstance(src, dict) else src
+    if file and narration.resolve() not in [(base / str(file)).resolve() for base in (project, e)]:
+        found.append(f'the source "narration" of cut.json ({file})')
+    if found:
+        sys.exit(f"not built: another narration has this name: {', '.join(found)}. The voice's narration would replace it. Give "
+                 f"the other one a name of its own (its file, its transcript, the source and its ranges in cut.json), or remove it "
+                 f"when it is not needed, then run this again. Nothing was sent or changed")
+
+
 def build(e, req):
     gen = gen_of(e)
+    not_ours(e, gen)
     parts, missing = [], []
     for b in req["blocks"]:
         at = gen["attempts"].get(b["fingerprint"]) or {}
@@ -1289,6 +1312,10 @@ def build(e, req):
                        "at": round(start / SR, 4), "pause_after": round(gap / SR, 4), "timing": at.get("timing")})
     dur = len(out) / SR
     narration = e / "generated" / "narration.wav"
+    text = " ".join(b["text"] for b, _ in parts)
+    check_words(words, text, dur, "the narration")
+    timing = "alignment" if all(at.get("timing") != "asr" for _, at in parts) else "alignment+asr"
+    transcript = e / "transcripts" / "narration.json"
     with locked(narration):
         tmp = narration.with_name(f".narration.{os.getpid()}.{uuid.uuid4().hex[:8]}.wav")
         try:
@@ -1300,23 +1327,18 @@ def build(e, req):
                 w.setsampwidth(2)
                 w.setframerate(SR)
                 w.writeframes(data.tobytes())
-            os.replace(tmp, narration)
+            st = tmp.stat()  # the size and the time go with the file to its place
+            tr = {"language_code": req.get("language"), "text": text, "words": words, "source": narration.name,
+                  "source_identity": {"path": str(narration.resolve()), "size": st.st_size, "mtime_ns": st.st_mtime_ns},
+                  "model": f"elevenlabs:{req['model']}:{timing}", "voice": req["voice"]}
+            import transcribe as core_tr
+            problems = [p for p in core_tr.check_doc(tr) if not p.startswith("note:")]
+            if problems:
+                sys.exit("the narration's transcript fails the core check: " + "; ".join(problems))
+            publish([(transcript, tr)], tmp, narration)  # both or none: new sound never stands beside the old words
         finally:
             if tmp.exists():
                 tmp.unlink()
-    text = " ".join(b["text"] for b, _ in parts)
-    check_words(words, text, dur, "the narration")
-    st = narration.stat()
-    timing = "alignment" if all(at.get("timing") != "asr" for _, at in parts) else "alignment+asr"
-    tr = {"language_code": req.get("language"), "text": text, "words": words, "source": narration.name,
-          "source_identity": {"path": str(narration.resolve()), "size": st.st_size, "mtime_ns": st.st_mtime_ns},
-          "model": f"elevenlabs:{req['model']}:{timing}", "voice": req["voice"]}
-    import transcribe as core_tr
-    problems = [p for p in core_tr.check_doc(tr) if not p.startswith("note:")]
-    if problems:
-        sys.exit("the narration's transcript fails the core check: " + "; ".join(problems))
-    transcript = e / "transcripts" / "narration.json"
-    save_json(transcript, tr)
     contract(e, narration, transcript, dur, gen.get("build") or {}, layout)
     with editing_json(e / GEN, {}) as g:
         for b, _ in parts:
@@ -1347,8 +1369,9 @@ def contract(e, narration, transcript, dur, before_build, layout):
         sources["narration"] = {"file": rel(narration, project), "transcript": rel(transcript, project), "speed": 1.0}
         others = [r for r in ranges if (r.get("source") or "") != "narration"]
         was = before_build.get("duration")
-        whole = len(ranges) == 1 and ranges[0] == {"source": "narration", "start": 0.0, "end": round(was or 0, 3),
-                                                   "beat": "narration"}
+        # within a millisecond: the length was kept with four digits, the range's end with three (review 2026-12-23)
+        whole = (len(ranges) == 1 and {**ranges[0], "end": 0} == {"source": "narration", "start": 0.0, "end": 0, "beat": "narration"}
+                 and isinstance(ranges[0].get("end"), (int, float)) and abs(ranges[0]["end"] - (was or 0)) < 0.0015)
         if ranges and not others and not whole:
             if before_build.get("blocks") != layout:
                 warn(f"the narration changed ({was if was is not None else '?'} → {dur:.2f} s), and cut.json has ranges edited "

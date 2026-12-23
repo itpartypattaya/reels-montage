@@ -2,6 +2,52 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.48.0
+
+Fixes from the second part of the review of 2026-12-23: the cut, the sound, the text, the plan, the brand and the render. After the update run
+`kit.py update` in your Remotion project (kit 1.27.0: the subtitles and the counter hook changed).
+
+**What may stop you now, where it was silent before:** a card of a long recording inside a stretch you excluded after its check is not
+approved or extracted; `master_audio.py` checks music made in code against its `beats.json` also without `--edit`. In the plan's check:
+a chat scene with a label or a third line, items in a scene that draws none, a screen recording shorter than its scene or a picture that does
+not open, a mascot whose component was drawn again without `brand.py stage`. `brand.py stage` refuses a logo or a font from outside the brand
+and the project; `patch_render.py` refuses props older than the plan, as `kit.py render` does (`--stale-props` for both); `keep-clear`
+refuses a zone that ends before it starts or lies outside the frame.
+
+- **What you asked to leave out stays out.** A stretch added to `excluded` after a card was approved did not reach the clip's check: the
+  words were in the video. A stretch may have no end (to the end of the recording) or no start.
+- **Chinese, Japanese, Thai and other languages without spaces.** Subtitles on the video and in the `.srt` had a space between every
+  two characters or so; now they read as the language is written, a full-width 。？！ ends a phrase, a line said twice is found, and a
+  card of a long recording finds its words. Cut the video again (`cut.py`) for new subtitles.
+- **Speech up to the very end of a recording.** The build stopped after all the encoding because the picture was a frame shorter than the
+  sound. Now the piece ends at the last frame, and `--dry-run` says so.
+- **Two builds of one video at once** wait for each other instead of mixing their pieces.
+- **A mono sound** is mastered as loud as a stereo one: it came out up to 2 dB quieter and could fail its own check.
+- **Music made in code** keeps its own start and end when the master is made without `--edit`; a button in the last two seconds fades with
+  the video instead of breaking off.
+- **A series preset** no longer carries a “yes” to a paid or cloud service from one video to the next. In a video made from an older preset
+  look at `reelcfg.py show`. For every video: `reelcfg.py defaults --set …`.
+- **Clear messages.** A mistake in a JSON file is named with the file and the line; so are a range that is no object, wrong `--spans` and a
+  scene sound without its second. `check.py` says how many checks were not made. `level.py --check` measures a narration too.
+- **A project folder with `&`, `%`, `^` or brackets in its name** (`R&D`) renders on Windows: the path broke off at the sign, and the rest of
+  it was run as another command.
+- **A project from another person.** The component's name in its plan and the files its brand names are checked before anything is written,
+  copied into `public/` or run.
+- **A font or a style the kit does not have** is named when you make the brand, stage it and check the plan. The video came out in Inter or in
+  Marker, and only the render's log said so.
+- **What you approved is what is drawn.** The label of a counter hook is in the video; a year in a list (`2019`) no longer breaks the render;
+  a third file with the same name no longer takes the place of the second.
+- **A mascot drawn again** with another size is staged again first: the plan counted with the old figure, and the new one could stand on the
+  subtitles.
+- **An old result is not taken for the new one.** A render cut off half way no longer leaves the video before it recorded as good; a rough cut
+  of the same size in bytes asks for a new stage; the storyboard warns when its props are older than the plan.
+- **The file you had stays** when a meme or `poster.py bake` fails on the way.
+- **`codescene.py render` with a mistyped id** changes nothing (it took a ready insert or a scene out of the video), and `scaffold` finds its
+  place in a `registry.ts` that a formatter has rewritten, or says that it cannot.
+- **Messages instead of a crash:** `#FFF` in `brand.py change`, a mistake in `camera.json`, a stage without a brand, a wrong `--speed`, `--focus`
+  or mascot `--scale`, a field missing in `rig.json`, an insert renamed by hand. A scan of one clip keeps the hints about the others.
+- **The LUT recipe in the instructions** gave 30 % of the LUT instead of 70 %; the cuts made by `cut.py` were right.
+
 ## 1.47.1
 
 What 1.47.0 left open. Nothing needs a change in your files.

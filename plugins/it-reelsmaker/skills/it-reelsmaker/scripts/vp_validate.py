@@ -4,7 +4,7 @@ import re, sys
 
 from reels_common import (CORNER_BOX, FRAMED_LABEL_UP, SUB_BLOCK_H, budget, edit_dir, effective, forbidden_hits,
                           framed_at, framed_issues, framed_source, load_json, locked, online, probe, project_root,
-                          save_json, voice_mode)
+                          remotion_home, save_json, voice_mode)
 from vp_core import (CTA_RE, GEN_FIELDS, KINDS, SOURCES, STATUSES, TRANSITIONS, WINDOW_DEFAULT, build_plan,
                      current_settings, cut_id, editing_plan, end_now, end_tail, ensure_plan, fmt_t, follow_word, format_label,
                      load_plan, meets, no_footage, norm_words, plan_duration, plan_path, resolve_at, snapshot, word_pin)
@@ -389,6 +389,8 @@ def cmd_validate(a, quiet=False):
     # settings are the current ones from reel.json (reelcfg.py save), not the plan's snapshot; the snapshot is refreshed
     with locked(plan_path(e)):
         plan = load_plan(e)
+        if plan != load_json(plan_path(e)):  # a number put for a text (load_plan): the file says what is drawn, and the stage marks it
+            save_json(plan_path(e), plan)
         s, prov, doc, bdir, brand = current_settings(e, plan)
         eff, why = effective(s)
         if not plan.get("duration"):
@@ -740,6 +742,8 @@ def cmd_validate(a, quiet=False):
                 if not quiet:
                     print(f"{x['id']}: {x['status']} -> {moves[x['id']]}")
                 x["status"] = moves[x["id"]]
+    warns += [f"{x['id']}: pending, and nothing makes a {x['kind']} ready but the check itself: it is not in the video. Set its status to "
+              f"planned in the plan" for x in drawn if x["status"] == "pending"]
     if motions:  # the picture under the dots, measured now: kept while the anchor, the time and final.mp4 stay
         with editing_plan(e) as p2:
             for x in p2["inserts"]:
@@ -748,8 +752,11 @@ def cmd_validate(a, quiet=False):
                     x["motion"] = m
     from pic_track import pic_shots, slideshow_issues  # photos in a row that read as a slideshow
     warns += slideshow_issues(pic_shots(load_json(e / "captions.json", {})))
+    if brand:
+        from brand import kit_gaps
+        warns += kit_gaps(brand, s.get("style"))
     from mascot_plan import issues as mascot_issues  # the brand mascot (references/mascot.md)
-    me, mw = mascot_issues(e, plan, s, doc, brand, bdir, (doc.get("scenes") or {}).get("fps", 30))
+    me, mw = mascot_issues(e, plan, s, doc, brand, bdir, (doc.get("scenes") or {}).get("fps", 30), remotion_home(getattr(a, "remotion", None)))
     errs += me
     warns += mw
     if not only:  # picture defects (defects.py): covered, accepted, or a warning

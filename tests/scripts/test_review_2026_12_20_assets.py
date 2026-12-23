@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import ADDON, ffmpeg, make_video, needs_ffmpeg, needs_pillow, probe_streams, run_script, write_json
+from conftest import ADDON, ffmpeg, generate, make_video, needs_ffmpeg, needs_pillow, probe_streams, run_script, write_json
 from test_codescene import generated_plan
 from test_plan import load_plan, plan_project
 
@@ -53,7 +53,7 @@ def test_a_declined_insert_is_not_paid_for(project, monkeypatch, capsys):
     change_insert(e, code_id, gen={"engine": "model"})  # the other one is still wanted: the run has work to do
     change_insert(e, model_id, status="skipped", fallback="not needed", gen={**insert(e, model_id)["gen"], "engine": "model"})
     monkeypatch.setattr(genfootage, "gen_inserts", lambda plan: [i for i in plan["inserts"] if i.get("source") == "generated"])  # an older core
-    genfootage.cmd_run(SimpleNamespace(edit="edit/4821", yes=True))
+    generate(genfootage)
     assert insert(e, model_id)["status"] == "skipped" and insert(e, code_id)["status"] == "pending"
 
 

@@ -112,6 +112,32 @@ def plan_path(e):
     return e / "visual_plan.json"
 
 
+# gen.remotion.component: a file name, a name in TypeScript code and an argument of the render; a plan may come from another person
+COMPONENT = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}")
+
+
+def plain_texts(i, where):
+    """The texts the kit draws, as text: a number ([{"text": 2019}], a year) becomes "2019" here, once for every command, and
+    anything else that is no text stops with the field's name. The check took both, and the render broke on them (review 2026-12-23)."""
+    def text(v, field):
+        if v is None or isinstance(v, str):
+            return v
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return str(v)
+        sys.exit(f"{where}: {i.get('id') or 'the scene'}: {field} is a text, not {str(v)[:60]!r}")
+    t = i.get("text") or {}
+    lines = t.get("lines")
+    if lines is not None:
+        if not isinstance(lines, list) or None in lines:
+            sys.exit(f"{where}: {i.get('id') or 'the scene'}: text.lines is a list of texts, not {str(lines)[:60]!r}")
+        t["lines"] = [text(x, f"text.lines[{n}]") for n, x in enumerate(lines)]
+    held = [(t, k, f"text.{k}") for k in ("accent", "label")] + [(i.get("interaction") or {}, "text", "interaction.text")]
+    held += [(x, "text", f"items[{n}].text") for n, x in enumerate(i.get("items") or []) if isinstance(x, dict)]
+    for d, k, field in held:
+        if k in d:
+            d[k] = text(d[k], field)
+
+
 def load_plan(e):
     p = load_json(plan_path(e))
     if p is None:
@@ -122,6 +148,12 @@ def load_plan(e):
         for k, t in SHAPES.items() if i.get("kind") in ("scene", "callout") else ():
             if i.get(k) is not None and not isinstance(i[k], t):
                 sys.exit(f"{plan_path(e)}: {i['id']}: {shape_error(k, i[k])}")
+        if i.get("kind") in ("scene", "callout"):
+            plain_texts(i, plan_path(e))
+        gen = i.get("gen") if isinstance(i.get("gen"), dict) else {}
+        comp = gen["remotion"].get("component") if isinstance(gen.get("remotion"), dict) else None
+        if comp is not None and not (isinstance(comp, str) and COMPONENT.fullmatch(comp)):
+            sys.exit(f"{plan_path(e)}: {i['id']}: gen.remotion.component {str(comp)[:60]!r}: Latin letters, digits and _ only")
     return p
 
 

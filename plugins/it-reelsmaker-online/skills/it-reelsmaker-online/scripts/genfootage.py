@@ -2,7 +2,8 @@
 """Model engine for generated B-roll: a video model through an API (photorealism: people, places, real objects).
 
 Part of the it-reelsmaker-online add-on. Default: fal.ai + Veo 3.1 Fast. Paid: a run starts only with
-generate_now=true, the FAL_KEY key and the person's approval (“yes”) of the price (`run --yes`). Without that the
+generate_now=true, the FAL_KEY key and the person's approval (“yes”) of the price (`run --yes --plan <id>`: the id
+stands for the very clips, prompts, lengths and price shown; anything changed since needs a new “yes”). Without that the
 prompt is ready in generated/prompts.md and the edit goes on without the insert (fallback: the main footage).
 Code scenes (engine "code"), scaffold, render and picking up finished clips (`ingest`, also clips made by hand in any
 service) are in the core: codescene.py.
@@ -10,7 +11,8 @@ service) are in the core: codescene.py.
 Run through the core (the add-on must be linked to the project, see reels_online.py link):
     python <core scripts>/addon.py gen manifest edit/<id>         # generated/prompts.json + prompts.md for engine "model"
     python <core scripts>/addon.py gen validate edit/<id>         # prompt fields, text in the frame, forbidden imagery, faces
-    python <core scripts>/addon.py gen run      edit/<id> [--yes] # send to the model (only with a key and the person's "yes")
+    python <core scripts>/addon.py gen run      edit/<id>         # the price and the plan id; nothing is sent
+    python <core scripts>/addon.py gen run      edit/<id> --yes --plan <plan id>   # paid: after the "yes" to that plan
 
 Prompt fields (insert.gen in visual_plan.json, in English: models understand it better):
   engine (code|model), subject, action, camera, composition, lighting, mood, start, end, [setting], [style], [seconds], [use_from]
@@ -25,7 +27,7 @@ except ImportError as exc:  # no core on the path at all, or an older core witho
     sys.exit("run this through the core: python <it-reelsmaker scripts>/addon.py gen <command> ..."
              if isinstance(exc, ModuleNotFoundError) else
              f"generation needs a newer it-reelsmaker core: update the core plugin ({exc})")
-from reels_online import GEN_KEYS, api_key, color_name, download, err_text, offline, open_url, read_json_response
+from reels_online import GEN_KEYS, NEEDS_YES, api_key, color_name, download, err_text, offline, open_url, read_json_response
 
 # Models through fal.ai (queue: submit -> status_url -> response_url -> video.url). Prices without audio, per second,
 # checked on 2026-10-01; check the text-to-video endpoints on the model's page before the first run.
@@ -130,7 +132,7 @@ def cmd_manifest(a):
             md += ["```text", prompt, "```", ""]
         cost = f"≈ ${item['est_cost_usd']}" if item["est_cost_usd"] is not None else "price unknown"
         md += [f"Negative: `{item['negative']}`  ", f"Model: {model} via {item['provider']}, {cost}. "
-               + ("Can run (`run --yes` after the person's “yes”)." if item["can_run_now"]
+               + ("Can run (`run` names the price and the plan id, `run --yes --plan <id>` after the person's “yes”)." if item["can_run_now"]
                   else f"Not runnable now: {item['why_not_now']}."), ""]
         md += md_tail(errs, warns)
     out = e / "generated"
@@ -242,12 +244,17 @@ def is_video(f):
                check=False).returncode == 0
 
 
+def raw_clip(e, i):
+    """Where the clip of the insert's paid job is kept: its name holds the job, so an older clip never passes for it."""
+    tag = hashlib.sha256(str(i["gen"]["job"]["request_id"]).encode()).hexdigest()
+    return e / "generated" / f"{safe_slug(i['id'], 'insert id')}-{tag}.mp4"
+
+
 def finish_job(e, i, key):
     """Wait for a paid job, download and prepare the clip. A network error or a timeout keeps the job in the plan."""
     g = i["gen"]
     job = g["job"]
-    request_tag = hashlib.sha256(str(job["request_id"]).encode()).hexdigest()
-    raw = e / "generated" / f"{safe_slug(i['id'], 'insert id')}-{request_tag}.mp4"
+    raw = raw_clip(e, i)
     try:
         if raw.exists() and not is_video(raw):
             raw.unlink()  # a bad download kept from before: the paid job still has the clip
@@ -267,7 +274,7 @@ def finish_job(e, i, key):
         g["job_failed"] = {**job, "error": err_text(ex, 120)}
         g.pop("job", None)
         i["status"], i["fallback"] = "pending", (f"the fal job gave no clip ({err_text(ex, 80)}); a new generation: "
-                                                 f"run --yes (paid again); main footage for now")
+                                                 f"gen run names its price (paid again); main footage for now")
         warn(f"{i['id']}: {i['fallback']}")
     except Exception as ex:
         i["status"], i["fallback"] = "pending", (f"fal job {job['request_id']} is saved, no result yet "
@@ -282,8 +289,9 @@ def uncertain_message(i):
             "by hand only after confirming no paid request was accepted.")
 
 
-def reserve_submit(e, i):
-    """Persist a reservation before spending money; re-read the insert under the plan lock."""
+def reserve_submit(e, i, unchanged=lambda current: True):
+    """Persist a reservation before spending money; re-read the insert under the plan lock. unchanged(insert): is it still
+    the order the person said yes to?"""
     owner = f"{os.getpid()}/{uuid.uuid4().hex}"
     with editing_json(e / "visual_plan.json") as plan:
         current = next(x for x in plan["inserts"] if x["id"] == i["id"])
@@ -292,9 +300,24 @@ def reserve_submit(e, i):
             print(uncertain_message(current) if (g.get("job") or {}).get("state") in ("submitting", "unknown")
                   else f"{i['id']}: another session already reserved or completed this insert; run again to resume")
             return None
+        if current.get("status") == "skipped" or not unchanged(current):  # while the clips before it were being made
+            warn(f"{i['id']}: {'declined' if current.get('status') == 'skipped' else 'changed'} since the price was "
+                 f"shown: not sent, nothing was charged" + ("" if current.get("status") == "skipped" else
+                                                             "; run again for the new price"))
+            return None
         g["job"] = {"state": "submitting", "owner": owner, "at": time.time()}
         i["gen"]["job"] = dict(g["job"])
     return owner
+
+
+def closed_message(e, i):
+    """The insert waits, its paid job is over: said aloud, or a run that sends nothing says nothing either."""
+    job = i["gen"]["job"]
+    clip = raw_clip(e, i)
+    return (f"{i['id']}: this clip is already paid for (job {job['request_id']}) and is not ordered again. "
+            + (f"To use it again (free): copy {clip} to {clip.with_name(i['id'] + '.mp4')} and run codescene.py ingest. "
+               if clip.is_file() else f"Its file {clip.name} is no longer in {clip.parent}. ")
+            + "For a new, paid clip: delete gen.job from this insert in visual_plan.json and run again")
 
 
 def record_submit(e, i, owner, job):
@@ -309,6 +332,24 @@ def record_submit(e, i, owner, job):
             g["seconds"] = i["gen"]["seconds"]
         current["status"] = "pending"
         i["gen"]["job"] = dict(job)
+
+
+def order_of(i, spec, brand):
+    """What is sent for this insert and what it costs: the same insert gives the same order, so the person's yes is
+    compared with it."""
+    g = i.get("gen") or {}
+    sec = int(num(g.get("seconds"), 6) or 6)
+    payload = {"prompt": build_prompt(g, sec, brand), "aspect_ratio": "9:16", "duration": spec["duration"](sec),
+               "generate_audio": False}
+    if spec.get("neg"):
+        payload["negative_prompt"] = negative(brand)
+    if g.get("seed") is not None:
+        payload["seed"] = g["seed"]
+    endpoint = spec["endpoint"]
+    if g.get("image_url"):
+        payload[spec["image_key"]] = g["image_url"]
+        endpoint = spec["i2v"]
+    return {"insert": i["id"], "endpoint": endpoint, "payload": payload, "seconds": sec, "usd": round(spec["usd_s"] * sec, 2)}
 
 
 def rejected(ex):
@@ -356,6 +397,9 @@ def cmd_run(a):
     for i in blocked:
         print(uncertain_message(i))
     todo = [i for i in todo if i not in blocked]
+    for i in todo:
+        if ((i.get("gen") or {}).get("job") or {}).get("status") == "DONE":
+            print(closed_message(e, i))
     # 1) jobs already paid for: resume them (no "yes" on the price needed: no new money is spent)
     resume = [i for i in todo if ((i.get("gen") or {}).get("job") or {}).get("request_id")
               and i["gen"]["job"].get("status") != "DONE"]
@@ -405,32 +449,30 @@ def cmd_run(a):
         ok.append(i)
     if not ok:
         return
-    total = sum(spec["usd_s"] * i["gen"]["seconds"] for i in ok)
-    if not a.yes:
-        print(f"ready to run {len(ok)} clip(s) with {model}, ≈ ${total:.2f}. This needs the person's explicit “yes”; "
-              f"then repeat with --yes")
-        return
+    orders = [order_of(i, spec, brand) for i in ok]
+    pid = hashlib.sha256(json.dumps(orders, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    if not a.yes or a.plan != pid:
+        for o in orders:
+            print(f"  {o['insert']}: {o['seconds']} s, ≈ ${o['usd']:.2f}")
+        print(f"ready to run {len(ok)} clip(s) with {model}, ≈ ${sum(o['usd'] for o in orders):.2f} (plan {pid}). This "
+              f"needs the person's explicit “yes” to that price; then: gen run edit/<id> --yes --plan {pid}")
+        if a.yes:
+            print("not started: " + (f"the approved plan is {a.plan}, the current one is {pid}: the clips, the prompts, "
+                                     f"the lengths or the price changed; ask the person again" if a.plan else
+                                     "--yes stands for one plan and price: name it with --plan"))
+        sys.exit(NEEDS_YES)
     key = api_key(GEN_KEYS[prov_name])
-    for i in ok:
+    for i, order in zip(ok, orders):
         g = i["gen"]
         if offline() or not key:
             hold([i], "REELS_OFFLINE=1" if offline() else f"no {GEN_KEYS[prov_name]} key")
             continue
-        payload = {"prompt": build_prompt(g, g["seconds"], brand), "aspect_ratio": "9:16",
-                   "duration": spec["duration"](g["seconds"]), "generate_audio": False}
-        if spec.get("neg"):
-            payload["negative_prompt"] = negative(brand)
-        if g.get("seed") is not None:
-            payload["seed"] = g["seed"]
-        endpoint = spec["endpoint"]
-        if g.get("image_url"):
-            payload[spec["image_key"]] = g["image_url"]
-            endpoint = spec["i2v"]
-        owner = reserve_submit(e, i)
+        endpoint = order["endpoint"]
+        owner = reserve_submit(e, i, lambda now: not check(now, brand)[0] and order_of(now, spec, brand) == order)
         if owner is None:
             continue
         try:
-            job = fal_submit(endpoint, payload, key)
+            job = fal_submit(endpoint, order["payload"], key)
         except Exception as ex:
             if rejected(ex) or never_sent(ex):
                 release_submit(e, i, owner)
@@ -446,7 +488,7 @@ def cmd_run(a):
             continue
         g["job"] = {"provider": prov_name, "model": model, "endpoint": endpoint, **job, "status": "IN_QUEUE", "owner": owner,
                     "submitted": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    "est_cost_usd": round(spec["usd_s"] * g["seconds"], 2)}
+                    "est_cost_usd": order["usd"]}
         i["status"] = "pending"
         try:
             record_submit(e, i, owner, g["job"])
@@ -465,7 +507,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("manifest"); p.add_argument("edit"); p.set_defaults(fn=lambda a: sys.exit(cmd_manifest(a)))
     p = sub.add_parser("validate"); p.add_argument("edit"); p.set_defaults(fn=cmd_validate)
-    p = sub.add_parser("run"); p.add_argument("edit"); p.add_argument("--yes", action="store_true"); p.set_defaults(fn=cmd_run)
+    p = sub.add_parser("run"); p.add_argument("edit"); p.add_argument("--yes", action="store_true", help="the person agreed to the price of --plan")
+    p.add_argument("--plan", help="the plan id the price was shown with (gen run without --yes)"); p.set_defaults(fn=cmd_run)
     a = ap.parse_args(argv)
     a.fn(a)
 

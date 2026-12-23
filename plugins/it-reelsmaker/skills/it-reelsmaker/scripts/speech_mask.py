@@ -35,7 +35,7 @@ Algorithm (checked against real cutting errors):
 The default threshold is −30 dBFS for a normal recording level. For quiet recordings (phone far away) it is lowered
 automatically: speech level (95th percentile) − 20 dB, but no higher than −30.
 """
-import argparse, json, os, subprocess, sys, tempfile, wave
+import argparse, json, os, re, subprocess, sys, tempfile, wave
 from array import array
 from math import ceil, floor, log10, sqrt
 from pathlib import Path
@@ -414,7 +414,10 @@ def main():
         ap.error("needs audio or --edl")
     if a.start is not None and a.end is not None and a.end <= a.start:
         ap.error(f"--to {a.end} is not after --from {a.start}")
-    spans = [tuple(float(x) for x in span.split("-")) for span in a.spans.split(",")] if a.spans else []
+    spans = [re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*", x) for x in a.spans.split(",")] if a.spans else []
+    if not all(m and float(m[1]) < float(m[2]) for m in spans):
+        ap.error(f"--spans {a.spans}: phrases as start-end in seconds, separated by commas: --spans 3.1-7.4,9.0-12.5")
+    spans = [(float(m[1]), float(m[2])) for m in spans]
     lo = None if a.start is None else max(0.0, a.start - EDGE_ROOM)
     hi = None if a.end is None else a.end + EDGE_ROOM
     for s0, e0 in spans:

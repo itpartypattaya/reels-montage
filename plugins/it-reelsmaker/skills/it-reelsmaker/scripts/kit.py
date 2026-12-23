@@ -23,7 +23,9 @@ starter project adds package.json with pinned versions (all @remotion packages a
 tsconfig.json, remotion.config.ts, src/index.ts, src/Root.tsx (ReelKit, ReelCover and the code scenes from
 src/gen/registry.ts), src/gen/mascots.ts (the brand mascots drawn in code), and empty src/brands/, src/plans/, public/.
 
-The script never runs npm and never touches the network: after `new` it prints the install command. `update`
+The script never installs anything: after `new` it prints the install command. render and still run the project's own
+Remotion (`npx --no remotion`); where it is not installed yet, npx asks the npm registry about the package before it
+gives up, and installs nothing. `update`
 replaces only the kit's own files (src/ReelKit.tsx and everything in src/kit/); Root.tsx, src/gen/, brands, plans and public/ stay
 yours. Files it replaces are copied to .kit-backup/<time>/ first. With a project folder (edit/, brands/ or
 it-reelsmaker.json), `new` writes remotion_dir into it-reelsmaker.json unless it is already set.
@@ -33,7 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import stage_marks, stale_note
-from reels_common import (REMOTION_LEFTOVERS, SETTINGS_FILE, SKILL, edit_dir, editing_json, is_project, load_json, probe,
+from reels_common import (REMOTION_LEFTOVERS, SETTINGS_FILE, SKILL, command_line, edit_dir, editing_json, is_project, load_json, npx, probe,
                           project_root, remotion_leftovers, remotion_tmp, remove_tree, save_json, sweep_tmp, tmp_root,
                           utf8_stdio, warn)
 
@@ -293,16 +295,12 @@ PROGRESS_RE = re.compile(r"\b(Rendered|Encoded|Stitched)\b\D{0,12}(\d+)\s*/\s*(\
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
-def npx():
-    return shutil.which("npx") or shutil.which("npx.cmd") or "npx"
-
-
 def run_logged(cmd, rem, log, mode="w"):
     """Run a Remotion command: every line into the log, on the screen only errors, warnings and the progress in steps
     of 20 %. mode "a" adds to the log (a second attempt). -> the exit code."""
     shown = {}
     with open(log, mode, encoding="utf-8", errors="replace") as f:
-        p = subprocess.Popen(cmd, cwd=rem, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        p = subprocess.Popen(command_line(cmd), cwd=rem, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              encoding="utf-8", errors="replace")
         for line in p.stdout:  # universal newlines: a "\r" progress update counts as a line too
             f.write(line if line.endswith("\n") else line + "\n")
@@ -381,9 +379,16 @@ def cmd_render(a, still=False):
             cmd.append(f"--concurrency={a.concurrency}")
         if a.frames:
             cmd.append(f"--frames={a.frames}")
-    cmd += shlex.split(a.extra or "")
+    lex = shlex.shlex(a.extra or "", posix=True)
+    lex.whitespace_split, lex.commenters = True, ""
+    if os.name == "nt":  # a Windows path: the backslash is part of it, not a sign that quotes the next letter
+        lex.escape = ""
+    cmd += list(lex)
     out.parent.mkdir(parents=True, exist_ok=True)
     log = e / ("still.log" if still else "render.log")
+    rec = {} if still or part else load_json(e / "render.json") or {}
+    if rec.get("ok"):  # a run that is cut off (sleep, a closed window) must not leave the video before it recorded as this one
+        save_json(e / "render.json", {**rec, "ok": False, "unfinished": True})
     t0 = time.time()
     attempts = []
     while True:
@@ -392,6 +397,8 @@ def cmd_render(a, still=False):
             with remotion_tmp(rem, props, a.comp) as (_run_dir, extra):
                 code = run_logged(cmd + extra, rem, log, "a" if attempts else "w")
         except OSError as x:
+            if rec.get("ok"):  # nothing was started: the render before is as good as it was
+                save_json(e / "render.json", rec)
             sys.exit(f"cannot run npx ({x}): Node.js with Remotion is needed (doctor.py)")
         why = retry_reason(log) if code != 0 and not still else None
         attempts.append({"code": code, "seconds": round(time.time() - t1, 1), **({"error": why} if why else {})})

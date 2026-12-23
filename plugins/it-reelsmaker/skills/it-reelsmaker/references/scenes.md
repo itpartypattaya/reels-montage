@@ -32,15 +32,15 @@ A scene is **not needed** when the face and intonation matter more (a personal s
 
 | type | On screen | Required | Modes |
 |---|---|---|---|
-| `hook` | a hook of 2–6 words, one accent word; variants `slam` (fast in, then holds), `type` (typed out), `stack` (words stack up), `counter` (a number) | `text.lines`, `variant` (required: `visual_plan.py add … --type hook --variant slam`) | overlay, split, full (≤ 1.5 s, fast tones only) |
+| `hook` | a hook of 2–6 words, one accent word; variants `slam` (fast in, then holds), `type` (typed out), `stack` (words stack up), `counter` (a number, `text.label` above it) | `text.lines`, `variant` (required: `visual_plan.py add … --type hook --variant slam`) | overlay, split, full (≤ 1.5 s, fast tones only) |
 | `quote` | a **verbatim** quote, quotation marks, an all-caps caption “NAME · ROLE” | `text.lines`, `source` | overlay, split, full |
 | `slogan` | the main thought as a punch: a color field wipes in, words come in one by one on their spoken words (an evolution of the full-screen phrase) | `text.lines` | full, split |
 | `stat` | a big number with a from → to counter, a caption, a source | `value`, `text.lines`, `source` | overlay, split, full |
 | `list` | 3–5 items, each on its own word; in `overlay` on plates over the video: the spoken item on the marker plate, past items on light plates, an optional title line above | `items` (≥ 2, each with `at` or `t`) | overlay, panel, split, full |
 | `contrast` | “before → after”: the first word is crossed out, the second appears | `text.lines` = [before, after] | overlay, split, full |
 | `word` (experimental) | a word made visual: an icon from the library, a mini diagram, “200 → 5” as a grid of cards, a funnel, a timeline | `text.lines` (caption), `media` or `variant` | overlay, split, panel, full |
-| `chat` (experimental) | messages and notifications, one at a time; bubbles are interface text: smaller than the 54–64 px of cards, never below ~40 px (the kit: 40 in a window or split, 42 full; names and status lines are labels) | `items` (`from`: me / them / system) | split, full, window |
-| `ui` (experimental) | the product in use: entry → action → result; a cursor along a path, a tap ripple, a typing caret | `media`, `interaction` | split, full, window |
+| `chat` (experimental) | messages and notifications, one at a time; bubbles are interface text: smaller than the 54–64 px of cards, never below ~40 px (the kit: 40 in a window or split, 42 full; names and status lines are labels) | `items` (`from`: me / them / system), optional `text.lines` = [name, status] for the header; a third line or a label is not drawn, so the check refuses it | split, full, window |
+| `ui` (experimental) | the product in use: entry → action → result; a cursor along a path, a tap ripple, a typing caret | `media` (PNG, JPG, WebP, GIF, SVG, or a recording at least as long as the scene), `interaction` | split, full, window |
 | `cta` | the CTA as an action: a tap on “Message”, a code word typed into a comment, a pointer to the link in the profile | `text.lines` (the 2 CTA lines), `variant`: tap / comment / bio | overlay, full |
 | `cover` | a cover: the hook large over a frame of the video | `text.lines` | still only |
 

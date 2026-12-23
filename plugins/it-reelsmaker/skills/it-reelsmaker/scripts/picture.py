@@ -60,7 +60,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import ANALYSIS_AF, VIDEO_EXT, edit_dir, load_json, probe, project_root, save_json, utf8_stdio  # noqa: E402
+from reels_common import ANALYSIS_AF, VIDEO_EXT, edit_dir, load_json, local_media_args, probe, project_root, save_json, utf8_stdio  # noqa: E402
 
 ALGO = 5          # the measurement's version: a new one measures every clip again
 SIZE = 480        # px: the long side of the analysed frame
@@ -260,6 +260,7 @@ def measure_picture(path, a, b, w, h, fps=FPS, faces=True):
     pre, dur = window_args(a, b)
     cmd = ["ffmpeg", "-v", "error", "-nostdin", *pre, "-i", str(path), *dur, "-map", "0:v:0", "-an", "-sn", "-dn",
            "-vf", f"fps={fps},scale={w}:{h}:flags=area,format=bgr24", "-f", "rawvideo", "pipe:1"]
+    cmd = local_media_args(cmd)
     # the errors go to a file: a damaged clip prints more of them than a pipe holds, and ffmpeg would wait for a reader
     # while this loop waits for its frames
     errf = tempfile.TemporaryFile()
@@ -323,8 +324,8 @@ def measure_sound(path, a, b):
     measured alone (its own noise floor)."""
     import numpy as np
     pre, dur = window_args(a, b)
-    proc = subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", *pre, "-i", str(path), *dur, "-vn", "-ac", "1", "-af",
-                             ANALYSIS_AF, "-f", "s16le", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(local_media_args(["ffmpeg", "-v", "error", "-nostdin", *pre, "-i", str(path), *dur, "-vn", "-ac", "1",
+                             "-af", ANALYSIS_AF, "-f", "s16le", "pipe:1"]), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     nfft, hop = 400, SR // 100
     win = np.hanning(nfft).astype(np.float32)
     fr = np.fft.rfftfreq(nfft, 1.0 / SR)
@@ -871,7 +872,9 @@ def cmd_scan(a):
         rep["unassessed"] += res["unassessed"]
     if e and not cap:
         rep["note"] = f"no captions.json in {e} yet: after cut.py, scan again for the seconds of the finished video"
-    if e:
+    # a scan of one clip is not the report of the reel: the hints about its other sources stay
+    part = e and (e / "picture_scan.json").is_file() and not set(by) <= {os.path.normcase(f.resolve()) for f in files}
+    if e and not part:
         save_json(e / "picture_scan.json", rep)
     if a.out:
         save_json(Path(a.out), rep)
@@ -881,7 +884,10 @@ def cmd_scan(a):
     show(rep)
     if rep.get("note"):
         print(rep["note"])
-    if e:
+    if part:
+        print(f"{e / 'picture_scan.json'} holds the hints of all sources and stays as it was (this scan: --out F); to renew it: picture.py "
+              f"scan --edit edit/{e.name}")
+    elif e:
         print(f"{e / 'picture_scan.json'}: {len(rep['candidates'])} candidate(s)")
 
 

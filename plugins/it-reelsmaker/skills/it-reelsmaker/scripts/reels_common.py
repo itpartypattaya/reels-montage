@@ -36,7 +36,25 @@ PHOTO_EXT = IMAGE_EXT | HEIF_EXT  # a photo of the footage
 GIF_EXT = {".gif"}
 
 
+class BrokenJSON(json.JSONDecodeError):
+    """A JSON file that cannot be read, with its path in the message: cut.json, clips.json and camera.json are written by hand."""
+    def __init__(self, p, ex):
+        if isinstance(ex, json.JSONDecodeError):
+            super().__init__(f"{p}: not valid JSON: {ex.msg}", ex.doc, ex.pos)
+        else:
+            super().__init__(f"{p}: not UTF-8 text, save it as UTF-8", "", 0)
+
+
+def _say_plainly(kind, ex, tb):
+    """A broken JSON file ends the command with its message alone; any other error keeps its traceback."""
+    if isinstance(ex, BrokenJSON):
+        print(ex, file=sys.stderr)
+    else:
+        sys.__excepthook__(kind, ex, tb)
+
+
 def utf8_stdio():
+    sys.excepthook = _say_plainly
     for s in (sys.stdout, sys.stderr):
         try:
             s.reconfigure(encoding="utf-8")
@@ -60,14 +78,17 @@ def warn_once(msg):
 
 def load_json(p, default=None):
     p = Path(p)
-    for _ in range(40):
+    for k in range(41):
         if not p.exists():
             return default
         try:  # utf-8-sig: a file saved by Notepad or PowerShell starts with a BOM, json.loads failed on it (review #33)
             return json.loads(p.read_text(encoding="utf-8-sig"))
         except PermissionError:  # Windows: another process is replacing the file right now (save_json -> os.replace)
+            if k == 40:
+                raise
             time.sleep(0.05)
-    return json.loads(p.read_text(encoding="utf-8-sig"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as ex:
+            raise BrokenJSON(p, ex) from None
 
 
 def save_json(p, obj):
@@ -323,6 +344,15 @@ def project_settings(project=None):
     return {**outer, **(load_json(project / SETTINGS_FILE, {}) or {})}
 
 
+def remotion_home(given=None):
+    """The Remotion project: the one given to the command, else remotion_dir of the settings; None: there is none here."""
+    if given:
+        return Path(given).resolve()
+    rem = project_settings().get("remotion_dir")
+    p = project_root() / str(rem or "")
+    return p.resolve() if rem and (p / "package.json").is_file() else None
+
+
 def library_dirs(project, s):
     """The asset library folders: library_dirs from the reel settings, plus the plugin setting assets_dir
     (it-reelsmaker.json -> assets_dir). A relative path is relative to the project folder; an unexpanded ${...} value
@@ -362,6 +392,41 @@ def inside(root, p, what="path"):
     if not ok:
         sys.exit(f"{what} {p} is outside {root}")
     return Path(p).resolve()
+
+
+def free_name(taken, src, again):
+    """The name src gets in a folder where `taken` ({name in small letters: file}) are already: its own, else again(1),
+    again(2) ... until one is free or is this very file's. The first other name may be some file's own name."""
+    n, name = 0, src.name
+    while taken.setdefault(name.lower(), src.resolve()) != src.resolve():
+        n += 1
+        name = again(n)
+    return name
+
+
+def npx():
+    return shutil.which("npx") or shutil.which("npx.cmd") or "npx"
+
+
+def command_line(cmd):
+    """A command as subprocess takes it. On Windows npx is npx.cmd, a script cmd.exe reads, and Python quotes an argument only
+    when it has a space: a folder R&D cut the command in two and ran the rest of it. For such a script the line is written
+    here for cmd.exe itself: every argument in quotes, and % (which works inside quotes too) broken up by an empty variable.
+    Everything else goes as the list it is."""
+    cmd = [str(x) for x in cmd]
+    if sys.platform != "win32" or not cmd[0].lower().endswith((".cmd", ".bat")):
+        return cmd
+    if any(re.search(r"[\r\n\0]", x) for x in cmd):
+        sys.exit("an argument of the Remotion command has a line break in it, and Windows cannot pass one on: put the props into a file")
+
+    def quoted(x):
+        x = re.sub(r'(\\*)"', r'\1\1""', x)  # \" inside: the backslashes before it doubled, the quote twice
+        x = re.sub(r"(\\+)$", r"\1\1", x)  # and before the closing quote
+        return '"' + x.replace("%", "%%cd:~,%") + '"'
+    import ctypes  # Windows' own cmd.exe by its full path: by the name alone, one lying in the project folder comes first
+    system = ctypes.create_unicode_buffer(260)
+    ctypes.windll.kernel32.GetSystemDirectoryW(system, 260)
+    return f'"{system.value}\\cmd.exe" /d /e:ON /v:OFF /s /c "{" ".join(map(quoted, cmd))}"'
 
 
 def is_project(project):
@@ -1719,6 +1784,39 @@ RESTART_WORDS = [tuple(p.split()) for p in (
     "\u0438\u0437\u0432\u0438\u043d\u0438\u0442\u0435", "\u0438\u0437\u0432\u0438\u043d\u0438")]
 
 
+# scripts written without spaces between words: CJK ideographs, kana, Thai, Lao, Khmer, Myanmar. A recognizer returns their
+# "words" as pieces of 1-2 characters; they are shown, quoted and compared as one line of text (review 2026-12-23)
+_HAN = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+NO_SPACE = re.compile(f"[\u3040-\u30ff{_HAN}\u0e00-\u0e7f\u0e80-\u0eff\u1780-\u17ff\u1000-\u109f]")
+HAN = re.compile(f"[{_HAN}]")
+_WIDE = f"(?:{NO_SPACE.pattern}|[\u3000-\u303f\uff01-\uff65])"  # the same with their full-width punctuation
+WIDE_GAP = re.compile(rf"(?<={_WIDE})\s+(?={_WIDE})")
+# the end of a sentence, a closing quote or bracket after it included; the full-width marks of Chinese and Japanese too
+SENTENCE_END = re.compile("[.!?\u2026\u3002\uff01\uff1f\uff61]['\")\u00bb\u201d\u300d\u300f\uff09]*$")
+# Chinese and Japanese words that do not make two lines alike (TAKE_STOP): pronouns, particles, the verb "to be"
+NO_SPACE_STOP = set(
+    "\u7684 \u4e86 \u662f \u5728 \u6211 \u4f60 \u60a8 \u4ed6 \u5979 \u5b83 \u4eec \u5011 \u6211\u4eec \u6211\u5011 "
+    "\u4f60\u4eec \u4f60\u5011 \u4ed6\u4eec \u4ed6\u5011 \u5979\u4eec \u8fd9 \u9019 \u90a3 \u8fd9\u4e2a "
+    "\u9019\u500b \u90a3\u4e2a \u90a3\u500b \u5c31 \u4e5f \u90fd \u8fd8 \u9084 \u4e0d \u6ca1 \u6c92 \u6ca1\u6709 "
+    "\u6c92\u6709 \u548c \u8ddf \u4e0e \u8207 \u6709 \u4e2a \u500b \u4e00 \u4e00\u4e2a \u4e00\u500b \u5417 \u55ce "
+    "\u5462 \u5427 \u554a \u5443 \u55ef \u54e6 \u5f88 \u4f1a \u6703 \u80fd \u8981 \u53ef\u4ee5 \u5bf9 \u5c0d \u6765 "
+    "\u4f86 \u53bb \u5230 \u628a \u88ab \u8ba9 \u8b93 \u7ed9 \u7d66 \u4ece \u5f9e \u4e3a \u70ba \u56e0\u4e3a "
+    "\u56e0\u70ba \u6240\u4ee5 \u4f46 \u4f46\u662f \u5982\u679c \u4ec0\u4e48 \u4ec0\u9ebc \u600e\u4e48 \u7136\u540e "
+    "\u7136\u5f8c \u5176\u5b9e \u5c31\u662f \u3067\u3059 \u307e\u3059 \u3057\u305f \u3057\u3066 \u3059\u308b "
+    "\u3044\u308b \u3042\u308b \u3053\u306e \u305d\u306e \u3042\u306e \u3053\u308c \u305d\u308c \u304b\u3089 "
+    "\u307e\u3067 \u3051\u3069 \u3067\u3082 \u3068\u304b \u3063\u3066 \u306a\u3044 \u79c1".split())
+
+
+def no_gap(a, b):
+    """Two neighboring words are written without a space between them (NO_SPACE); any other pair has one."""
+    return bool(WIDE_GAP.search(f"{str(a).strip()[-1:]} {str(b).strip()[:1]}"))
+
+
+def said_text(words):
+    """The words of a transcript or of the subtitles as a line of text: a space between them where the script has spaces."""
+    return WIDE_GAP.sub("", " ".join(str(w.get("text", "")).strip() for w in words))
+
+
 def take_words(text):
     """The words of a text for comparing takes: NFKC, lowercase, Russian yo as ye, split on anything that is not a
     letter or a digit, a hyphen too ("month-two" is two words)."""
@@ -1732,8 +1830,18 @@ def stem(word):
 
 
 def significant(word):
-    """A word that makes two lines alike: longer than two letters and not a function word."""
+    """A word that makes two lines alike: longer than two letters and not a function word. In a script without spaces: an
+    ideograph is enough, or two letters."""
+    if NO_SPACE.match(word):
+        return word not in NO_SPACE_STOP and (len(word) > 1 or bool(HAN.match(word)))
     return len(word) > 2 and word not in TAKE_STOP
+
+
+def words_in(toks):
+    """How many words these take_words are. A piece of a script without spaces is a part of one: a word is about two
+    ideographs or four letters, so a run counted in pieces took every name said twice for a take."""
+    size = lambda t: sum(0.5 if HAN.match(c) else 0.25 for c in t if NO_SPACE.match(c)) or 1  # noqa: E731
+    return sum(map(size, toks))
 
 
 def take_stems(text):

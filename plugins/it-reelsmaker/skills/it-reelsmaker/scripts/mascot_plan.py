@@ -54,6 +54,7 @@ MOUTH_LEAD = 1      # frames: mouth.json moves the mouth this much before the so
 TALK_MIN = 0.08     # an opening under this reads as a closed mouth (the kit's `talking`)
 MOUTH_STEP = 0.25   # the most the opening moves from one frame to the next (mascot.py mouth; kept where speaks cuts it)
 TALK_FRAME = 0.3    # a picture mascot shows its drawn talk frame from this opening (OPEN_FRAME in kit/mascot/AtlasMascot.tsx)
+SCALE_MIN, SCALE_MAX = 0.05, 10  # of the mascot's own box: 0 hides it, below 0 it stood upside down outside the frame
 W, H = 1080, 1920
 
 
@@ -475,8 +476,28 @@ def keep_boxes(e, plan):
     return out
 
 
-def issues(e, plan, s, doc, brand, bdir, fps=30):
-    """visual_plan.py validate's mascot checks -> (errors, warnings)."""
+def geo_scale(m):
+    """The scale set by hand is one the figure can be seen at (none set: placed by the script)."""
+    v = m.get("scale")
+    return v is None or isinstance(v, (int, float)) and not isinstance(v, bool) and SCALE_MIN <= v <= SCALE_MAX
+
+
+def component_changed(brand, rem):
+    """Why the drawn mascot's component is not the one brand.json describes, or None. The kit draws by the component's own box, and
+    the plan was checked and staged by the copy of it in brand.json: a figure drawn again with another box stood over the
+    subtitles, and both said nothing (review 2026-12-23)."""
+    m, slug = brand["mascot"], brand.get("slug") or "<slug>"
+    from brand import read_component
+    got, why = read_component(Path(rem) / str(m.get("component") or ""))
+    if not got:
+        return why
+    folder = passport._q(Path(rem).as_posix())
+    differ = [f"{k} {m.get(k)} -> {got[k]}" for k in ("box", "anchor", "poses") if m.get(k) != got[k]]
+    return (f"{m.get('component')} was drawn again after the brand was staged ({'; '.join(differ)}), and the checks count with the "
+            f"figure before it: run brand.py stage {slug} --remotion {folder}, then validate and stage again") if differ else None
+
+def issues(e, plan, s, doc, brand, bdir, fps=30, rem=None):
+    """visual_plan.py validate's mascot checks -> (errors, warnings). rem: the Remotion project a drawn mascot lives in, when known."""
     m = plan.get("mascot")
     if not m:
         return [], []
@@ -497,6 +518,10 @@ def issues(e, plan, s, doc, brand, bdir, fps=30):
     geo, why = geometry(brand, bdir)
     if not geo:
         return errs + [f"mascot: {why}"], warns
+    if geo["kind"] == "drawn" and rem and (why := component_changed(brand, rem)):
+        errs.append(f"mascot: {why}")
+    if not geo_scale(m):
+        return errs + [f"mascot: scale {m.get('scale')}: {SCALE_MIN:g}-{SCALE_MAX:g} (mascot.py plan --scale, or --auto-place)"], warns
     D = float(plan.get("duration") or 0.0)
     t0, t1 = span(m, plan)
     if not (0 <= t0 < t1 <= D + 0.05):
@@ -609,6 +634,10 @@ def props_of(e, plan, s, doc, brand, bdir, staged, fps=30, rem=None):
     if not isinstance(sm, dict) or sm.get("kind") != geo["kind"]:
         return None, (f"src/brands/{plan.get('brand')}.json has no {geo['kind']} mascot: run brand.py stage "
                       f"{plan.get('brand')} --remotion <Remotion project>")
+    if geo["kind"] == "drawn" and rem and (why := component_changed(brand, rem)):
+        return None, why
+    if not geo_scale(m):
+        return None, f"scale {m.get('scale')}: {SCALE_MIN:g}-{SCALE_MAX:g}"
     rig = None
     if geo["kind"] == "atlas":
         rig, why = atlas_rig(brand, bdir, sm, rem)

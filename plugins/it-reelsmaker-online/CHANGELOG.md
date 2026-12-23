@@ -2,6 +2,22 @@
 
 What changed in IT Reelsmaker Online. The newest version is on top.
 
+## 1.9.0
+
+- **Money.** `gen run` names a plan id with the price, and `--yes` needs it (`--yes --plan <id>`), as the voice does: a clip added or changed
+  after your “yes” is not paid for. An insert you declined while the one before it was being made is not sent. A “yes” to a cloud
+  service, given for one video, is no longer carried to the next one by a series preset (with the new core).
+- **Paid once.** A cloud transcript that arrived before the run broke off is used by the next run instead of being bought again. A finished
+  clip put back to `pending` is explained: how to take it again for free, how to order a new one.
+- **Whose sound goes out.** Two recordings with one file name, transcribed at the same time, could send one person's voice under the
+  other's name. Each run now sends its own copy.
+- **Your work is kept.** `translate --price` changes no file (after a new cut it emptied translations). When the cloud refuses, the transcript
+  you were using stays in use. `voice run` and `voice build` stop before paying when a narration of your own has that name.
+- **Narration.** New sound and its words take their places together or not at all. A rebuilt narration of some lengths kept the old end
+  in `cut.json`, and its last words were missing.
+- **A paid command that stops at the price** ends with exit code 3, not 0: nothing was done.
+- **Keys.** `keys list` no longer shows the last characters of a key.
+
 ## 1.8.2
 
 - **Money.** Without the internet an order is no longer marked “maybe paid”: nothing was sent, and the same command works when the

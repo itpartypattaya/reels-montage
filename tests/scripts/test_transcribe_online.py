@@ -100,7 +100,7 @@ def test_hybrid_run_keeps_local_times_and_files(online, project, monkeypatch, ca
         return {"text": TEXT, "usage": {"type": "duration", "seconds": 3}}
     monkeypatch.setattr(online, "openai_call", fake)
 
-    assert run(online) == 0 and not sent  # paid: without --yes only the price
+    assert run(online) == 3 and not sent  # paid: without --yes only the price, and not a success: no transcript
     assert "--yes" in capsys.readouterr().out
     assert run(online, "--yes") == 0
     assert sent == [("audio16k-IMG_4821.wav", KEY, "gpt-transcribe", False)]  # the aligned WAV, the text model
