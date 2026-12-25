@@ -6,7 +6,7 @@ English · [中文](README.zh-CN.md) · [Русский](plugins/it-reelsmaker/R
 
 **Give Claude Code a raw talking-head take and get back a finished 1080×1920 Reel, Short or TikTok.** Pauses and retakes are cut by the audio, a virtual camera reframes the shot, subtitles are timed word by word, on-brand graphics are drawn in code, no text lands on a face, and the sound is mastered to −14 LUFS. The editing runs on your computer, and nothing is cut before you approve the plan.
 
-> **Listed in Anthropic's official Claude plugin directory: 27,000+ installs and 7,000+ accounts active in the last 28 days** (directory statistics, November 2026).
+> **Listed in Anthropic's official Claude plugin directory: 45,000+ installs and 10,000+ accounts active in the last 28 days** (directory statistics, December 2026).
 
 ## Installed it from the Claude directory? Get the current version
 
