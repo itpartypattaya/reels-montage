@@ -86,9 +86,17 @@ def names(inserts):
     return " and ".join(i["id"] for i in inserts)
 
 
-def same_defect(acc, d):
+def recording_of(d, cap):
+    """The mark of the recording a defect was measured on (captions.json -> media.sources), or None."""
+    return (((cap or {}).get("media") or {}).get("sources") or {}).get(d.get("source"))
+
+
+def same_defect(acc, d, cap):
     """An acceptance holds only for the stretch it was given for: after a re-cut the defect can be somewhere else, over
-    other words (review)."""
+    other words (review). And for its recording: the same second of another take was never looked at (review 2027-01-02)."""
+    now = recording_of(d, cap)
+    if acc.get("recording") and now and acc["recording"] != now:
+        return False
     return acc.get("kind") == d["kind"] and abs(acc.get("start", -9) - d["start"]) <= 0.15 \
         and abs(acc.get("end", -9) - d["end"]) <= 0.15
 
@@ -141,7 +149,7 @@ def defect_issues(e, plan, s, doc, cap):
         if d["id"] in state:
             continue
         ac = acc.get(d["id"])
-        if ac and same_defect(ac, d):
+        if ac and same_defect(ac, d, cap):
             state[d["id"]] = f"accepted: {ac.get('why', '')}"
             continue
         by = hidden_by(hidden_now, *pad(d))
@@ -170,6 +178,7 @@ def cmd_accept(a):
     ensure_plan(e)  # a plain edit has no init (SKILL.md step 7a)
     defects, _ = load_defects(e)
     by_id = {d["id"]: d for d in defects}
+    cap = load_json(e / "captions.json", {})
     with editing_plan(e) as plan:
         acc = plan.setdefault("accepted_defects", {})
         for did in a.ids:
@@ -182,7 +191,8 @@ def cmd_accept(a):
                 sys.exit(f"{did}: not in {e / 'faces_defects.json'} (defects.py {e.name})")
             if not (a.why or "").strip():
                 sys.exit("--why: say why it stays (a natural glance, a gesture, the only take)")
-            acc[did] = {"why": a.why.strip(), "kind": d["kind"], "start": d["start"], "end": d["end"]}
+            of = recording_of(d, cap)
+            acc[did] = {"why": a.why.strip(), "kind": d["kind"], "start": d["start"], "end": d["end"], **({"recording": of} if of else {})}
             print(f"{did}: {d['kind']} {fmt_t(d['start'])}-{fmt_t(d['end'])} accepted: {a.why.strip()}")
 
 

@@ -62,8 +62,8 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cut import key_lead, load_cut, lut_inputs, to_sdr, video_graph
-from reels_common import (PHOTO_EXT, edit_dir, editing_json, local_media_args, photo_file, photo_input, project_root, rel,
+from cut import key_lead, load_cut, lut_inputs, split_filters, to_sdr, video_graph
+from reels_common import (PHOTO_EXT, edit_dir, editing_json, file_mark, local_media_args, photo_file, photo_input, project_root, rel,
                           utf8_stdio, warn)
 from reels_common import probe as media_probe
 
@@ -93,25 +93,6 @@ def ffmpeg(args, capture=False):
     if r.returncode != 0:
         sys.exit("ffmpeg failed:\n" + r.stderr.decode("utf-8", "replace")[-1500:])
     return r.stdout if capture else None
-
-
-def split_filters(chain):
-    """A filter chain split at its top-level commas (a quoted argument may hold a comma)."""
-    out, cur, quote, esc = [], "", False, False
-    for ch in chain or "":
-        if esc:
-            cur, esc = cur + ch, False
-        elif ch == "\\":
-            cur, esc = cur + ch, True
-        elif ch == "'":
-            cur, quote = cur + ch, not quote
-        elif ch == "," and not quote:
-            out.append(cur.strip())
-            cur = ""
-        else:
-            cur += ch
-    out.append(cur.strip())
-    return [f for f in out if f]
 
 
 def look_key(look):
@@ -148,17 +129,17 @@ def inputs_key(cut, e, project, speed=None):
     measurement."""
     import hashlib
     from cut import norm_look, resolve
-    files, own, hdr = {}, [], []
+    files, marks, own, hdr = {}, {}, [], []
     for name, sv in (cut.get("sources") or {}).items():
         sv = sv if isinstance(sv, dict) else {"file": sv}
         p = resolve(sv.get("file") or "", project, e)
-        files[name] = p.stat().st_size if p.is_file() else None
+        files[name], marks[name] = (p.stat().st_size, file_mark(p)) if p.is_file() else (None, None)
         hdr += [name] if p.is_file() and to_sdr(p, media_probe(p)) else []
         own += [name] if sv.get("look") else []
     look = cut.get("look") if isinstance(cut.get("look"), dict) else {}
     lut = norm_look(look, e, project)["lut"] if look.get("lut") else None
     more = {"hdr": sorted(hdr)} if hdr else {}  # converted since 1.47: gains measured on the raw HDR values tint the picture
-    return json.dumps({**more, "files": files, "lut": hashlib.sha1(Path(lut).read_bytes()).hexdigest()[:12] if lut else None,
+    return json.dumps({**more, "files": files, "marks": marks, "lut": hashlib.sha1(Path(lut).read_bytes()).hexdigest()[:12] if lut else None,
                        "own_look": sorted(own), "speed": [cut.get("speed"), speed] if cut.get("picture") else None},
                       sort_keys=True, ensure_ascii=False)
 
@@ -167,7 +148,10 @@ def inputs_same(mark, look, now):
     """Does the mark's measurement still stand for these inputs? A mark made before 1.41 has none: it stands, except
     under a LUT at partial strength, which was laid on at the opposite strength then, and for an HDR source."""
     if "inputs" in mark:
-        return mark["inputs"] == now
+        was, is_ = json.loads(mark["inputs"]), json.loads(now)
+        if "marks" not in was:  # before 1.49: the sizes alone, and two takes of an uncompressed camera have one size
+            is_.pop("marks", None)
+        return was == is_
     from cut import LUT_MIX
     if "hdr" in json.loads(now):
         return False

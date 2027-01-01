@@ -1,7 +1,7 @@
 """The visual plan's camera: the rough cut's shots, the virtual camera at a moment, and where the subtitles
 stand on screen under it. Part of visual_plan.py, with no command line
 of its own: the other scripts take these names from visual_plan."""
-import sys
+import math, sys
 from pathlib import Path
 
 from reels_common import (SUB_BAND, SUB_MAX_TOP, SUB_TOP_KIT, cam_fit, framed_at, framed_source, framed_view,
@@ -103,11 +103,14 @@ def camera_shots(e, plan, cap, quiet=False):
         for field in ("src", "z", "cx", "cy", "drift"):
             if field in sh:
                 try:
-                    float(sh[field])
+                    if not math.isfinite(float(sh[field])):  # NaN is no number of JSON, and the render does not read the props
+                        raise ValueError
                 except (TypeError, ValueError):
                     sys.exit(f"camera.json shot {k}: {field} {sh[field]!r} is not a number")
         t = (src_to_out(float(sh["src"]), cap, sh.get("seg"), sh.get("source"), files, quiet) if "src" in sh
              else resolve_at(str(sh.get("at", 0)), plan, cap))
+        if not math.isfinite(t):
+            sys.exit(f"camera.json shot {k}: at {sh.get('at')!r} is not a second of the video")
         z = float(sh.get("z", 1.0))
         if z < 1:
             sys.exit(f"camera.json shot {k}: z {z} < 1 would show the frame edge")

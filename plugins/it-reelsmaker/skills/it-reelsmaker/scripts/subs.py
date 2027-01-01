@@ -57,7 +57,8 @@ MIN_WORDS, MIN_S = 3, 1.0
 WIDTH = 42  # characters per line of an .srt subtitle, 2 lines at most
 CPS_WARN, CPS_MAX = 17.0, 25.0
 UNMARKED = 12  # characters of such a script in a row with no "|" or space: an unmarked phrase
-LANG = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
+# as the kit's number format reads it (Intl): a script of 4 letters, a region of 2 letters or 3 digits. "en-UKK" broke the render
+LANG = re.compile(r"^[a-z]{2,3}(-[A-Za-z]{4})?(-([A-Za-z]{2}|[0-9]{3}))?$")
 
 
 def joinable(a, b):

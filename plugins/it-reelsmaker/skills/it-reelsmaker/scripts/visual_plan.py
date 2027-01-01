@@ -88,13 +88,13 @@ from pic_track import follows_sound
 # because the other scripts and the tests take them from visual_plan. Each module imports what it uses by
 # name, so a test that replaces a function patches it where the caller looks it up (vp_scenes.camera_at
 # for the scenes), not here.
-from vp_core import (COMPONENT, plain_texts, plain_word, SAID_NEAR, _said, _spoken, _number, _anchor_word, _word_at, follow_word, _find_said,
+from vp_core import (COMPONENT, id_taken, preset_finish, plain_texts, plain_word, SAID_NEAR, _said, _spoken, _number, _anchor_word, _word_at, follow_word, _find_said,
                      ABSTRACT_RE, AND_RE, CTA_RE, EMO_RE, END_CARD_S, FILLER_RE, GEN_FIELDS, HEADROOM_BAND,
                      HEADROOM_MIN, KEEP_ON_INIT, KINDS, LIST_RE, NUM_RE, POINT_RE, QUOTE_RE, SCENE_MODES, SLOGAN_RE,
                      SOURCES, STATUSES, TRANSITIONS, UI_RE, WHY_OLD_FINISH, WINDOW_DEFAULT, WINDOW_SLOTS, _LIN,
                      _RU_AZ, _YE, _YO, _ru, auto_plan, build_plan, current_settings, cut_id, editing_plan, end_now,
                      end_tail, ensure_plan, enumeration, find_spoken, finish_of, fmt_t, format_label, is_inside,
-                     item_time, jround, load_plan, near_match, no_footage, norm_words, meets, overlap, phrases, plan_duration,
+                     item_time, jround, load_plan, near_match, no_footage, norm_words, own_name, meets, overlap, phrases, plan_duration,
                      plan_path, read_need, refresh_plan, word_pin, resolve_at, scene_hints, snapshot, srgb_lum, NO_FOOTAGE,
                      SHAPES, VOICE_MAX_S, shape_error)  # noqa: F401
 from vp_camera import (camera_at, camera_off_on_moves, camera_shots, camera_view, chin_on_screen, plan_camera,
@@ -107,7 +107,7 @@ from vp_scenes import (POINT_LANGS, DOT_GROUPS, media_issue, number_text,
                        roi_face, scene_face, scene_keep_entries, scene_text, scene_timeline, scene_tone, scenes_only_cover, span_frames, number_language, read_music,
                        text_frames, text_full_on, text_zone, tone_issues, window_issues, with_zones, without_own, word_times,
                        decimals_of, rubric_span)  # noqa: F401
-from vp_defects import (moves, hidden_stretches, hidden_by, names,
+from vp_defects import (moves, recording_of, hidden_stretches, hidden_by, names,
                         COVER_PAD, INSERT_IN, cmd_accept, defect_issues, hidden_span, hides_face, load_defects,
                         same_defect, stranger_issues, COVER_AT, cover_on_strangers, stranger_marks, stranger_spans)  # noqa: F401
 from vp_callouts import (HOOK_UNTIL,
@@ -122,7 +122,7 @@ from vp_callouts import (HOOK_UNTIL,
 from vp_validate import (remember_words, _pin, camera_words, camera_stray, camera_strays,
                          cmd_validate, follow_clock, follow_rough_cut, profile_issues, refresh_clock, silent_issues, stays_in_seconds,
                          voice_issues)  # noqa: F401
-from vp_stage import (cmd_export, copy_voice, refresh, series_marks, stage, with_tone)  # noqa: F401
+from vp_stage import (free_name, name_of, owner_of, plan_id, folder_from, cmd_export, copy_voice, refresh, series_marks, stage, with_tone)  # noqa: F401
 from vp_shade import (SHADE_LINES, SHADE_TARGET, SHADE_X, cmd_shade)  # noqa: F401
 from vp_script import (item_offsets,
                        BPM_RANGE, ENDING_ROLES, SCRIPT_FPS, MAX_BLOCK_S, ROLES, ROLE_TYPE, TEXT_TYPES, beats_file, beats_issues,
@@ -676,7 +676,10 @@ def cmd_remove(a):
         plan["inserts"] = [i for i in plan["inserts"] if i["id"] not in a.ids]
         if plan.get("keep_clear"):
             plan["keep_clear"] = [k for k in plan["keep_clear"] if k.get("scene") not in a.ids and k.get("callout") not in a.ids]
+    from footage import save_credit
     for i in gone:
+        if i["kind"] in ("broll", "meme"):  # its author is not named under a video that does not show it
+            save_credit(e, None, insert=i["id"])
         print(f"removed {i['id']}: {i['kind']} {i.get('type') or i.get('mode')} {fmt_t(i['start'])} +{i['dur']} s: {i['what']}")
     print("files the inserts used stay where they are; validate and stage again")
 
@@ -685,7 +688,7 @@ def main():
     utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("init"); p.add_argument("edit"); p.add_argument("--set", nargs="*"); p.add_argument("--force", action="store_true")
+    p = sub.add_parser("init"); p.add_argument("edit"); p.add_argument("--set", nargs="*", action="extend"); p.add_argument("--force", action="store_true")
     p.add_argument("--scenes-only", action="store_true", help="a promo without footage: a plan without speech, scenes only")
     p.add_argument("--duration", type=float, help="the length of a 'scenes only' video, s (15-25)")
     p.add_argument("--scenes-voice", action="store_true", help="scenes over a recorded narration (cut.py made voice.wav): "
@@ -709,9 +712,9 @@ def main():
     p.add_argument("--meme-id"); p.add_argument("--position", default="top", help=argparse.SUPPRESS)  # did nothing: memes.py place
     p.add_argument("--box", help="the window box x,y,w,h (B-roll --mode window); without it, the first free slot")
     p.add_argument("--cam", help="z,cx,cy of the camera at this point: the rough cut's faces are checked in screen coordinates")
-    p.add_argument("--covers", nargs="+", metavar="DNN", help="picture defects this insert covers (defects.py: d01…)")
+    p.add_argument("--covers", nargs="+", action="extend", metavar="DNN", help="picture defects this insert covers (defects.py: d01…)")
     g = p.add_argument_group("scene (--kind scene)")
-    g.add_argument("--type", choices=list(SCENE_TYPES)); g.add_argument("--lines", nargs="+", metavar="LINE")
+    g.add_argument("--type", choices=list(SCENE_TYPES)); g.add_argument("--lines", nargs="+", action="extend", metavar="LINE")
     g.add_argument("--accent"); g.add_argument("--label"); g.add_argument("--source-ref", help="where the text or number comes from")
     g.add_argument("--tone", help="the scene tone (calm, deadpan, cinematic, feature, punchy, hype, parody); without it, the video's tone")
     g.add_argument("--variant"); g.add_argument("--items-json"); g.add_argument("--value-json")
@@ -724,7 +727,7 @@ def main():
                              "--tone, --source)")
     g.add_argument("--anchor", metavar="X,Y", help="the object's point on the 1080x1920 rough cut, where the dot goes")
     g.add_argument("--below", action="store_true", help="the label under the dot (default: above it)")
-    g.add_argument("--keys", nargs="+", metavar="T:X,Y", help="a moving dot: points of the rough cut at seconds from the "
+    g.add_argument("--keys", nargs="+", action="extend", metavar="T:X,Y", help="a moving dot: points of the rough cut at seconds from the "
                    "callout's start, T:- hides it (a slow pan; a handheld shot: track.py)")
     g.add_argument("--person", choices=CALLOUT_PEOPLE, help="point at a person: the dot follows the shoulder under the "
                    "left, right or central face of faces.json")
@@ -734,13 +737,13 @@ def main():
     p = sub.add_parser("keep-clear"); p.add_argument("edit"); p.add_argument("--from", dest="start", type=float)
     p.add_argument("--to", dest="end", type=float); p.add_argument("--box", help="x,y,w,h in 1080x1920")
     p.add_argument("--what"); p.add_argument("--cam", help="z,cx,cy of the camera on this span")
-    p.add_argument("--remove", type=int, nargs="+", metavar="N", help="remove zone N (numbered in visual_plan.md, from 1)")
+    p.add_argument("--remove", type=int, nargs="+", action="extend", metavar="N", help="remove zone N (numbered in visual_plan.md, from 1)")
     p.add_argument("--matte", help="a presenter layer: the matte.py name (counts in the coverage, stage copies its WebM)")
     p.add_argument("--own-face", help="x,y,w,h: the presenter's own face on screen (not flagged in its own zone)")
     p.set_defaults(fn=cmd_keep)
     p = sub.add_parser("hide-subs", help="hide the subtitles in a window a per-video composition covers")
     p.add_argument("edit"); p.add_argument("--from", dest="start", type=float); p.add_argument("--to", dest="end", type=float)
-    p.add_argument("--why"); p.add_argument("--remove", type=int, nargs="+", metavar="N",
+    p.add_argument("--why"); p.add_argument("--remove", type=int, nargs="+", action="extend", metavar="N",
                                             help="remove window N (numbered in visual_plan.md, from 1)")
     p.set_defaults(fn=cmd_hide)
     p = sub.add_parser("accept", help="leave a picture defect on purpose (defects.py), with a reason")
@@ -781,7 +784,7 @@ def main():
     g.add_argument("--hook", help="the hook headline over the first 2.4 s (kept by later stages)")
     g.add_argument("--no-hook", action="store_true", help="take the hook headline off")
     g = p.add_mutually_exclusive_group()
-    g.add_argument("--card", nargs="+", metavar="LINE", help="the end card: 1-2 CTA lines")
+    g.add_argument("--card", nargs="+", action="extend", metavar="LINE", help="the end card: 1-2 CTA lines")
     g.add_argument("--sting", action="store_true", help="a logo sting at the end: the logo with the brand line, 2.6 s, no CTA")
     g.add_argument("--no-end", action="store_true", help="take the end card or sting off")
     g = p.add_mutually_exclusive_group()

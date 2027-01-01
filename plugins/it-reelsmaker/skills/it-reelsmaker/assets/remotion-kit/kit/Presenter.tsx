@@ -13,6 +13,7 @@
 // over the main video: a muddy double exposure of two layouts.
 import React from "react";
 import { useMedia } from "./Sample";
+import { spanFrames } from "./series";
 import { AbsoluteFill, Easing, OffthreadVideo, Sequence, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 
 export type PresenterLayout = "review" | "stream" | "window";
@@ -47,7 +48,7 @@ const Inner: React.FC<PresenterProps> = (p) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const media = useMedia(); // false in a sample without media (kit/Sample.tsx)
-  const n = Math.round(p.dur * fps);
+  const n = spanFrames(p.from, p.dur, fps);
   const enter = p.enter ?? 14;
   const inP = interpolate(frame, [0, enter], [0, 1], { ...clamp, easing: easeOut });
   const outP = interpolate(frame, [n - EXIT, n], [0, 1], { ...clamp, easing: easeIn }); // 0 → 1: exit, faster than entry
@@ -124,7 +125,7 @@ const Inner: React.FC<PresenterProps> = (p) => {
 export const Presenter: React.FC<PresenterProps> = (p) => {
   const { fps } = useVideoConfig();
   return (
-    <Sequence from={Math.round(p.from * fps)} durationInFrames={Math.max(1, Math.round(p.dur * fps))}>
+    <Sequence from={Math.round(p.from * fps)} durationInFrames={spanFrames(p.from, p.dur, fps)}>
       <Inner {...p} />
     </Sequence>
   );

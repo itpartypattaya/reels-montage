@@ -94,9 +94,7 @@ print(json.dumps(out))
 def detect_points(paths, thr=0.6):
     """Faces with points -> per image [[x, y, w, h, score, rex, rey, lex, ley, nx, ny, rmx, rmy, lmx, lmy, sharp]]."""
     import faces as fc
-    ok, why = fc.available()
-    if not ok:
-        warn(f"face detection is unavailable: {why}")
+    if not fc.model_ready():
         return None
     res = []
     for k in range(0, len(paths), 400):
@@ -113,6 +111,8 @@ def detect_points(paths, thr=0.6):
 def scan(video, step=STEP):
     """-> {"step", "samples": [{"t", "faces": [[…16 values]]}]} with false faces dropped, or None without a model."""
     import faces as fc
+    if not fc.model_ready():  # before hundreds of frames are taken out of the video
+        return None
     pr = probe(video)
     sw, sh = pr.get("w"), pr.get("h")
     tmp = Path(tempfile.mkdtemp(prefix="defects-"))

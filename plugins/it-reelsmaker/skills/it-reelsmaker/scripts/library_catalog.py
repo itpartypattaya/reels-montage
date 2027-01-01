@@ -288,7 +288,8 @@ def sheets(entries, work):
             stem = f"{name}_{page // 80}"
             jpg, txt = f"{stem}.jpg", f"{stem}.txt"
             wanted |= {jpg, txt}
-            mark = hashlib.sha1(json.dumps(chunk, sort_keys=True).encode()).hexdigest().encode()
+            # the files' times too: another picture of the same size and shape stayed on the sheet as the old one
+            mark = hashlib.sha1(json.dumps([chunk, [(ROOT / e["path"]).stat().st_mtime_ns for e in chunk]], sort_keys=True).encode()).hexdigest().encode()
             if (sd / txt).is_file() and drawn_as(sd / jpg) == mark:
                 continue
             rows = (len(chunk) + cols - 1) // cols

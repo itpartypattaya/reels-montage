@@ -19,7 +19,7 @@ error passes through scrub().
 REELS_OFFLINE=1: no network at all (cached answers still work).
 link and unlink use the standard library only and do not import the core.
 """
-import argparse, contextlib, hashlib, json, os, re, sys, time, urllib.parse, urllib.request, uuid
+import errno, argparse, contextlib, hashlib, json, os, re, sys, time, urllib.parse, urllib.request, uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -200,7 +200,8 @@ def cmd_keys_set(a):
     name = _key_name(a.name)
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         sys.exit("keys set reads the key with hidden input, so run it yourself in a terminal (not through Claude): "
-                 f"python {Path(__file__).resolve()} keys set {name}. This way the key never passes through the chat.")
+                 f"python {Path(__file__).resolve()} keys set {name}. This way the key never passes through the chat. "
+                 "Git Bash on Windows is not seen as a terminal: use PowerShell.")
     import getpass
     value = getpass.getpass(f"{name} (input hidden, Enter to cancel): ").strip()
     if not value:
@@ -407,28 +408,51 @@ def read_json_response(response):
     return json.loads(raw.decode("utf-8"))
 
 
+def _take_lock(lock):
+    """The lock file open and locked by this process, or None: another run has it."""
+    try:
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT)
+    except PermissionError:  # Windows: it is being deleted right now
+        return None
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not os.path.exists(lock) or not os.path.samestat(os.fstat(fd), os.stat(lock)):
+                raise OSError(errno.EAGAIN, "the run before has just removed this file")
+    except OSError as x:
+        if x.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):  # another run has it; else this disk has no file locks
+            os.close(fd)
+            return None
+    return fd
+
+
 @contextlib.contextmanager
 def file_lock(path, timeout=30):
-    """Standalone cross-process lock; abandoned locks require manual removal."""
+    """Standalone cross-process lock, held by the system for as long as this process lives (the core's locked(), which this file
+    cannot import): a run that was killed left its file behind, and keys and links stayed closed until it was removed by hand."""
     lock = Path(str(path) + ".lock")
     created = not lock.parent.exists()
     lock.parent.mkdir(parents=True, exist_ok=True)
     if created and os.name != "nt" and lock.parent == KEYS_FILE.parent:  # the lock comes first, so the private folder
         os.chmod(lock.parent, 0o700)                                     # is made here and not in write_private
     started = time.monotonic()
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.close(fd)
-            break
-        except FileExistsError:
-            if time.monotonic() - started > timeout:
-                raise TimeoutError(f"busy file: {path}; remove {lock} only if its owner has stopped")
-            time.sleep(0.05)
+    while (fd := _take_lock(lock)) is None:
+        if time.monotonic() - started > timeout:
+            raise TimeoutError(f"busy file: {path}: another run has it; wait for that run to end, then try again")
+        time.sleep(0.05)
     try:
         yield
     finally:
-        lock.unlink()
+        if os.name == "nt":  # an open file cannot be removed there; elsewhere it goes while it is still locked
+            os.close(fd)
+        with contextlib.suppress(OSError):  # the next run has it already
+            os.unlink(lock)
+        if os.name != "nt":
+            os.close(fd)
 
 
 def http_json(url, headers=None, timeout=15, cache_hours=0):
@@ -574,7 +598,13 @@ def find_project(arg=None):
         if f.is_file():
             root = (_read_json(f) or {}).get("project_root")
             if root and not str(root).startswith("${"):
-                return (q / root).resolve()
+                to = (q / root).resolve()
+                if to == q or not ((q / "edit").is_dir() or (q / "brands").is_dir()):
+                    return to
+                # a project of its own, copied or renamed after the full path was written: link and unlink changed the old one
+                print(f"{f}: project_root points to {to}, but this folder is a project itself (edit/ or brands/): working here. "
+                      f"Set project_root to \".\" there", file=sys.stderr)
+                return q
             break
     for q in [p, *p.parents]:
         if (q / "edit").is_dir() or (q / "brands").is_dir():

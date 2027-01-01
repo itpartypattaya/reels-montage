@@ -1028,6 +1028,9 @@ def cmd_run(a):
     not_ours(e, gen)  # before any money: the build would stop on it
     if not buy:
         return build(e, req)
+    if not a.yes and (gen.get("plan") or {}).get("id") != pid:  # --yes is refused for a price that voice plan did not show
+        print(f"{len(buy)} block(s) to voice, and this price was not shown yet: voice plan edit/<id>, then ask the person")
+        return ro.NEEDS_YES
     if not a.yes:
         print(f"ready to voice {len(buy)} block(s), at most {total} credits (plan {pid}). This needs the person's "
               f"explicit “yes” to that price; then: voice run edit/<id> --yes --plan {pid}")
@@ -1044,8 +1047,7 @@ def cmd_run(a):
                    "person again")
     key = need_key()
     for b in buy:
-        # the stale age is past the longest step (balance 20 s + request 180 s): only a dead run's lock is removed
-        with locked(spend_lock(), timeout=SPEND_WAIT, stale=STALE_SUBMIT):
+        with locked(spend_lock(), timeout=SPEND_WAIT, stale=STALE_SUBMIT):  # stale: for a core before 1.49, longer than a request takes
             try:
                 left, _ = balance(key)
             except (ApiError, OSError, ValueError) as ex:
@@ -1268,7 +1270,9 @@ def not_ours(e, gen):
     doc = load_json(transcript)
     synthetic = str((doc or {}).get("model") or "").startswith("elevenlabs:")
     found = [rel(transcript, project)] if doc is not None and not synthetic else []
-    if narration.is_file() and not synthetic and not gen.get("build"):
+    # the file the last build wrote: its size is in the record, in a build before 1.10 only beside the words
+    made = (gen.get("build") or {}).get("size") or (synthetic and ((doc or {}).get("source_identity") or {}).get("size"))
+    if narration.is_file() and (made != narration.stat().st_size if made else not synthetic and not gen.get("build")):
         found.append(rel(narration, project))
     src = ((load_json(e / "cut.json") or {}).get("sources") or {}).get("narration")
     file = src.get("file") if isinstance(src, dict) else src
@@ -1343,7 +1347,7 @@ def build(e, req):
     with editing_json(e / GEN, {}) as g:
         for b, _ in parts:
             g["attempts"][b["fingerprint"]]["state"] = "done"
-        g["build"] = {"at": now_iso(), "duration": round(dur, 4), "narration": rel(narration, e), "blocks": layout}
+        g["build"] = {"at": now_iso(), "duration": round(dur, 4), "narration": rel(narration, e), "size": narration.stat().st_size, "blocks": layout}
     print(f"{narration}: {dur:.2f} s, {len(words)} words; transcript {transcript}")
     print("Listen to the whole narration with the person before editing: stress and pronunciation are not checked by "
           "anything (voice check compares the words only). Then add the picture and run cut.py as for a recorded "

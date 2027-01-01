@@ -2,6 +2,28 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.49.0
+
+Fixes from a full review of the last five releases. After the update run `kit.py update` in your Remotion project (kit 1.27.1: no frame of
+the rough cut shows between two presenter scenes). The first run of `library_catalog.py` draws every contact sheet again, once.
+
+**What may stop you now, where it was silent before:** a copy of a video's folder whose name is taken in the Remotion project (`stage`
+and `codescene.py scaffold` say which `--name` to give); a library clip the catalog bans; a filter in `look.grade` or `look.correct` that is not
+for color, sharpness, noise or the frame; a mascot outside `src/` of the Remotion project; a brand whose font or logo file is gone; designed
+scenes while `use_scenes` is off, at the first check; an end card of three lines; a cover second outside the video; a text in Chinese,
+Japanese or Thai with no time to read it; `master_audio.py` on a render that lost its voice, also without `--edit`.
+
+- **A copied video folder** no longer changes the first video: it goes under its own name, and a scene written in code is copied with it. A
+  video staged before this version is protected in full after its next `visual_plan.py stage`.
+- **A project from another person** cannot write files through its color settings or run code through its mascot.
+- **What you asked to leave out** is not in the margin of a clip of a long recording either, and a ban on a meme or a library clip holds in
+  every catalog and under every name the file has.
+- **A stopped run** no longer locks the video for the next one, and a cut that broke off leaves the cutaways you had.
+- **The sound.** The master keeps the last frames of the video, and a sound that begins after the picture stays where it was. An MKV or
+  WebM recording is as long as its picture.
+- **The transcript** of a second camera with the same file name gets its own words, and a trial piece does not replace the whole one.
+- **`--set` given twice** keeps both values. `--frames` in a render command is read as an argument, not found in a file's name.
+
 ## 1.48.0
 
 Fixes from the second part of the review of 2026-12-23: the cut, the sound, the text, the plan, the brand and the render. After the update run

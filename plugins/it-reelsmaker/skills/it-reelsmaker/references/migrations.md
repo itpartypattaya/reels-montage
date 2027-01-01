@@ -11,7 +11,7 @@ Brand profiles and project settings live in your project, so a plugin update doe
 - before writing, copy the file next to it as `<name>.bak` (`brand.json.bak`), replacing an older copy;
 - apply the steps one schema at a time, in order, then write the new `schema`;
 - say what changed in one line per file; nothing to change → only the `schema` is written, silently;
-- the file can't be parsed as JSON → don't touch it, say so, and work with the skill defaults.
+- the file can't be parsed as JSON → don't touch it, say so (the scripts stop and name the file), and ask the person to put it right or restore it from a copy.
 
 | Schema | File | Change | Value |
 |---|---|---|---|
@@ -33,6 +33,7 @@ Brand profiles and project settings live in your project, so a plugin update doe
 - 1.43: files say what they were made from: `captions.json → media` (the rough cut and the recordings it was cut from), `faces.json` and `faces_defects.json → shots_id`, `src/brands/<slug>.json → made_from`, the props and `render.json → staged`. No migration: a file without its mark is used as before (faces older than the rough cut get a “may be of an earlier picture” warning), the marks come with the next cut, scan, stage and render.
 - 1.44: `tone_override` in a project's `reel-defaults.json` is not used any more (it is for one video: `reelcfg.py save edit/<id> --set tone_override=true`); a louder brand is `brand.py tone`. `scenes.fps` there is not used either: the kit renders 30 frames a second.
 - 1.46: a no-speech plan keeps `script_blocks` (what its scenes were made from), the props keep the mark of `script.json`, `not_faces.json` is new and optional. No migration: a plan without the field is compared with the script by its text and seconds until its next stage, which writes the field.
+- 1.49: `src/plans/<name>.json` of the Remotion project keeps the video's folder (`edit`), and a copy of that folder is not staged under the same name. No migration: a file without the field gets it with the video's next stage; until then a copy of the same name in another folder is not noticed, so stage the first video again before its copy.
 - mascot: `brand.json → mascot` (`{"kind": "drawn", "component": …}` or `{"kind": "atlas", "rig": …}`) and `reel-defaults.json → brand_tones.<preset>.mascot` (`off` / `calm` / `full`) are new and optional: a profile without them has no mascot, and a project's own `brand_tones` without the field get the plugin's value (deep merge). An older Remotion project gets `src/gen/mascots.ts` from `kit.py update` (`references/mascot.md`).
 - 1.22: `visual_plan.py export` / `brand.py export` → `visual_plan.py stage` / `brand.py stage` (same arguments). The plan's record of the chosen ending moved to `finish`: a video staged before keeps its corner logo and sting, and the next `stage` asks once for `--hook` and `--card` again (or `--no-hook` / `--no-end`).
 - 1.22: `brand.py set` / `memes.py set` → `brand.py change` / `memes.py change` (same arguments); `brand.py tone … --set` → `--field`. A clip card's field for the other voice (`cut`/`keep`) is now `other_voice`: rename it in `clips.json`; `longform.py check` warns about a piece with the other voice in it until the card says `other_voice: keep` (or the voice is cut).

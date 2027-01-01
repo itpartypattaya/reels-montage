@@ -114,7 +114,7 @@ report's lines before the cut plan. The local transcript is made first if missin
 
 ## Subtitle translation through an API
 
-By default you translate the phrases yourself in the session (core: `subs.py`, free, nothing leaves the computer).
+By default you translate the phrases yourself in the session (core: `subs.py`, free, no other service: the phrases are read in this Claude session, as the transcript is).
 `addon.py translate` is for a translation the person wants from a particular model, or a second opinion: it sends
 the phrases (text only) with the brand's `voice` and `forbidden_words`, asks for one translation per phrase within the
 characters that can be read while it is on screen, in the speaker's form of address, writes them into the empty
@@ -164,4 +164,4 @@ The core cuts the figure out on this computer (`matte.py`; the cut-out reference
 | `references/generation.md` | model generation: prompt fields and template, checks, run rules, AI label |
 | `references/voice.md` | a narration in a cloned voice: files, states, recovery, joining, the contract with the core |
 
-Paid submissions reserve `gen.job` under the plan lock before contacting fal. A `submitting` or `unknown` state never resubmits automatically: check the provider dashboard, then restore the request ID and queue URLs to resume, or clear the job by hand only after confirming that no paid request was accepted. Resumed fal jobs use only `FAL_KEY`; other saved providers are refused. Downloaded raw clips are bound to their request ID, so an older clip cannot satisfy a new job. Requests and redirects require HTTPS; credentials are stripped on an origin change, and fal queue hosts are checked at every hop. JSON responses are limited to 20 MB and downloads use unique temporary files.
+Paid submissions reserve `gen.job` under the plan lock before contacting fal. A `submitting` or `unknown` state never resubmits automatically: check the provider dashboard, then restore the request ID and queue URLs in `gen.job` and delete its `state` to resume, or clear the job by hand only after confirming that no paid request was accepted. Resumed fal jobs use only `FAL_KEY`; other saved providers are refused. Downloaded raw clips are bound to their request ID, so an older clip cannot satisfy a new job. Requests and redirects require HTTPS; credentials are stripped on an origin change, and fal queue hosts are checked at every hop. JSON responses are limited to 20 MB and downloads use unique temporary files.

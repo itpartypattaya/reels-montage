@@ -2,6 +2,19 @@
 
 What changed in IT Reelsmaker Online. The newest version is on top.
 
+## 1.10.0
+
+- **Money.** A “yes” to a clip that failed does not buy the next try: it is a new plan with its own price. Seconds with a fraction are
+  refused before the price (4.9 was ordered as 4). `voice run` before any price was shown
+  sends you to `voice plan`.
+- **Your recording is kept.** One of your own put in place of the made narration is not written over. For a narration built by an earlier
+  version this needs its transcript in place.
+- **Transcripts.** The local copy set aside no longer takes the name of another recording of yours (`take.local.wav` beside `take.wav`). An
+  opening quote or bracket stays with the word after it.
+- **A copied project.** `link` and `unlink` in it change the copy, not the project it was made from.
+- **A stopped run** no longer leaves the keys and the links locked until a file is removed by hand.
+- **Cut-out on a server** whose language is not English reads the free memory right.
+
 ## 1.9.0
 
 - **Money.** `gen run` names a plan id with the price, and `--yes` needs it (`--yes --plan <id>`), as the voice does: a clip added or changed

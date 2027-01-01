@@ -125,7 +125,7 @@ def server_ok(n_mpx, model="u2net_human_seg"):
         return why
     need = core.MODEL_RAM[model]
     try:
-        out = ssh("free -m | awk '/Mem:/{print $7}'; df -Pm /tmp | awk 'NR==2{print $4}'; command -v "
+        out = ssh("LC_ALL=C free -m | awk '/Mem:/{print $7}'; df -Pm /tmp | awk 'NR==2{print $4}'; command -v "
                   + REMBG + " >/dev/null && echo rembg; "
                   # the figure's box is the last step: without Pillow the whole cut-out would be computed and lost
                   f"if {PY} -c 'import PIL' >/dev/null 2>&1; then echo pillow; "
@@ -158,7 +158,7 @@ def remote_job(q, model, fps, limit, wait):
     job = "\n".join([
         f"cd {q} || exit 1",
         # memory under the lock: a previous cut-out has finished, but other services may have taken memory
-        "avail=$(free -m | awk '/Mem:/{print $7}')",
+        "avail=$(LC_ALL=C free -m | awk '/Mem:/{print $7}')",
         f'if [ "${{avail:-0}}" -lt {need} ]; then echo "free $avail MB, needed {need}" >&2; exit {RC_MEM}; fi',
         f"timeout -k 30 {int(limit)} nice -n 19 {REMBG} {sh(core.rembg_args(model, 'in', 'out'))} >rembg.log 2>&1 "
         "|| { rc=$?; tail -c 1200 rembg.log >&2; exit $rc; }",

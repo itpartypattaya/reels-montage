@@ -48,21 +48,32 @@ def load_index(project, s=None):
 
 
 def catalog_rights(idx, project, s):
+    """A ban holds wherever it was given: in any of the catalogs that have the file, or in the note beside it, and for every name the file
+    has in the index. A second catalog, or a second name, took it off (review 2027-01-02)."""
+    found = {}
     for lib in library_dirs(project, s):
         root = (project / lib).resolve()
         cat = {e["path"]: e for e in (load_json(root / "_catalog" / "catalog.json", []) or [])}
-        for m in idx.values() if cat else ():
+        for k, m in idx.items() if cat else ():
             p = (project / m["path"]).resolve()
             c = cat.get(p.relative_to(root).as_posix()) if p.is_relative_to(root) else None
             if c:
-                m.update({"verdicts": verdict_columns(c), "verdict_why": c.get("why", ""), "rights_block": bool(c.get("rights_block"))})
-                if rights_blocked(m["verdicts"], m["verdict_why"], m["rights_block"]):
-                    if m.get("rights") != "blocked":
-                        m["rights_before"] = m.get("rights")  # for the day the ban is lifted there
-                    m["rights"] = "blocked"
-                elif m.get("rights") == "blocked" and (m.get("library") or "rights_before" in m):
-                    m["rights"] = "library" if m.get("library") else m["rights_before"]
-                    m.pop("rights_before", None)
+                found.setdefault(k, []).append(c)
+    bans = lambda c: rights_blocked(verdict_columns(c), c.get("why", ""), c.get("rights_block"))  # noqa: E731
+    for k, cs in found.items():
+        m, c = idx[k], next(filter(bans, cs), cs[-1])
+        m.update({"verdicts": verdict_columns(c), "verdict_why": c.get("why", ""), "rights_block": bool(c.get("rights_block"))})
+        if bans(c):
+            if m.get("rights") != "blocked":
+                m["rights_before"] = m.get("rights")  # for the day the ban is lifted there
+            m["rights"] = "blocked"
+        elif m.get("rights") == "blocked" and (m.get("library") or "rights_before" in m):
+            m["rights"] = "library" if m.get("library") else m["rights_before"]
+            m.pop("rights_before", None)
+    noted = {m["path"] for m in idx.values() if (m.get("from_note") or {}).get("rights") == "blocked"}
+    for m in idx.values():
+        if m["path"] in noted:
+            m["rights"] = "blocked"
     return idx
 
 
@@ -129,7 +140,9 @@ def cmd_index(a):
 
 
 def merge_index(idx, project, s, scanned):
-    by_path = {v["path"]: k for k, v in idx.items()}
+    # a file may have two names here, its own and the library's: each part brings its own one up to date
+    by_path = {v["path"]: k for k, v in idx.items() if not v.get("library")}
+    in_library = {v["path"]: k for k, v in idx.items() if v.get("library")}
     seen = set()
     for p, kind, info, w, h, alpha, side in scanned:
         r = rel(p, project)
@@ -169,7 +182,7 @@ def merge_index(idx, project, s, scanned):
             if not c or not p.exists():
                 continue
             r = rel(p, project)
-            mid = by_path.get(r) or slug(Path(lib).name + "-" + Path(path).parent.name + "-" + p.stem)
+            mid = in_library.get(r) or slug(Path(lib).name + "-" + Path(path).parent.name + "-" + p.stem)
             while mid in idx and idx[mid]["path"] != r:
                 mid += "-2"
             e = idx.get(mid, {})
@@ -182,6 +195,7 @@ def merge_index(idx, project, s, scanned):
                       "rights_block": bool(c.get("rights_block")), "sheet": m.get("sheet"), "verdicts": verdicts, "verdict_why": c.get("why", "")})
             e["tags"] = sorted(set(terms(Path(path).parent.name)) | set(terms(m.get("description", ""))))
             e.setdefault("added", datetime.date.today().isoformat())
+            e.pop("from_note", None)  # an index of a version before 1.49 kept the note here, and its ban stayed for good
             idx[mid] = e
             seen.add(mid)
     # a library's meme taken out of its catalog goes too: its rights and verdicts are only there
@@ -501,7 +515,7 @@ def main():
     utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("index"); p.add_argument("--dir", nargs="*"); p.set_defaults(fn=cmd_index)
+    p = sub.add_parser("index"); p.add_argument("--dir", nargs="*", action="extend"); p.set_defaults(fn=cmd_index)
     p = sub.add_parser("change"); p.add_argument("id"); p.add_argument("pairs", nargs="+"); p.set_defaults(fn=cmd_change)
     p = sub.add_parser("search"); p.add_argument("query"); p.add_argument("--edit"); p.add_argument("--limit", type=int, default=5)
     p.add_argument("--emotion"); p.set_defaults(fn=cmd_search)

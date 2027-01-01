@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import edit_dir, editing_json, load_config, load_json
+from reels_common import edit_dir, editing_json, load_config, load_json, read_words
 
 ROLES = ("hook", "setup", "label", "translation", "point", "punchline", "cta")
 ROLE_TYPE = {"hook": ("hook", "slam"), "label": ("hook", "slam"), "setup": ("quote", None),
@@ -70,8 +70,8 @@ def load_script(e):
             sys.exit(f"{where} ({bid}): type {typ!r}: a script block is a text scene ({', '.join(TEXT_TYPES)}); "
                      f"a chat or a screen has no place in the text's clock")
         v, its = b.get("value"), b.get("items")
-        if typ == "stat" and not (isinstance(v, dict) and isinstance(v.get("to"), (int, float)) and not isinstance(v.get("to"), bool)):
-            sys.exit(f"{where} ({bid}): a stat needs its number: \"value\": {{\"to\": 12, \"suffix\": \"%\"}} (lines: what it is)")
+        if (typ == "stat" or v) and not (isinstance(v, dict) and isinstance(v.get("to"), (int, float)) and not isinstance(v.get("to"), bool)):
+            sys.exit(f"{where} ({bid}): a number of a block is \"value\": {{\"to\": 12, \"suffix\": \"%\"}} (lines: what it is)")
         if typ == "list" and not (isinstance(its, list) and 2 <= len(its) <= 6 and all(isinstance(x, str) and x.strip() for x in its)):
             sys.exit(f"{where} ({bid}): a list needs its items: \"items\": 2-6 lines of the brief (lines: the title over them)")
         h = b.get("hold", 0.0)
@@ -120,7 +120,7 @@ def scene_of(b, t, n=1):
             "start": t["start"], "dur": t["dur"], "at": f"block:{b['id']}", "tone": tone,
             "text": {"lines": list(b["lines"]), "accent": b.get("accent"), "label": b.get("label")},
             "items": [{"text": x, "t": round(t["start"] + dt, 3)} for x, dt in zip(b["items"], t["items"])] if typ == "list" else None,
-            "value": dict(b["value"]) if typ == "stat" else None, "media": None, "interaction": None, "box": b.get("box"), "side": None,
+            "value": dict(b["value"]) if b.get("value") else None, "media": None, "interaction": None, "box": b.get("box"), "side": None,
             "source": {"kind": "brief", "ref": f"script.json#{b['id']}"},
             "what": b.get("what") or f"the script's {b['role']} block on screen",
             "why": b.get("why") or f"the brief's {b['role']} text, word for word",
@@ -131,18 +131,18 @@ def scene_of(b, t, n=1):
 def item_offsets(b, R):
     """Seconds from a list block's start to each of its items, [] for another block: an item comes when the text before it (the
     title first) has been read."""
-    from vp_core import norm_words, read_need
+    from vp_core import read_need
     out, t = [], 0.0
     if block_type(b)[0] == "list":
         for before in [" ".join(b["lines"]), *b["items"][:-1]]:
-            t += max(R.get("item_gap_s", 0.6), read_need(len(norm_words(before)), R))
+            t += max(R.get("item_gap_s", 0.6), read_need(read_words(before), R))
             out.append(round(t, 3))
     return out
 
 
 def read_frames(b, s, doc, fps=SCRIPT_FPS):
     """The fewest frames a block's scene needs to pass the reading floor, as vp_scenes.check_scenes counts it."""
-    from vp_core import norm_words, read_need
+    from vp_core import read_need
     from vp_scenes import scene_timeline, scene_tone, text_full_on
     conf = doc.get("scenes") or {}
     R = conf.get("reading") or {}
@@ -152,9 +152,9 @@ def read_frames(b, s, doc, fps=SCRIPT_FPS):
     T = tones.get(scene_tone(sc, s)) or tones.get("calm") or {"in": 14, "out": 9, "hold": 0.4}
     lines = sc["text"]["lines"]
     label = str(sc["text"].get("label") or "")
-    n_words = len(norm_words(" ".join(([label] if label.strip() else []) + lines))) + (sc["type"] == "stat")  # the number itself
+    n_words = read_words(" ".join(([label] if label.strip() else []) + lines)) + (sc["type"] == "stat")  # the number itself
     if offsets:  # the last item is read when the others have been
-        n_words = len(norm_words(b["items"][-1]))
+        n_words = read_words(b["items"][-1])
     need = read_need(n_words, R)
     for n in range(1, int(MAX_BLOCK_S * fps) + 1):
         x = {**sc, "dur": n / fps}

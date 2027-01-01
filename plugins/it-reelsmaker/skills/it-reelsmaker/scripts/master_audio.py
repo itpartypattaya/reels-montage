@@ -46,7 +46,7 @@ loudness is not required, the true peak and the durations are; a render with no 
 --check reads it and applies the same rule (poster.py attach copies the tag); for a file mastered before the tag:
 --check --no-loudness.
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, json, math, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -265,6 +265,10 @@ def main():
         sys.exit(f"cover not found: {a.cover} (poster.py pick edit/<id> --render <render> -o edit/<id>/cover.jpg)")
     if Path(a.output).resolve() == Path(a.input).resolve():
         sys.exit("-o must differ from the input")
+    made = Path(a.output)
+    if Path(a.input).resolve() in [made.with_name(f"{made.stem}{x}{made.suffix}").resolve() for x in (".new", "-rejected")]:
+        sys.exit(f"the input {Path(a.input).name} has a name this script writes to beside {made.name}, and would be lost: give -o "
+                 f"another name")
     old = next((m for d in [*video_dirs(a), *reels_of(a.input)] for m in [failed_render(d, a.input)] if m), None)
     if old:
         sys.exit(f"not mastered: {old}")
@@ -379,6 +383,21 @@ def duck_filter(ducks, D):
     return f"volume='{'*'.join(terms)}':eval=frame" if terms else ""
 
 
+def starts_at(p):
+    """How many seconds after its picture the sound of a video begins."""
+    at = lambda s: run(["ffprobe", "-v", "error", "-select_streams", f"{s}:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", p]).stdout.strip(" ,\r\n")  # noqa: E731
+    try:
+        return float(at("a")) - float(at("v"))
+    except ValueError:
+        return 0.0
+
+
+def whole(D):
+    """The length to cut a sound at for a video of D seconds: never under it. 4.33333 s written as 4.333 left the sound a hair short,
+    and -shortest dropped the last frame of the picture (130 frames became 129; review 2027-01-02)."""
+    return f"{math.ceil(D * 1000) / 1000 + 0.002:.3f}"
+
+
 def music_start(a):
     start = a.music_start
     if a.drop_at is not None and a.drop_in_track is not None:
@@ -388,7 +407,11 @@ def music_start(a):
 
 def music_len(a, start, D):
     """Seconds of the track from start within the video (D); a track that ends early is named: silence after it."""
-    mlen = max(0.0, min(D, (dur(a.music, "a") or D) - start))
+    track = dur(a.music, "a") or start + D
+    mlen = max(0.0, min(D, track - start))
+    if mlen < 0.5:  # ffmpeg stopped on it with "measured_I -inf"
+        sys.exit(f"{a.music} is {track:.1f} s long, and the music would start at its {start:.1f} s: an earlier --music-start "
+                 f"(or --drop-in-track), or a longer track")
     if mlen < D - 0.05:
         print(f"⚠ the track from {start:.2f} s ends after {mlen:.1f} s, but the video is {D:.1f} s: silence at the end "
               f"(take a longer track or start earlier: --music-start)")
@@ -425,13 +448,13 @@ def master_no_voice(a, tmp, D, why):
         duck = duck_filter(getattr(a, "ducks", []), D)
         # music made in code (beats.json) has its own start, stops, button and end: the master's fades would eat them
         fades = "" if code_music else f"afade=t=in:d=0.5,afade=t=out:st={max(0, mlen - fade):.3f}:d={fade:.3f},"
-        run(["ffmpeg", "-y", "-hide_banner", "-ss", f"{start:.3f}", "-t", f"{D:.3f}", "-i", a.music, "-af",
-             f"{fades}apad=whole_dur={D:.3f}" + (f",{duck}" if duck else ""), "-ar", "48000", "-ac", "2", mcut])
+        run(["ffmpeg", "-y", "-hide_banner", "-ss", f"{start:.3f}", "-t", whole(D), "-i", a.music, "-af",
+             f"{fades}apad=whole_dur={whole(D)}" + (f",{duck}" if duck else ""), "-ar", "48000", "-ac", "2", mcut])
         loudnorm_2pass(mcut, final, "", TARGET)
         print(f"{why}: no voice; the music from {start:.2f} s of the track, at {TARGET:.0f} LUFS")
         ref = peak_db(final)
     else:
-        run(["ffmpeg", "-y", "-hide_banner", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", f"{D:.3f}",
+        run(["ffmpeg", "-y", "-hide_banner", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", whole(D),
              "-c:a", "pcm_s16le", final])
         print(f"{why}: no voice and no music; the scene sounds go onto silence")
         ref = -1.0
@@ -511,11 +534,12 @@ def beats_for(a):
     """The beats.json of --music (music made in code): <music>.beats.json, else beats.json next to it naming it.
     -> (path, document) or (None, None) for a track that has none (a licensed track)."""
     m = Path(a.music)
-    for f in (m.with_suffix(".beats.json"), m.parent / "beats.json"):
-        doc = project_doc(f)
-        if str(doc.get("wav") or "") == m.name:
-            return f, doc
-    return None, None
+    found = [(f, doc) for f in (m.with_suffix(".beats.json"), m.parent / "beats.json") if str((doc := project_doc(f)).get("wav") or "") == m.name]
+    if len(found) > 1:  # made once by name and once with --edit: the one that is of this very file
+        import hashlib
+        h = hashlib.sha256(m.read_bytes()).hexdigest()
+        found.sort(key=lambda x: x[1].get("wav_sha256") != h)
+    return found[0] if found else (None, None)
 
 
 def silences(p, floor=-50.0, least=0.5):
@@ -536,11 +560,7 @@ def no_speech_music(a, D):
       stretch with --music-start, a repeat agreed with the person, or a silence on purpose). Under a voice it may end
       first: music_len names it.
     -> True: music made in code (no fades of the master), None: a plain track or no music, False: refused."""
-    # a cover can lie in any folder: only a reel's own names the reel; else it is the one this render was made for
-    named = [d for d in video_dirs(a) if any((d / f).is_file() for f in ("reel.json", "visual_plan.json", "captions.json", "cut.json"))]
-    dirs = named or reels_of(a.input)
-    if not named and len(dirs) > 1:  # two reels name this file: whose it is, is not known
-        dirs = []
+    dirs = reel_dirs(a)
     silent = next((x for x in dirs if no_speech(x)), None)
     f, b = beats_for(a) if a.music else (None, None)
     if not dirs:
@@ -691,12 +711,22 @@ def mix_sfx(a, tmp, D, base=None, ref=None, below=None):
     return out
 
 
+def reel_dirs(a):
+    """The folder of the reel this master is for: --edit, or the folder of --cover when it is a reel's own (a cover can lie in any
+    folder); else the one reel this render was made for, and none when two reels name the file."""
+    named = [d for d in video_dirs(a) if any((d / f).is_file() for f in ("reel.json", "visual_plan.json", "captions.json", "cut.json"))]
+    made = [] if named else reels_of(a.input)
+    return named or (made if len(made) == 1 else [])
+
+
 def narration_of(a):
-    """The video's folder (--edit, else the folder of --cover) when somebody speaks in it: a "scenes + voice" plan, or a
-    cut with spoken words (a talking head, a voice over your shots), else None (no-speech and "scenes only" videos)."""
-    if no_speech_dir(a) is not None:
+    """The reel's folder (reel_dirs) when somebody speaks in it: a "scenes + voice" plan, or a cut with spoken words (a talking
+    head, a voice over your shots), else None (no-speech and "scenes only" videos). Without --edit a talking head that had lost
+    its sound was mastered as a silent promo (review 2027-01-02)."""
+    dirs = reel_dirs(a)
+    if any(no_speech(d) for d in dirs):
         return None
-    return next((d for d in video_dirs(a) for m in [reel_mode(d)] if m.speech or m.planned == "scenes-voice"), None)
+    return next((d for d in dirs for m in [reel_mode(d)] if m.speech or m.planned == "scenes-voice"), None)
 
 
 def no_narration(a, why):
@@ -735,8 +765,12 @@ def master(a, tmp):
         pre = "afftdn=nf=-50," + pre
     print(f"input: {i0:.1f} LUFS, peak {tp0:.1f} dBFS, noise floor {nf:.1f} dBFS → noise reduction {'YES' if denoise else 'no'}")
 
-    voice = os.path.join(tmp, "voice.wav")
-    loudnorm_2pass(mix_sfx(a, tmp, D), voice, pre, TARGET)
+    voice, src = os.path.join(tmp, "voice.wav"), None
+    if abs(starts_at(a.input)) > 0.01:  # a file not of Remotion: its sound begins after its picture, and a WAV does not keep that
+        src = os.path.join(tmp, "in.wav")
+        run(["ffmpeg", "-y", "-hide_banner", "-i", a.input, "-vn", "-af", "aresample=48000:async=1:first_pts=0", "-c:a", "pcm_s16le", src])
+    sound = mix_sfx(a, tmp, D, base=src)
+    loudnorm_2pass(sound, voice, pre, TARGET)
     mix = voice
 
     if a.music:
@@ -764,7 +798,7 @@ def master(a, tmp):
               f"[1:a]apad=pad_dur=2{fades}[m];"
               f"[m][sc]sidechaincompress=threshold=0.10:ratio=3:attack=20:release=380"
               + (f",{duck}" if duck else "") + "[md];"
-              f"[v][md]amix=inputs=2:duration=first:normalize=0,atrim=0:{D:.3f}[a]")
+              f"[v][md]amix=inputs=2:duration=first:normalize=0,atrim=0:{whole(D)}[a]")
         run(["ffmpeg", "-y", "-hide_banner", "-i", voice, "-i", mus, "-filter_complex", fc, "-map", "[a]",
              "-c:a", "pcm_s16le", mix])
         final = os.path.join(tmp, "final.wav")
@@ -772,9 +806,11 @@ def master(a, tmp):
         mix = final
         print(f"music: from {start:.2f} s of the track, bed {mtarget:.0f} LUFS, gap ~{a.gap:.0f} dB, sidechain 3:1")
 
+    # a sound a few ms shorter than the picture took its last frames away with -shortest; one much shorter is a fault, left for the check
+    pad = ["-af", f"apad=whole_dur={whole(D)}"] if 0 < D + 0.002 - (dur(mix, "a") or 0) < 0.1 else []
     clear = ["-metadata", "comment="] if master_tag(a.input) else []  # a voice master is checked for -14 LUFS
     run(["ffmpeg", "-y", "-hide_banner", "-i", a.input, "-i", mix, "-map", "0:v:0", "-map", "1:a:0",
-         "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-shortest", *clear, "-movflags", "+faststart",
+         *pad, "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-shortest", *clear, "-movflags", "+faststart",
          a.output])
     return report(*acceptance(a.output, D))
 

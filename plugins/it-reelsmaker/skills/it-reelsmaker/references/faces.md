@@ -1,6 +1,6 @@
 # Faces in frame: measured by a model, not by eye
 
-The rule “no text on a face, chin above the subtitles” is checked with numbers. A face-detection model (YuNet) gives a face box on every frame. These boxes are used to compute:
+The rule “no text on a face, chin above the subtitles” is checked with numbers. A face-detection model (YuNet) gives face boxes, by default 4 times a second (`--step`: smaller for fast cuts). These boxes are used to compute:
 - free zones for the hook and cards;
 - subtitle height;
 - meme placement;

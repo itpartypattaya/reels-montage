@@ -5,7 +5,7 @@ Imported by the other scripts (brand.py, reelcfg.py, visual_plan.py, footage.py,
 only, no network access: online sources live in the it-reelsmaker-online add-on, which this module loads only when it
 is installed (see online()).
 """
-import contextlib, filecmp, hashlib, importlib, json, math, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, uuid
+import contextlib, errno, filecmp, hashlib, importlib, json, math, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, uuid
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent
@@ -168,11 +168,46 @@ def publish(docs, tmp, out):
 _HELD = {}
 
 
+def take_lock(lk):
+    """The lock file lk open and locked by this process, or None: another run has it. The system itself lets go when the process
+    ends, killed or not: a file that only existed kept a video closed for an hour after a run was stopped, and a build longer
+    than that hour lost its lock to the next one (review 2027-01-02)."""
+    try:
+        fd = os.open(lk, os.O_RDWR | os.O_CREAT)
+    except PermissionError:  # Windows: it is being deleted right now
+        return None
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not os.path.exists(lk) or not os.path.samestat(os.fstat(fd), os.stat(lk)):
+                raise OSError(errno.EAGAIN, "the run before has just removed this file")
+    except OSError as x:
+        if x.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):  # another run has it
+            os.close(fd)
+            return None
+        warn_once(f"{Path(lk).parent}: this disk has no file locks ({x}): do not run two commands on one video at once")
+    return fd
+
+
+def drop_lock(fd, lk):
+    """Let the next run in, and leave no file behind. On Windows an open file cannot be removed, elsewhere it goes while it is
+    still locked: a run that waits on it sees that and takes a new one."""
+    if os.name == "nt":
+        os.close(fd)
+    with contextlib.suppress(OSError):  # the next run has it already
+        os.unlink(lk)
+    if os.name != "nt":
+        os.close(fd)
+
+
 @contextlib.contextmanager
-def locked(p, timeout=30.0, stale=120.0):
-    """Lock a read-modify-write cycle between runs: a <name>.lock file next to it, created exclusively.
-    Re-entry in the same process doesn't wait. A lock older than `stale` seconds counts as abandoned (its process
-    died) and is removed, so keep only quick work inside: no downloads, no renders."""
+def locked(p, timeout=30.0, stale=None):
+    """Lock a read-modify-write cycle between runs: a <name>.lock file next to it, locked by the system for as long as this
+    process lives (take_lock). Re-entry in the same process doesn't wait. stale: not used any more, the add-on up to 1.9 gives it."""
     key = os.path.normcase(os.path.abspath(p))
     if _HELD.get(key):
         _HELD[key] += 1
@@ -184,33 +219,16 @@ def locked(p, timeout=30.0, stale=120.0):
     lk = Path(key + ".lock")
     lk.parent.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    while True:
-        try:
-            fd = os.open(lk, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, f"{os.getpid()} {time.time():.0f}\n".encode())
-            os.close(fd)
-            break
-        except (FileExistsError, PermissionError):
-            try:
-                if time.time() - lk.stat().st_mtime > stale:
-                    warn(f"removing an abandoned lock {lk.name} (older than {stale:.0f} s)")
-                    lk.unlink()
-                    continue
-            except OSError:
-                pass
-            if time.time() - t0 > timeout:
-                sys.exit(f"the file has been busy in another run for over {timeout:.0f} s: {lk}; try again later "
-                         f"(if no other run is going, delete this .lock)")
-            time.sleep(0.1)
+    while (fd := take_lock(lk)) is None:
+        if time.time() - t0 > timeout:
+            sys.exit(f"the file has been busy in another run for over {timeout:.0f} s: {p}; wait for that run to end, then try again")
+        time.sleep(0.1)
     _HELD[key] = 1
     try:
         yield
     finally:
         _HELD.pop(key, None)
-        try:
-            lk.unlink()
-        except OSError:
-            pass
+        drop_lock(fd, lk)
 
 
 @contextlib.contextmanager
@@ -1200,7 +1218,7 @@ def load_config(edit=None, overrides=None, project=None):
     if note:
         warn_once(note)
     for k, v in tone_settings(rules, doc).items():
-        if prov.get(k) in ("project", "overlay") and k != "meme_size":
+        if prov.get(k) == "project" and k != "meme_size":
             continue  # your own project defaults beat the preset's guesses; meme_size is already capped by the tone
         settings[k], prov[k] = v, f"tone:{rules['preset']}"
     # the profile's defaults: after the project's defaults, under the brand tone's ceiling
@@ -1400,6 +1418,10 @@ def probe(p):
                 pass
             if s.get("duration"):
                 info["dur"] = float(s["duration"])
+            else:  # MKV, WebM: the track's own length is a tag, and the file's is the longest track's (often the sound)
+                m = re.fullmatch(r"(\d+):(\d\d):(\d\d(?:\.\d+)?)", str((s.get("tags") or {}).get("DURATION") or ""))
+                if m and any(float(x) for x in m.groups()):
+                    info["dur"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) - float(s.get("start_time") or 0)
         elif s.get("codec_type") == "audio":
             info["has_audio"] = True
     if d.get("format", {}).get("start_time") not in (None, "N/A"):
@@ -1835,6 +1857,14 @@ def significant(word):
     if NO_SPACE.match(word):
         return word not in NO_SPACE_STOP and (len(word) > 1 or bool(HAN.match(word)))
     return len(word) > 2 and word not in TAKE_STOP
+
+
+def read_words(text):
+    """How many words a text on screen is to read. A script without spaces is counted by its letters, as words_in does: 35 characters
+    of Chinese were one word, and the check gave them 0.8 s (review 2027-01-02). The vowel signs of Thai are no letters of their own."""
+    t = unicodedata.normalize("NFKC", str(text or ""))
+    size = lambda c: 0.5 if HAN.match(c) else 0.25 if "\u3040" <= c <= "\u30ff" else 0.4  # a Thai word is 2-3 letters and its signs  # noqa: E731
+    return len(take_words(NO_SPACE.sub(" ", t))) + math.ceil(round(sum(size(c) for c in t if NO_SPACE.match(c) and c.isalpha()), 6))
 
 
 def words_in(toks):

@@ -45,7 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reels_common import (IMAGE_EXT, PHOTO_EXT, VIDEO_EXT, UnreadablePhoto, brand_file, edit_dir, editing_json, effective, library_dirs, load_config,
                           load_json, online, photo_input, probe, project_root, rel, run, save_json, save_text, score,
                           photo_file, upright_image, upright_size, utf8_stdio, warn)
-from cut import BT709, HALD_IN, extract_path, from_seek, load_cut, look_chain, lut_inputs, still_before, to_sdr
+from cut import BT709, HALD_IN, extract_path, from_seek, load_cut, look_chain, lut_inputs, plain_chain, still_before, to_sdr
 from pic_track import MOVES  # a picture shot's own motion (cut.json picture)
 import photo_move  # noqa: E402  the path of a photo shot with an ROI (cut.json picture shots -> roi)
 
@@ -80,6 +80,25 @@ def rights_blocked(verdicts, why="", explicit=None):
     if explicit:
         return True
     return any(v == "no" for v in (verdicts or {}).values()) and bool(RIGHTS_RE.search(why or ""))
+
+
+def library_ban(c, project, s, brand):
+    """Why the catalog of today does not give this library clip (a candidate of LocalProvider), or None -> (why, True: for third-party
+    rights, no brand may use it). The search leaves such clips out, but a clip found or picked before the ban went into the video
+    (review 2027-01-02)."""
+    if not c or c.get("provider") != "local":
+        return None
+    gone = not Path(str(c.get("path"))).is_file()  # a moved library: by its place in the catalog
+    for d in library_dirs(project, s):
+        root = project / d
+        for x in load_json(root / "_catalog" / "catalog.json") or []:
+            if (x["path"] == c.get("id")) if gone else (Path(x["path"]).name == Path(c["path"]).name and _key(root / x["path"]) == _key(c["path"])):
+                why = f": {x['why']}" if x.get("why") else ""
+                if rights_blocked(verdict_columns(x), x.get("why", ""), x.get("rights_block")):
+                    return f"the library's catalog bans {x['path']} for third-party rights{why}", True
+                if x.get((brand or {}).get("asset_verdicts") or "") == "no":
+                    return f"the library's catalog says no to {x['path']} for this brand{why}", False
+    return None
 
 
 def _key(p):
@@ -880,7 +899,7 @@ def cmd_prepare(a):
     elif a.lut:
         lut = resolve_lut(a.lut, None, None, None)
     try:
-        info = prepare(a.src, a.out, a.dur, a.start, a.fit, a.focus, a.speed, lut, a.lut_strength, a.grade, look)
+        info = prepare(a.src, a.out, a.dur, a.start, a.fit, a.focus, a.speed, lut, a.lut_strength, plain_chain(a.grade, "--grade"), look)
     except ShortSource as ex:
         sys.exit(f"✗ {ex}")
     except RuntimeError as ex:
@@ -924,6 +943,10 @@ def cmd_pick(a):
         i.pop("file", None)
         put_insert(e, i, ("status", "fallback", "file"))
         warn(f"{a.insert}: {i['fallback']}")
+    ban = library_ban(c, o["project"], o["settings"], o.get("brand"))
+    if ban:
+        sys.exit(f"{a.insert}: {ban[0]}. Nothing changed: take another one (pick ... --candidate N), or search again (footage.py plan-search "
+                 f"edit/{e.name} --insert {a.insert})")
     p = PROVIDERS.get(c.get("provider"))
     if not p:
         sys.exit(f"{a.insert}: unknown source {c.get('provider')} (an online source needs the online add-on linked to "
@@ -985,7 +1008,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("providers"); p.add_argument("--edit"); p.set_defaults(fn=cmd_providers)
-    p = sub.add_parser("index"); p.add_argument("--dir", nargs="*"); p.set_defaults(fn=cmd_index)
+    p = sub.add_parser("index"); p.add_argument("--dir", nargs="*", action="extend"); p.set_defaults(fn=cmd_index)
     p = sub.add_parser("describe"); p.add_argument("path"); p.add_argument("text"); p.add_argument("--tags")
     x = p.add_mutually_exclusive_group()
     x.add_argument("--exclude", action="store_true", help="never offer this file as B-roll")
@@ -997,7 +1020,7 @@ def main():
     p = sub.add_parser("plan-search"); p.add_argument("edit"); p.add_argument("--limit", type=int, default=5)
     p.add_argument("--min-score", type=float, default=0.5)
     p.add_argument("--retry", action="store_true", help="search again for inserts this command found no footage for")
-    p.add_argument("--insert", nargs="+", metavar="ID", help="only these inserts (one with no footage found is searched again)")
+    p.add_argument("--insert", nargs="+", action="extend", metavar="ID", help="only these inserts (one with no footage found is searched again)")
     p.add_argument("--query", help="with one --insert: new search words, saved to the insert")
     p.set_defaults(fn=cmd_plan_search)
     p = sub.add_parser("pick"); p.add_argument("edit"); p.add_argument("insert"); p.add_argument("--candidate", type=int, help="its number in the list (default: the one picked before, else 0)")

@@ -90,7 +90,7 @@ visual_plan.py add edit/<id> --kind callout --variant tag --at word:sofa#1 --dur
 The other variants and anchors:
 
 ```
-… --variant badge --lines "$49" "PER MONTH" --source speech …       # a circle 150-260 px across
+… --variant badge --lines '$49' 'PER MONTH' --source speech …       # a circle 150-260 px across
 … --variant ring --radius 90 …                                        # the ring's radius on the rough cut
 … --variant dimension --anchor 150,1150 --to 650,1150 --lines "120 CM" --source speech …
 … --variant line …                                                    # no plate: validate measures the contrast

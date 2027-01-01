@@ -98,7 +98,7 @@ go on the blocks in brackets.
 | **A question -> cards one by one** | `hook` (the question), `point` × 2-4 (one card each, read in turn), `cta` or `punchline` | a wide shot slowed to ×0.8, one place per card | pulse; scenes on strong beats (`visual_plan.py script --bpm`) |
 
 The phrase -> device catalog stays the same as for a voice: a number is a `stat` scene of its own, a list is a `list`
-scene (not a block), a contrast is a `contrast` block. The length is the reading time, not the brief's estimate.
+one (blocks of `script.json`, `references/no-speaker.md`), a contrast is a `contrast` block. The length is the reading time, not the brief's estimate.
 
 ## A 20–30 s video in beats (a guide, not a template)
 

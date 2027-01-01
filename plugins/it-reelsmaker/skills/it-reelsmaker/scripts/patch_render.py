@@ -35,7 +35,7 @@ Output by default: `<render>-patched.mp4`; `--in-place`: after a successful chec
 `<render>.prev.mp4` and the patched one takes its place (handy before master_audio.py). Temporary files go to a temp
 folder and are deleted.
 """
-import argparse, re, shutil, subprocess, sys, tempfile, time
+import argparse, json, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -216,7 +216,7 @@ def recorded(props, old, new, span=None):
     """The fixed file becomes the video's last render (render.json next to the props), so the cover and the audit that
     follow take it and not the one with the mistake (review 2026-12-19). span: (from, to), the seconds rendered again, the
     sound left as it was; what changed since the render and may reach past them is kept in the record (passport.patched)."""
-    f = Path(props).resolve().parent / "render.json" if props and Path(str(props)).is_file() else None
+    f = Path(props).resolve().parent / "render.json" if props and not str(props).lstrip().startswith("{") and Path(str(props)).is_file() else None
     if not f or not f.is_file():
         return
     with locked(f):
@@ -289,7 +289,7 @@ def main():
         if a.props:
             cmd.append(f"--props={a.props}")
         t = time.time()
-        with remotion_tmp(rem, a.props, a.comp) as (_run_dir, extra):  # a run folder of its own, removed afterwards
+        with remotion_tmp(rem, json.loads(a.props) if (a.props or "").lstrip().startswith("{") else a.props, a.comp) as (_run_dir, extra):  # a run folder of its own, removed afterwards
             run(cmd + extra, cwd=rem, what="patch render (Remotion)")
         pm = probe_video(patch)
         if pm["frames"] != k2 - k1:
@@ -307,7 +307,7 @@ def main():
             cmd = [npx(), "--no", "remotion", "render", a.comp, str(wav), "--codec=wav", "--log=error"]
             if a.props:
                 cmd.append(f"--props={a.props}")
-            with remotion_tmp(rem, a.props, a.comp) as (_run_dir, extra):
+            with remotion_tmp(rem, json.loads(a.props) if (a.props or "").lstrip().startswith("{") else a.props, a.comp) as (_run_dir, extra):
                 run(cmd + extra, cwd=rem, what="audio render (Remotion)")
             d = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(wav)], what="ffprobe").stdout or 0)
             if abs(d - n_old / fps) > 2 / fps:  # the video's length changed: its picture needs a full render too

@@ -357,7 +357,12 @@ def cmd_render(a, still=False):
     props = props_path(e, a.props)
     # a piece to look at (--frames, or the same in --extra) is not the video: its own file, and no render.json (it took the
     # full render's name and place, and the cover and the master were made from one second: review 2026-12-19)
-    part = None if still else a.frames or next((m.group(1) for m in [re.search(r"--frames[= ](\S+)", a.extra or "")] if m), None)
+    lex = shlex.shlex(a.extra or "", posix=True)
+    lex.whitespace_split, lex.commenters = True, ""
+    if os.name == "nt":  # a Windows path: the backslash is part of it, not a sign that quotes the next letter
+        lex.escape = ""
+    own = list(lex)  # looked for in the words as Remotion gets them: two spaces after --frames hid the piece
+    part = None if still else a.frames or next((x[9:] if x[8:9] == "=" else y for x, y in zip(own, [*own[1:], ""]) if x == "--frames" or x.startswith("--frames=")), None)
     old = stale_note(e, props)
     if old and not (still or part or a.stale_props):  # 8-10 minutes of a video nobody wants
         sys.exit(f"not rendered: {old}. To render these props as they are: --stale-props")
@@ -379,11 +384,7 @@ def cmd_render(a, still=False):
             cmd.append(f"--concurrency={a.concurrency}")
         if a.frames:
             cmd.append(f"--frames={a.frames}")
-    lex = shlex.shlex(a.extra or "", posix=True)
-    lex.whitespace_split, lex.commenters = True, ""
-    if os.name == "nt":  # a Windows path: the backslash is part of it, not a sign that quotes the next letter
-        lex.escape = ""
-    cmd += list(lex)
+    cmd += own
     out.parent.mkdir(parents=True, exist_ok=True)
     log = e / ("still.log" if still else "render.log")
     rec = {} if still or part else load_json(e / "render.json") or {}
