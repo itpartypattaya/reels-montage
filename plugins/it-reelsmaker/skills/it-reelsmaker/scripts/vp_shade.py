@@ -1,6 +1,7 @@
 """The visual plan's shade command: the darkening behind "Typewriter" subtitles for 4.5:1 contrast. Part of visual_plan.py, with no command line
 of its own: the other scripts take these names from visual_plan."""
 import sys
+from pathlib import Path
 
 from reels_common import (SUB_BLOCK_H, cam_fit, edit_dir, framed_at, framed_source, framed_sub_area, load_config,
                           load_json)
@@ -191,4 +192,4 @@ def cmd_shade(a):
               f"frame {fmt_t(best[2])}); set it in the composition that draws this text")
         return
     print(f"reel.json subtitles_shade: {best[0]:.2f} ({best[1]:.1f}:1 >= {SHADE_TARGET}:1 on the lightest frame "
-          f"{fmt_t(best[2])}) -> reelcfg.py save {a.edit} --set subtitles_shade={best[0]:.2f}")
+          f"{fmt_t(best[2])}) -> reelcfg.py save edit/{Path(a.edit).name} --set subtitles_shade={best[0]:.2f}")

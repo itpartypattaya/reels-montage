@@ -61,7 +61,7 @@ import argparse, json, math, os, re, sys, uuid, wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (ANALYSIS_AF, audio_offset, edit_dir, file_identity, load_json, locked, probe, project_root, run,
+from reels_common import (ANALYSIS_AF, audio_offset, edit_dir, file_identity, load_json, locked, probe, project_root, rel, run,
                           said_text, same_file, save_json, utf8_stdio, warn)
 
 SNIP_MAX = 5.0
@@ -194,7 +194,8 @@ def join_hyphen_parts(words):
         t = str(w.get("text", ""))
         prev = out[-1] if out else None
         if (prev is not None and len(t) > 1 and t[0] in HYPHENS and w.get("type", "word") == "word"
-                and prev.get("type", "word") == "word" and float(w["start"]) - float(prev["end"]) < 0.15):
+                and prev.get("type", "word") == "word" and float(w["start"]) - float(prev["end"]) < 0.15
+                and str(prev["text"])[-1:] not in ".!?…,:;"):  # "No. -Yes." is a reply
             prev["text"] = str(prev["text"]) + t
             prev["end"] = w["end"]
             if "p" in prev or "p" in w:
@@ -233,7 +234,7 @@ def check_doc(doc):
     if not words:
         out.append("no words")
     for k, w in enumerate(words):
-        if not str(w.get("text", "")).strip():
+        if w.get("text") is None or not str(w["text"]).strip():
             out.append(f"word {k}: empty text")
         # numbers, not "1.2" in quotes: float() took the text, and cut.py then failed on it (review 2026-11-17 #20)
         if not all(isinstance(w.get(x), (int, float)) and not isinstance(w.get(x), bool) and math.isfinite(w[x])
@@ -252,7 +253,7 @@ def check_doc(doc):
             and w["end"] - w["start"] > 1.0]
     if long:
         out.append(f"note: {len(long)} word(s) longer than 1 s, a typical sign of a merged retake (SKILL.md step 3): "
-                   + ", ".join(f"{w['text']} {w['start']:.2f}" for w in long[:5]))
+                   + ", ".join(f"{w.get('text')} {w['start']:.2f}" for w in long[:5]))
     return out
 
 
@@ -280,7 +281,7 @@ def cmd_audio(a):
     e = edit_dir(a.edit, project, create=True)
     src = resolve_src(a.source, project, e)
     own_name(e, src, a.force)
-    with locked(e / f"audio16k-{src.stem}.wav", stale=86400):
+    with locked(e / f"audio16k-{src.stem}.wav"):
         own_name(e, src, a.force)  # again: a run for the other recording may have ended while this one waited
         wav, _, off = source_wav(e, src, a.force)
     (e / "transcripts").mkdir(exist_ok=True)  # the folder the transcript is saved into
@@ -308,7 +309,7 @@ def cmd_full(a):
             print(f"cached: {out} (--force to transcribe again)")
             return
         print(f"the cached transcript was made with {' and '.join(other)}: transcribing again", file=sys.stderr)
-    with locked(wav, stale=86400):
+    with locked(wav):
         own_name(e, src, a.force)  # again: a run for the other recording may have ended while this one waited
         wav, identity, off = source_wav(e, src, a.force)
         model = load_model(a.model, a.compute)
@@ -340,7 +341,7 @@ def cmd_snip(a):
     wav = extract_audio(src, e / "snip" / f"{name}.wav", a.start, a.end)
     model = load_model(a.model, a.compute)
     lang, text, words = words_of(model, wav, language, snip=True, offset=a.start, prompt=prompt)
-    save_json(e / "snip" / f"{name}.json", {"language_code": lang, "text": text, "words": words, "source": src.name,
+    save_json(e / "snip" / f"{name}.json", {"language_code": lang, "text": text, "words": words, "source": src.name, "file": rel(src, project),
                                            "from": a.start, "to": a.end, "prompt": prompt})
     how = (f"language {language}" if language else "language detected on the piece (set it with --language)") + (
         f", a {language} prompt with fillers" if prompt else ", no prompt")
@@ -349,15 +350,22 @@ def cmd_snip(a):
         print(f"  {w['start']:8.2f} {w['end']:8.2f}  {w['text']}")
 
 
-def main_transcript(e, project, stem):
-    """The transcript cut.py reads for a source stem: cut.json's "transcript" for the source whose file has this stem,
-    else edit/<id>/transcripts/<stem>.json."""
+def main_transcript(e, project, stem, file=None):
+    """The transcript cut.py reads for a source: cut.json's "transcript" for the source whose file has this stem, else
+    edit/<id>/transcripts/<stem>.json. Two cameras can name their files alike (a/talk.mp4, b/talk.mp4): file, the snip's own one,
+    says which; a snip that does not know it stops here (the words of one camera went into the other's, review 2027-01-02)."""
     from cut import resolve
+    default, found = e / "transcripts" / f"{stem}.json", {}
     for sv in ((load_json(e / "cut.json") or {}).get("sources") or {}).values():
         sv = {"file": sv} if isinstance(sv, str) else sv
-        if isinstance(sv, dict) and sv.get("file") and Path(str(sv["file"])).stem == stem and sv.get("transcript"):
-            return resolve(sv["transcript"], project, e)
-    return e / "transcripts" / f"{stem}.json"
+        if isinstance(sv, dict) and sv.get("file") and Path(str(sv["file"])).stem == stem:
+            found[resolve(sv["file"], project, e).resolve()] = resolve(sv["transcript"], project, e) if sv.get("transcript") else default
+    if file and (own := found.get(resolve(file, project, e).resolve())):
+        return own
+    if len(set(found.values())) > 1:
+        sys.exit(f"cut.json has several sources named {stem}, each with a transcript of its own ({', '.join(f.name for f in found.values())}), and "
+                 f"the snip does not say which one it is of: make it again with transcribe.py snip")
+    return next(iter(found.values()), default)
 
 
 def in_window(w, t0, t1):
@@ -445,7 +453,7 @@ def cmd_splice(a):
     bad = [p for p in check_doc({"words": inwin}) if inwin and not p.startswith("note:")]
     if bad:
         sys.exit(f"{sp}: " + "; ".join(bad))
-    f = main_transcript(e, project, stem)
+    f = main_transcript(e, project, stem, snip.get("file"))
     with locked(f):
         doc = load_json(f)
         if not isinstance(doc, dict) or not isinstance(doc.get("words"), list):

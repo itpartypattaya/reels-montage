@@ -51,7 +51,6 @@ SLEW = 3.0           # dB per s inside a piece
 PEAK_LIMIT = -2.0    # dBFS sample peak after the gain (all channels, own rate): room for the AAC encode
 QUIETEST = -60.0     # dBFS: nothing quieter is speech (silence, a source without sound: its threshold sinks with it)
 SR_OUT = 48000
-BUILD_STALE = 3600   # s: a build's lock older than this is of a run that was killed; a rough cut takes minutes
 
 
 def pmean(dbs):
@@ -325,7 +324,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="only measure final.mp4 (a narration's voice.wav), change nothing")
     a = ap.parse_args()
     e = edit_dir(a.edit, project_root())
-    with contextlib.nullcontext() if a.check else locked(e / "clips", stale=BUILD_STALE):  # cut.py builds in the same folder
+    with contextlib.nullcontext() if a.check else locked(e / "clips"):  # cut.py builds in the same folder
         run_level(a, e)
 
 

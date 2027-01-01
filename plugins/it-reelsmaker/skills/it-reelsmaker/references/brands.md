@@ -209,7 +209,7 @@ The list of allowed styles and the default style are set in `styles`, the subtit
 
 ## In Remotion
 
-The profile is copied into the Remotion project: the JSON to `src/brands/<slug>.json`, the logo and LUT files to `public/brands/<slug>/`. In the copied JSON, rewrite those paths relative to Remotion's `public/` folder (`assets/logo-white.png` → `brands/<slug>/logo-white.png`), otherwise `staticFile` won't find them. The video's code takes them from there:
+The profile is copied into the Remotion project: the JSON to `src/brands/<slug>.json`, the logo and font files to `public/brands/<slug>/` (a LUT stays in the brand: it is laid on by `cut.py`, `look.lut`). In the copied JSON, rewrite those paths relative to Remotion's `public/` folder (`assets/logo-white.png` → `brands/<slug>/logo-white.png`), otherwise `staticFile` won't find them. The video's code takes them from there:
 - colors: `brand.colors.*`;
 - fonts: a loader by family name (`@remotion/google-fonts/<Family>` with `subsets` for the scripts you need, for example `["latin"]` or `["cyrillic","latin"]`; local files via `FontFace`);
 - logos: `staticFile(brand.logos.on_dark)`.

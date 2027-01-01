@@ -10,10 +10,11 @@ from vp_core import (CTA_RE, GEN_FIELDS, KINDS, SOURCES, STATUSES, TRANSITIONS, 
                      load_plan, meets, no_footage, norm_words, plan_duration, plan_path, resolve_at, snapshot, word_pin)
 from vp_scenes import (COVER_MODES, check_scenes, default_box, faces_seen, scene_text, scenes_only_cover, tone_issues,
                        window_issues, with_zones)
+from vp_camera import camera_shots
 from vp_defects import (defect_issues, stranger_issues)
 from passport import measured_note, media_note, reel_mode
-from pic_track import purposes, speaker_parts
-from vp_callouts import (HOOK_BOX, HOOK_UNTIL, _point, callout_at, callout_context, callout_times, check_callouts, hook_lines)
+from pic_track import purposes, shots_id, speaker_parts
+from vp_callouts import (HOOK_BOX, HOOK_UNTIL, _point, callout_at, callout_context, callout_path, callout_times, check_callouts, hook_lines)
 
 
 def profile_issues(e, plan, s, brand, cap, scenes, memes, tail, corner=False, end_kind=None, hook=False):
@@ -107,7 +108,7 @@ def profile_issues(e, plan, s, brand, cap, scenes, memes, tail, corner=False, en
                 if (c.get("kind") != "callout" or c.get("status") == "skipped" or not _point(c.get("anchor"))
                         or not all(isinstance(c.get(k), (int, float)) for k in ("start", "dur")) or c["dur"] <= 0):
                     continue  # broken fields: check_callouts reports them (Antigravity review: a KeyError here)
-                bs = [g["plate"] for g in (callout_at(c, t, ctx) for t in callout_times(c)) if g["v"] > 0]
+                bs = [g["plate"] for g in (callout_at(c, t, ctx) for t in callout_times(c, path=callout_path(c, ctx))) if g["v"] > 0]
                 if not bs:
                     continue
                 x_, y_ = min(b[0] for b in bs), min(b[1] for b in bs)
@@ -286,7 +287,7 @@ def camera_words(e):
     """The words camera.json places its shots on."""
     cam = load_json(e / "camera.json") or {}
     shots = cam.get("shots") if isinstance(cam, dict) else cam
-    return [x["at"] for x in shots or [] if isinstance(x, dict) and "src" not in x and str(x.get("at") or "").startswith("word:")]
+    return [x["at"] for x in (shots if isinstance(shots, list) else []) if isinstance(x, dict) and "src" not in x and str(x.get("at") or "").startswith("word:")]
 
 
 def camera_stray(at, said, plan, cap):
@@ -427,6 +428,9 @@ def cmd_validate(a, quiet=False):
             save_json(plan_path(e), plan)
             if went and not quiet:
                 print(f"the text or the music was timed again; moved with it: {', '.join(went)}")
+    if getattr(a, "cmd", None) == "stage":  # this version's own subtitles: a card was checked against the kind reel.json names
+        s = {**s, **{k: v for k, v in (("subtitles", a.subtitles), ("subtitles_lang", None if a.lang == "none" else a.lang))
+                     if v or k == "subtitles_lang" and a.lang}}
     plan = with_zones(e, plan)  # for the checks below, not saved
     lim = doc.get("limits", {})
     brand = brand or {}
@@ -436,6 +440,11 @@ def cmd_validate(a, quiet=False):
         strays, doubts = camera_strays(e, plan, cap0)
         errs += strays
         warns += doubts
+        if not strays and not no_footage(plan) and (e / "camera.json").is_file():
+            try:  # a file the render cannot use was named only by the stage
+                camera_shots(e, plan, cap0, quiet=True)
+            except SystemExit as x:
+                errs.append(str(x))
     if not plan.get("duration"):
         errs.append("the video length is unknown (no captions.json and no final.mp4): make the rough cut first")
         plan["duration"] = 0.0
@@ -471,7 +480,7 @@ def cmd_validate(a, quiet=False):
     if memes and not s.get("use_memes"):
         errs.append(f"the plan has {len(memes)} meme(s), but use_memes=false (a brand tone no longer turns them on: "
                     f"reelcfg.py save edit/{e.name} --set use_memes=true, or remove the memes)")
-    optional = [x for x in timeline if x["status"] == "ready"]
+    optional = timeline  # planned ones too: this very check makes them ready
     if optional and s.get("use_scenes") is False and not only and plan.get("format") != "silent":
         errs.append(f"the plan has {len(optional)} designed scene(s) ({', '.join(x['id'] for x in optional)}), but "
                     f"use_scenes=false: reelcfg.py save edit/{e.name} --set use_scenes=true, or remove the scenes")
@@ -496,6 +505,10 @@ def cmd_validate(a, quiet=False):
     cutaways = [m for m in memes if m.get("mode") == "cutaway"]
     import faces as fc
     fdata = fc.load(e)
+    for name in dict.fromkeys(k["matte"] for k in plan.get("keep_clear", []) if k.get("matte")):
+        of = (load_json(e / "matte" / f"{name}.json") or {}).get("shots_id")
+        if of and of != shots_id(cap0):  # its lips would move to other words
+            warns.append(f"presenter '{name}': the figure was cut out of an earlier rough cut: matte.py cut edit/{e.name} --name {name} again, then place")
     if not only:
         warns += [m for m in (media_note(e), measured_note(e, "faces.json")) if m]
         marks = fc.not_faces(e)
@@ -674,6 +687,10 @@ def cmd_validate(a, quiet=False):
             if not f or not f.exists():
                 errs.append(f"{tag}: status ready, but the file is missing ({i.get('file')})")
             elif i["kind"] == "broll":
+                from footage import library_ban
+                ban = library_ban(i.get("candidate"), project_root(), s, brand)
+                if ban:  # banned after it was prepared, as a meme above
+                    (errs if ban[1] else warns).append(f"{tag}: {ban[0]}: replace it or mark it skipped")
                 info = probe(f)
                 if (info["w"], info["h"]) != (1080, 1920):
                     warns.append(f"{tag}: the file is {info['w']}x{info['h']}, 1080x1920 expected (footage.py prepare)")

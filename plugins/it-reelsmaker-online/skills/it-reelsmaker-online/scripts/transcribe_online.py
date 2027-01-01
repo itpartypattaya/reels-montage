@@ -222,12 +222,16 @@ def lay_chars(words, text):
     for k, w in enumerate(words):
         for ch in norm(w["text"]):
             lc.append(ch); owner.append(k)
-    cc, punct = [], []
+    cc, punct, before = [], [], ""
     for ch in text or "":
         if norm(ch):
-            cc.append(ch); punct.append("")
+            cc.append(before + ch); punct.append(""); before = ""
+        elif unicodedata.category(ch) in ("Ps", "Pi"):
+            before += ch  # an opening quote or bracket goes with the character after it
         elif not ch.isspace() and cc:
             punct[-1] += ch
+    if before and cc:
+        punct[-1] += before
     dest = [None] * len(cc)
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, lc, [norm(c) for c in cc], autojunk=False).get_opcodes():
         for q, j in enumerate(range(j1, j2)):
@@ -381,11 +385,11 @@ def words_mark(doc):
     return hashlib.sha1(json.dumps(doc.get("words"), ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
 
 
-def keep_old(out, stem, providers):
+def keep_old(out, src, providers):
     """Before the cloud transcript replaces what is there: the local one is kept as <stem>.local.json, and one that
     differs from the kept copy (corrected by hand), or of another kind, is set aside. A cloud one corrected by hand too: the
     corrections were gone with the next --prompt or --force (review 2026-12-23)."""
-    old = load_json(out) or {}
+    old, stem = load_json(out) or {}, src.stem
     if str(old.get("model", "")).startswith(tuple(providers)) and old.get("made") != words_mark(old):
         dest = set_aside(out, stem)
         warn(f"the transcript before this one is kept as {dest.name}"
@@ -393,11 +397,22 @@ def keep_old(out, stem, providers):
                 " (it may hold corrections made by hand)"))
         return
     model = str(old.get("model", ""))
-    keep = out.with_name(f"{stem}.local.json")
+    keep = local_copy(out, src)
     if model.startswith("faster-whisper") and not keep.exists():
         shutil.copyfile(out, keep)
     elif not model.startswith(tuple(providers)) and not (model.startswith("faster-whisper") and load_json(keep) == old):
         set_aside(out, stem)
+
+
+def local_copy(out, src):
+    """Where the local transcript of src is kept: <stem>.local.json, or .local-2.json ... when that name belongs to a recording of its
+    own (take.wav beside take.local.wav: its words and the corrections in them were written over, review 2027-01-02)."""
+    n = 1
+    while True:
+        f = out.with_name(f"{src.stem}.local.json" if n == 1 else f"{src.stem}.local-{n}.json")
+        if not getattr(core, "other_source", lambda *a: None)((load_json(f) or {}).get("source_identity"), src):  # core 1.41
+            return f
+        n += 1
 
 
 def set_aside(out, stem):
@@ -417,8 +432,8 @@ def set_aside(out, stem):
 def local_words(e, src, identity, a):
     """(the local transcript of this source, made now if missing, or None when there is no local model; where the
     transcript that was in use went, when it was set aside for that)."""
-    keep = e / "transcripts" / f"{src.stem}.local.json"
     out = e / "transcripts" / f"{src.stem}.json"
+    keep = local_copy(out, src)
     for f in (out, keep):  # the one in use first: it may be corrected since the copy was made (review 2026-12-23)
         d = load_json(f) or {}
         if (d.get("source_identity") == identity and str(d.get("model", "")).startswith("faster-whisper")
@@ -442,12 +457,12 @@ def local_words(e, src, identity, a):
     return doc, prev
 
 
-def stays(out, base, prev):
+def stays(out, src, base, prev):
     """No cloud text came: the transcript that was in use is in use again (the local one made for the times stays as
     <stem>.local.json); without one the edit goes on with the local transcript."""
     if prev:
         prev.replace(out)
-        warn(f"{out.name} stays as it was; the local transcript made now is {out.stem}.local.json")
+        warn(f"{out.name} stays as it was; the local transcript made now is {local_copy(out, src).name}")
     elif base is not None and not out.exists():
         save_json(out, base)
 
@@ -479,7 +494,7 @@ def transcribe(a, tmp):
         return 2
     if hasattr(core, "own_name"):  # another recording with this file name has its transcript here (core 1.41)
         core.own_name(e, src, a.force)
-    with locked(e / f"audio16k-{src.stem}.wav", stale=86400):
+    with locked(e / f"audio16k-{src.stem}.wav", stale=86400):  # stale: for a core before 1.49
         if hasattr(core, "own_name"):  # again: a run for the other recording may have ended while this one waited
             core.own_name(e, src, a.force)
         wav, identity, off = source_wav(e, src)
@@ -548,13 +563,13 @@ def transcribe(a, tmp):
         warn(f"{a.provider} gives the text only and lays it on the local word times, and there are none (no local "
              f"model, or it heard no words): install the local transcriber (doctor.py) or use another provider. "
              f"Nothing was sent")
-        stays(out, base, prev)
+        stays(out, src, base, prev)
         return 2
     if base is None and not cloud_words:  # no local model: the cloud's own word times cost more, so ask again
         print(f"no local word times, so they would come from {a.provider} {p['words_model']} at "
               f"≈ ${secs / 60 * p['words_usd_min']:.3f} instead of ≈ ${price:.3f}: nothing was sent. After the "
               f"person agrees: --words cloud --yes; or install the local transcriber (doctor.py)")
-        stays(out, base, prev)
+        stays(out, src, base, prev)
         return 2
     upload = wav
     if raw is None and kbps:  # packed only now, after the price was agreed
@@ -562,13 +577,13 @@ def transcribe(a, tmp):
             upload = pack(wav, kbps, tmp)
         except (OSError, subprocess.CalledProcessError) as ex:
             warn(f"could not pack the audio into mp3 ({err_text(ex)}); nothing was sent. Local: {LOCAL}")
-            stays(out, base, prev)
+            stays(out, src, base, prev)
             return 2
         packed = upload.stat().st_size
         if packed > p["max_bytes"]:
             warn(f"the mp3 came out at {packed / 1e6:.1f} MB, over {p['max_bytes'] / 1e6:.0f} MB; "
                  f"nothing was sent. Local: {LOCAL}")
-            stays(out, base, prev)
+            stays(out, src, base, prev)
             return 2
     if raw is None:
         try:
@@ -578,7 +593,7 @@ def transcribe(a, tmp):
         except NoService as ex:
             if not fb:
                 warn(f"{a.provider} {model}: {ex}. The edit goes on with the local transcriber: {LOCAL}")
-                stays(out, base, prev)
+                stays(out, src, base, prev)
                 return 2
             # the person's standing fallback (transcription_fallback): the text from it, on the same local word times
             q = PROVIDERS[fb]
@@ -591,7 +606,7 @@ def transcribe(a, tmp):
                 raw = provider_call(fb, upload, api_key(q["key"]), model, a.language, a.prompt)
             except NoService as ex2:
                 warn(f"{fb} {model}: {ex2}. The edit goes on with the local transcriber: {LOCAL}")
-                stays(out, base, prev)
+                stays(out, src, base, prev)
                 return 2
         raw = {**raw, "request": request}
         save_json(raw_file(used), raw)  # paid for: kept before anything is made of it
@@ -626,13 +641,13 @@ def transcribe(a, tmp):
         warn(f"{label}: the answer is not a usable transcript ({'; '.join(errors[:3])}); kept the raw answer. "
              f"Local: {LOCAL}. --force asks (and pays) again")
         taken()
-        stays(out, base, prev)
+        stays(out, src, base, prev)
         return 2
     if prev:
         warn(f"the transcript before this one is kept as {prev.name}")
     # what is there now: the local run above may have set the old file aside and written its own (review 2026-11-17)
     if out.exists():
-        keep_old(out, src.stem, {a.provider, used})
+        keep_old(out, src, {a.provider, used})
     save_json(out, doc)
     taken()
     for n in problems:

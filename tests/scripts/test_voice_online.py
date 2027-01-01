@@ -674,17 +674,19 @@ def test_paid_requests_of_all_reels_go_one_at_a_time(voice, project, monkeypatch
     # another run (another reel, another terminal) holds it, this run waits and then stops before sending, so two runs
     # cannot both spend the same remaining credits.
     import reels_online as ro
+    from reels_common import take_lock
     own_voice(voice)
     e = script(project, TEXT1)
     turn_on(e)
     pid = plan_id(voice, e, capsys)
     lock = Path(os.path.normcase(os.path.abspath(voice.spend_lock()))).with_name(voice.spend_lock().name + ".lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
-    lock.write_text("4242 0\n")  # another run is spending right now
+    fd = take_lock(lock)  # another run is spending right now
     monkeypatch.setattr(voice, "SPEND_WAIT", 0.3)
     code = call(voice, "run", e, "--yes", "--plan", pid)
     assert "busy" in str(code) and not voice.fake.paid()
     assert lock.is_file() and lock.parent == ro.KEYS_FILE.parent
+    os.close(fd)
 
 
 def test_ambiguous_number_stretches_and_extra_speech_are_errors_and_spoken_signs_keep_their_time(voice):

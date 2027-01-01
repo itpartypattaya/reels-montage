@@ -57,8 +57,9 @@ import argparse, hashlib, json, math, os, re, subprocess, sys, time, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (NO_SPACE, NUMBER_RE, SENTENCE_END, edit_dir, editing_json, file_identity, is_project, load_json, locked, probe,
-                          project_root, project_settings, rel, run, safe_slug, said_text, same_file, save_json, save_text, speaker_of,
+from structure import ASKS
+from reels_common import (NO_SPACE, NUMBER_RE, SENTENCE_END, edit_dir, editing_json, file_identity, file_mark, is_project, load_json, locked, probe,
+                          project_root, project_settings, read_words, rel, run, safe_slug, said_text, same_file, save_json, save_text, speaker_of,
                           utf8_stdio, warn)
 from passport import measured, measured_note, render_state, stage_state  # noqa: E402
 from pic_track import follows_sound  # noqa: E402
@@ -176,7 +177,13 @@ def of_another(e, m, doc):
     """This text names another recording than the series has now. By size, as extract judges the recording: a copy can lose its
     time. A text that names none is not judged."""
     was = doc.get("source_identity") if isinstance(doc, dict) else None
-    return isinstance(was, dict) and source_there(m) and was.get("size") != source_path(e, m).stat().st_size
+    if not isinstance(was, dict) or not source_there(m):
+        return False
+    now, old = source_path(e, m), Path(str(was.get("path") or ""))
+    if was.get("size") != now.stat().st_size:
+        return True
+    # two recorders give files of one size: while the first one is still there, it says itself whether this is a copy of it
+    return old.is_file() and not os.path.samefile(old, now) and file_mark(old) != file_mark(now)
 
 
 def transcript_file(e, m):
@@ -451,7 +458,10 @@ def cmd_import(a):
     except UnicodeDecodeError:
         sys.exit(f"{f} is not UTF-8 or UTF-16 text (Windows-1251?): save it as UTF-8 and import it again")
     if f.suffix.lower() == ".json":
-        doc = json.loads(text)
+        try:
+            doc = json.loads(text)
+        except json.JSONDecodeError as x:
+            sys.exit(f"{f}: not valid JSON (line {x.lineno}, column {x.colno}: {x.msg}): is the file whole?")
         if isinstance(doc, dict) and isinstance(doc.get("words"), list):
             from transcribe import check_doc
             errs = [x for x in check_doc(doc) if not x.startswith("note:")]
@@ -479,7 +489,7 @@ def cmd_import(a):
     if cues[-1]["end"] > dur + 5:
         warn(f"the subtitles run to {tc(cues[-1]['end'])}, the recording is {tc(dur)}: another file or another cut?")
     save_json(e / "cues.json", {"from": f.name, "source": m["source"]["name"], "source_identity": mark, "cues": cues})
-    words = sum(len(c["text"].split()) for c in cues)
+    words = sum(words_said(c["text"]) for c in cues)
     music = sum(1 for c in cues if any(MUSIC_RE.search(t) for t in c.get("tags", [])))
     spk = sorted({c["speaker"] for c in cues if c.get("speaker")})
     print(f"{e / 'cues.json'}: {len(cues)} cues, {words} words, {tc(cues[0]['start'])}-{tc(cues[-1]['end'])}"
@@ -487,6 +497,10 @@ def cmd_import(a):
     if transcript_file(e, m).is_file():
         print(f"note: {transcript_file(e, m).name} (word by word) " + ("is of another recording and is not used" if of_another(
             e, m, load_json(transcript_file(e, m))) else "exists and is used first"))
+
+
+def words_said(t):
+    return read_words(t) if NO_SPACE.search(t) else len(t.split())
 
 
 def outline_lines(e, m):
@@ -503,9 +517,9 @@ def outline_lines(e, m):
             lines.append([c["start"], c["end"], c.get("speaker"), c["text"], marks])
     for k, l in enumerate(lines):
         t = l[3].strip()
-        if t.endswith("?"):
+        if t.endswith(ASKS):
             l[4].append("?")
-        elif k and lines[k - 1][3].strip().endswith("?"):
+        elif k and lines[k - 1][3].strip().endswith(ASKS):
             l[4].append("→")
         if NUMBER_RE.search(t):
             l[4].append("#")
@@ -541,7 +555,7 @@ def cmd_outline(a):
                         + (f"  {mark}" if mark else ""))
         text = "\n".join(body) + "\n"
         (od / f"part-{k + 1:02d}.md").write_text(text, encoding="utf-8")
-        index.append((k + 1, t0, t1, len(mine), sum(len(l[3].split()) for l in mine), len(text)))
+        index.append((k + 1, t0, t1, len(mine), sum(words_said(l[3]) for l in mine), len(text)))
         if a.part == k + 1:
             print(text)
     if a.part:
@@ -726,7 +740,10 @@ def excluded_of(doc, dur):
         s, e = seconds(x.get("start"), "excluded start"), seconds(x.get("end"), "excluded end")
         if s is None and e is None:
             sys.exit(f"excluded {n} ({x.get('why') or 'no reason given'}): give its start, its end or both")
-        out.append({"start": s or 0.0, "end": dur if e is None else e, "why": x.get("why")})
+        r = {"start": s or 0.0, "end": dur if e is None else e, "why": x.get("why")}
+        if r["end"] <= r["start"]:  # it left out nothing, without a word (review 2027-01-02)
+            sys.exit(f"excluded {n} ({x.get('why') or 'no reason given'}): its end {tc(r['end'])} is not after its start {tc(r['start'])}")
+        out.append(r)
     return out
 
 
@@ -910,7 +927,7 @@ def cmd_sheet(a):
     L += ["| # | Title | Rubric | Length | Wave | Status | Check |", "|---|---|---|---|---|---|---|"]
     for c in cards:
         ck = c.get("check") or {}
-        mark = ("not checked" if not ck else count(ck.get("errors"), "error") if ck.get("errors")
+        mark = ("IN AN EXCLUDED STRETCH" if excluded_now(c, doc, m["source"]["duration"]) else "not checked" if not ck else count(ck.get("errors"), "error") if ck.get("errors")
                 else count(ck.get("warnings"), "warning") if ck.get("warnings") else "ok")
         ln = f"~{ck['length']:.0f} s" if ck.get("length") else "—"
         L.append(f"| {c['id']} | {c.get('title', '')} | {c.get('rubric', '—')} | {ln} | {c.get('wave', '—')} | "
@@ -931,7 +948,7 @@ def cmd_sheet(a):
                 L.append(f"- {label}: {c[piece_id]}")
         if c.get("risks"):
             L.append("- Risks: " + "; ".join(c["risks"]))
-        for x in ck.get("errors") or []:
+        for x in dict.fromkeys([*(ck.get("errors") or []), *excluded_now(c, doc, m["source"]["duration"])]):  # named after the check too
             L.append(f"- ⛔ {x}")
         for x in ck.get("warnings") or []:
             L.append(f"- ⚠ {x}")
@@ -1122,6 +1139,7 @@ def cmd_extract(a):
     parent = load_json(tf) if s["kind"] == "words" else None
     lang = (parent or {}).get("language_code") or a.language
     inputs = inputs_of(m, parts, pad, s["rev"])
+    excluded = excluded_of(doc, dur_src)
     pieces = []
     recut = len(rec.get("pieces") or []) != len(parts)  # a piece added or dropped: the old cut.json no longer fits
     from transcribe import check_doc, source_wav
@@ -1129,15 +1147,22 @@ def cmd_extract(a):
         piece_id = chr(97 + k)
         t0 = max(0.0, math.floor((p["start"] - pad) * fps) / fps)
         t1 = min(dur_src, p["end"] + pad)
+        for x in excluded:  # the margin stops at what is left out: those words were in the clip's file and in its transcript, where
+            if x["end"] <= p["start"] + 0.011:  # nothing says any more that they may not be used (review 2027-01-02)
+                t0 = max(t0, min(math.ceil(x["end"] * fps - 1e-6), math.floor(p["start"] * fps)) / fps)
+            if x["start"] >= p["end"] - 0.011:
+                t1 = min(t1, max(x["start"], p["end"]))
         frag = ce / "src" / f"{cid}{piece_id}.mp4"  # the folder's name: short and safe, whatever the recording is called
         old = next((x for x in rec.get("pieces") or [] if x.get("key") == piece_id), None)
-        fresh = (rec.get("inputs") in (inputs, inputs_of(m, parts, pad, s["rev_before"])) and old and same_file(old.get("identity"), frag))
+        same = (rec.get("inputs") in (inputs, inputs_of(m, parts, pad, s["rev_before"])) and old
+                and abs(old["offset"] - t0) < 0.001 and abs(old["end"] - t1) < 0.001)
+        fresh = same and same_file(old.get("identity"), frag)
         if not fresh:
             print(f"piece {piece_id}: {tc(t0)}–{tc(t1)} of {src.name} -> {rel(frag, project)} ...", flush=True)
             cut_piece(src, t0, t1 - t0, frag)
-            recut = True
+            recut = recut or not same  # a file that was only gone is the same seconds again: cut.json, edited since, still fits them
         pr = probe(frag)
-        with locked(ce / f"audio16k-{frag.stem}.wav", stale=86400):
+        with locked(ce / f"audio16k-{frag.stem}.wav"):
             wav, fid, off = source_wav(ce, frag)
         out = ce / "transcripts" / f"{frag.stem}.json"
         how = "slice"
@@ -1815,7 +1840,7 @@ def main():
     p = sub.add_parser("import"); p.add_argument("edit"); p.add_argument("file"); p.add_argument("--force", action="store_true")
     p = sub.add_parser("outline"); p.add_argument("edit"); p.add_argument("--part", type=int)
     p.add_argument("--chunk", type=float, default=CHUNK, help="seconds per part (default 600)")
-    p = sub.add_parser("check"); p.add_argument("edit"); p.add_argument("--clip", nargs="+")
+    p = sub.add_parser("check"); p.add_argument("edit"); p.add_argument("--clip", nargs="+", action="extend")
     p = sub.add_parser("sheet"); p.add_argument("edit")
     p = sub.add_parser("mark"); p.add_argument("edit"); p.add_argument("ids", nargs="+")
     p.add_argument("--as", dest="status", required=True, choices=STATUSES)

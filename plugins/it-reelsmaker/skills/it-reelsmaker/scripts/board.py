@@ -116,6 +116,7 @@ def panels(props, plan, doc, fps, shots=False, transitions=False, defects=()):
     """-> [{frame, label, text, sound, tin, tout, what}] sorted by frame; one panel per frame. defects: picture defects
     (defects.py) as [(defect, how it is handled)], a panel at the middle of each."""
     import visual_plan as vp
+    from vp_scenes import number_language
     tones = {k: v for k, v in (doc.get("scene_tones") or {}).items() if not k.startswith("_")}
     words = (props.get("captions") or {}).get("words") or []
     only = not props.get("video")
@@ -150,7 +151,10 @@ def panels(props, plan, doc, fps, shots=False, transitions=False, defects=()):
             full = vp.text_full_on(sc, typ, lines, tl, fps, words)
         k = max(0, min(full + vp.jround(SETTLE_S * fps), tl["settle_to"] - 1, tl["n"] - 1))
         start = vp.jround(sc["start"] * fps)
-        body = " / ".join(lines + [str(it.get("text", "")) for it in sc.get("items") or [] if isinstance(it, dict) and it.get("text")])
+        # its number, label and button too: every word and figure on screen is approved here
+        rest = vp.scene_text({**sc, "text": {}, "items": None, "what": ""}, number_language(plan, props.get("captions"), plan.get("settings") or {}))
+        body = " / ".join(x for x in [str((sc.get("text") or {}).get("label") or "").strip(), rest.strip("' "), *lines,
+                                      *(str(it.get("text", "")) for it in sc.get("items") or [] if isinstance(it, dict))] if x)
         note = (what.get(sc.get("id")) or {}).get("what") or ""
         add(start + k, f"{sc.get('id')} {typ}/{mode}", body, sc.get("sound"), tl["tin"], tl["tout"], note)
         if transitions and tl["tin"] != "cut":

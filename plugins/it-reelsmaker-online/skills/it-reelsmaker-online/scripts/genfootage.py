@@ -285,8 +285,8 @@ def finish_job(e, i, key):
 
 def uncertain_message(i):
     return (f"{i['id']}: gen.job is submitting/unknown; do not submit again. Check the provider dashboard for "
-            "the request first. Restore its request_id/status_url/response_url to resume, or clear gen.job "
-            "by hand only after confirming no paid request was accepted.")
+            "the request first. To resume: put its request_id, status_url and response_url into gen.job and delete \"state\" there; "
+            "or clear gen.job by hand only after confirming no paid request was accepted.")
 
 
 def reserve_submit(e, i, unchanged=lambda current: True):
@@ -439,6 +439,8 @@ def cmd_run(a):
         g = i.setdefault("gen", {})
         errs, _ = check(i, brand)
         sec = int(num(g.get("seconds"), 6) or 6)
+        if not errs and num(g.get("seconds"), 6) not in (None, sec):  # 4.9 passed the check of the length, and 4 s were ordered
+            errs = [f"{i['id']}: seconds={g['seconds']}: whole seconds only ({spec['durations']})"]
         if not errs and sec not in spec["durations"]:
             errs = [f"{i['id']}: {model} supports {spec['durations']} s, but seconds={sec} (addon.py gen manifest picks one)"]
         if errs:
@@ -450,7 +452,9 @@ def cmd_run(a):
     if not ok:
         return
     orders = [order_of(i, spec, brand) for i in ok]
-    pid = hashlib.sha256(json.dumps(orders, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    # after a job that failed the same clip is a new order with a price of its own: the yes given to the first one is used up
+    lost = [f["request_id"] for i in ok if (f := (i.get("gen") or {}).get("job_failed") or {}).get("request_id")]
+    pid = hashlib.sha256(json.dumps(orders + lost, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
     if not a.yes or a.plan != pid:
         for o in orders:
             print(f"  {o['insert']}: {o['seconds']} s, ≈ ${o['usd']:.2f}")

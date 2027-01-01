@@ -335,6 +335,8 @@ def resolve(dur, bpm, stop=None, resume=None, btn=None, pauses=(), blocks=None):
         kb, tb = on_beat(b, beat)
         if kb <= ka:
             raise MusicError(f"--pause {spec}: shorter than a beat ({beat:.2f} s at {bpm:g} bpm)")
+        if not 0 < ta < tb < dur:
+            raise MusicError(f"--pause {spec} lands on the beats at {ta:g}-{tb:g} s, outside the video (0-{dur:g} s)")
         marks.append({"kind": "pause", "requested": round(a, 3), "at": ta, "beat": ka, "end_requested": round(b, 3),
                       "end": tb, "end_beat": kb})
     # closer than a beat = on the same beat, by number (two neighbouring beats rounded to frames may be 0.567 s apart at

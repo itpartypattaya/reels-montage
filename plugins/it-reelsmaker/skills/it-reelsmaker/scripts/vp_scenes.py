@@ -5,7 +5,7 @@ import filecmp, json, math, re, sys, unicodedata
 from pathlib import Path
 
 from reels_common import (FRAMED_HOOK_MIN, GIF_EXT, IMAGE_EXT, MEME_SIZES, SUB_BLOCK_H, SUB_TOP_KIT, copy_over, edit_dir, framed_area,
-                          framed_at, free_name, inside, load_json, media_kind, numbers, probe, run, ui_zone, voice_mode, warn, HEIF_EXT,
+                          framed_at, free_name, inside, load_json, media_kind, numbers, probe, read_words, run, ui_zone, voice_mode, warn, HEIF_EXT,
                           UnreadablePhoto, photo_file)
 from vp_core import (HEADROOM_BAND, HEADROOM_MIN, SCENE_MODES, STATUSES, TRANSITIONS, WINDOW_DEFAULT, WINDOW_SLOTS,
                      current_settings, editing_plan, find_spoken, fmt_t, format_label, is_inside, item_time, jround, meets,
@@ -428,7 +428,7 @@ def add_scene(a):
         if only and not re.fullmatch(r"-?\d+(\.\d+)?|(beat|marker):.+", a.at.strip()):
             sys.exit("'scenes only' format: there is no speech, so --at is in seconds (3.0) or on the code music (beat:9, marker:button)")
         s, prov, doc, bdir, brand = current_settings(e, plan)
-        read_music(e, plan, a, a.at, *[it.get("at") for it in items or [] if isinstance(it, dict)])
+        read_music(e, plan, a, a.at, *[it.get("at") for it in [*(items or []), inter] if isinstance(it, dict)])
         start = round(resolve_at(a.at, plan, cap) + a.offset, 3)
         # the first mode of the type's own list: a slogan is full, not the experimental split (wave 3); the others
         # were already the first of their list
@@ -548,7 +548,12 @@ def media_issue(f, kind, dur):
     if kind and kind != is_:
         return f"kind {kind}, but the file is {'a video' if is_ == 'video' else 'a picture'}"
     if ext == ".svg":
-        return None if f.stat().st_size else "the file is empty"
+        import xml.etree.ElementTree as ET
+        try:
+            root = ET.parse(f).getroot().tag
+        except (ET.ParseError, LookupError, ValueError):  # LookupError: an encoding nobody knows
+            return "the file does not open: it is damaged, or not what its name says"
+        return None if root.rpartition("}")[2] == "svg" else f"it is no SVG picture (its first element is <{root}>)"
     r = run(["ffmpeg", "-v", "error", "-i", f, "-map", "0:v:0", "-frames:v", "1", "-f", "framecrc", "-"], check=False)
     if not any(x and not x.startswith("#") for x in r.stdout.splitlines()):
         return "the file does not open: it is damaged, or not what its name says"
@@ -642,8 +647,8 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
             for k in ("prefix", "suffix"):
                 if v.get(k) is not None and not isinstance(v[k], str):
                     E(sc, f"value.{k}: a string, not {type(v[k]).__name__}")
-        if typ == "hook" and len(norm_words(" ".join(lines))) > 6:
-            E(sc, f"hook of {len(norm_words(' '.join(lines)))} words > 6: a hook is 2-6 words (longer: quote or slogan)")
+        if typ == "hook" and read_words(" ".join(lines)) > 6:
+            E(sc, f"hook of {read_words(' '.join(lines))} words > 6: a hook is 2-6 words (longer: quote or slogan)")
         items = sc.get("items") or []
         times = []
         need_items = "items" in spec["need"]
@@ -669,13 +674,15 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
             if typ == "chat" and it.get("from") not in CHAT_FROM:
                 E(sc, f"item {k + 1}: from {it.get('from')!r} (must be {', '.join(CHAT_FROM)})")
         most = {"list": 6}.get(typ, 5 if typ == "word" and sc.get("variant") == "timeline" else None)
+        if typ == "word" and sc.get("variant") == "timeline" and len(items) == 1:
+            E(sc, "1 item: the kit draws a timeline of 2-5 points, and of one it draws none: add points, or put the text into text.lines")
         if most and len(items) > most:  # the kit draws no more: the rest was approved in the plan and not in the video
             E(sc, f"{len(items)} items: the kit draws at most {most} in this scene; cut the list or split it into two scenes")
         elif typ == "word" and sc.get("variant") == "funnel" and len(items) > 6:
             E(sc, f"{len(items)} items: a funnel reads with at most 6 bars (their captions get too small); cut it or split it into two scenes")
         elif typ == "list" and len(items) > 5:
             W(sc, f"{len(items)} items: 3-5 work better in a list")
-        if items and (typ in ("hook", "quote", "slogan", "stat", "ui", "cta")
+        if items and (typ in ("hook", "quote", "slogan", "stat", "ui", "cta", "cover")
                       or typ == "word" and sc.get("variant") not in ("funnel", "timeline")):
             E(sc, f"items: the kit draws none in {typ}{' ' + sc['variant'] if sc.get('variant') else ''}, and the plan shows them for approval: "
                   f"put the words into text.lines, or make it a list")
@@ -729,6 +736,10 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
         if not isinstance(sc.get("dur"), (int, float)) or sc["dur"] <= 0:
             E(sc, f"duration {sc.get('dur')}")
             continue
+        at = sc.get("frame_at")
+        if typ == "cover" and at is not None and not (isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= at < D):
+            # the kit took the first frame for -1, and the check for people who may not be shown looked at another one
+            E(sc, f"frame_at {at}: a second of the video, 0-{max(0.0, D - 1 / fps):.2f}")
         if typ == "cover":  # the cover is a still only (poster.py, the cover composition): neither in the video nor in the budget
             continue
         t_end = sc["start"] + sc["dur"]
@@ -749,7 +760,7 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
         label = str(text.get("label") or "")  # the caps label is on screen with the lines: it is read too (T6)
         spoken = " ".join(lines)  # what the speaker may say: the label is not spoken
         anchor_text = " ".join(([label] if label.strip() else []) + lines)
-        nwords = len(norm_words(anchor_text))
+        nwords = read_words(anchor_text)
         full_on = t0 + text_full_on(sc, typ, lines, tl, fps, cw) / fps
         if inter and (inter.get("t") is not None or inter.get("at") is not None):
             try:
@@ -781,7 +792,7 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
                 if t < sc["start"] - 1e-6 or t > exit_t + 1e-6:
                     E(sc, f"item {k + 1} at {fmt_t(t)} is outside the scene {fmt_t(sc['start'])}-{fmt_t(exit_t)}")
             last = [it for it in items if isinstance(it, dict)][-1]
-            anchor_text, nwords = str(last.get("text", "")), len(norm_words(last.get("text", "")))
+            anchor_text, nwords = str(last.get("text", "")), read_words(last.get("text", ""))
             spoken = anchor_text
             full_on = max(t0 + tl["lead"] / fps, max(times)) + tl["inF"] / fps  # itemFrames in the kit: max(lead, its own time)
         elif typ == "stat":

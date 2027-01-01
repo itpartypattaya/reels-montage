@@ -96,14 +96,14 @@ A narration with no picture (every source is sound only: a phone recording, .m4a
 same cut.json into edit/<id>/voice.wav instead of final.mp4 (no look, balance or extract); a second run with nothing
 changed prints "cached" (--force rebuilds). Details: cut_voice.py.
 """
-import argparse, functools, json, math, os, sys, unicodedata
+import argparse, functools, json, math, os, re, sys, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from level import BUILD_STALE, describe as describe_level, level_audio
+from level import describe as describe_level, level_audio
 from passport import media_of
 from pic_track import copy_shots, one_mark
-from reels_common import (PHOTO_EXT, brand_file, edit_dir, file_mark, inside, load_config, load_json, locked, no_gap, probe, project_root, publish,
+from reels_common import (PHOTO_EXT, brand_file, edit_dir, file_mark, inside, load_config, load_json, locked, no_gap, packets_end, probe, project_root, publish, put_in_place,
                           run, safe_slug, said_text, significant, speaker_of, take_words, utf8_stdio, warn, words_in)
 
 FADE = 0.03
@@ -290,6 +290,10 @@ def load_cut(e, project, speed_arg=None):
         if src not in sources:
             sys.exit(f"cut.json: extract {name}: unknown source")
         extras[name] = {**x, "end": validate_range(x, sources[src], fps, f"extract {name}")[1]}
+        if sources[src]["info"].get("w") is None:
+            sys.exit(f"cut.json: extract {name}: its source {src} is sound only, there is no picture to extract")
+        if round((float(extras[name]["end"]) - float(x["start"])) * fps) < 1:  # cut at its own speed, whatever the speech has
+            sys.exit(f"cut.json: extract {name}: shorter than one frame")
     return {"fps": fps, "speed": speed, "sources": sources, "ranges": ranges, **base,
             "fix": fix_map(cut.get("fix")), "fix_at": word_fixes(cut.get("fix_at"), "fix_at", ("to",), sources),
             "retime": word_fixes(cut.get("retime"), "retime", ("start", "end"), sources), "extract": extras,
@@ -305,16 +309,69 @@ def no_speech(e):
     return isinstance(reel, dict) and reel.get("voice") == "none"
 
 
+def split_filters(chain):
+    """A filter chain split at its top-level commas, as ffmpeg reads it: a comma in quotes or after a backslash is part of an
+    argument, and a backslash inside quotes is a plain character."""
+    out, cur, quote, esc = [], "", False, False
+    for ch in chain or "":
+        if esc:
+            cur, esc = cur + ch, False
+        elif ch == "\\" and not quote:
+            cur, esc = cur + ch, True
+        elif ch == "'":
+            cur, quote = cur + ch, not quote
+        elif ch == "," and not quote:
+            out.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    out.append(cur.strip())
+    return [f for f in out if f]
+
+
+# The filters a look may have: color, sharpness, noise and the frame's shape. ffmpeg has others that write a file wherever the chain
+# says (metadata=print:file=...) or load a library, and a project can come from another person (review 2027-01-02)
+LOOK_FILTERS = set("""atadenoise avgblur bilateral bm3d boxblur bwdif cas chromanr chromashift colorbalance colorchannelmixer colorcontrast
+    colorcorrect colorize colorlevels colormatrix colorspace colortemperature convolution crop curves dctdnoiz deband deblock dblur
+    deflicker drawbox drawgrid eq estdif exposure fade fftdnoiz fillborders format gblur geq gradfun grayworld greyedge hflip histeq
+    hqdn3d hsvhold hue huesaturation il lenscorrection limiter lut lut1d lut3d lutrgb lutyuv median monochrome negate nlmeans noise
+    normalize null owdenoise pad pixelize removegrain rgbashift rotate scale selectivecolor setdar setparams setrange setsar smartblur
+    tmix tonemap tpad transpose unsharp vaguedenoiser vflip vibrance vignette w3fdif yadif yaepblur zoompan zscale""".split())
+# curves has an option that writes a file (plot), also without its name, by its place in the list: each of its arguments after the preset is
+# one of these, named, and without a backslash, which ffmpeg reads twice
+CURVES = re.compile(r"preset=\w+|(?:master|m|red|r|green|g|blue|b|all|interp)=[\d./ a-z]*")
+
+
+def plain_chain(chain, label):
+    """A chain of LOOK_FILTERS and nothing else, or the command stops. -> the chain without the commas around it."""
+    chain = str(chain or "").strip().strip(",")
+    if any(c in chain for c in ";[]"):
+        sys.exit(f"{label} must be a plain filter chain (no ';' or '[...]' labels)")
+    bare = re.sub(r"\\.|'[^']*'", "", chain, flags=re.S)
+    if "'" in bare or "\\" in bare:
+        sys.exit(f"{label}: a quote is not closed, or the chain ends with a backslash: {chain}")
+    for f in split_filters(chain):
+        name, _, args = f.partition("=")
+        name = name.partition("@")[0].strip()
+        if name not in LOOK_FILTERS:
+            sys.exit(f"{label}: the filter {name!r} is not one a look may have: color, sharpness, noise and frame filters only "
+                     f"(eq, curves, colorbalance, unsharp, hqdn3d, pad ...)")
+        args = args.replace("'", "")
+        points = args.split(":")
+        points = points[1:] if re.fullmatch(r"\s*\w*\s*", points[0]) else points  # only the first may go without its name: the preset
+        if name == "curves" and not all(CURVES.fullmatch(p.strip()) for p in points):
+            sys.exit(f"{label}: curves takes a preset, or points with the channel's name (curves=red=0/0 1/1:blue=0/0 1/1)")
+        if re.search(r"(?:^|:)\s*/", args.replace("\\", "")) or "psfile" in args:  # /option=file: its value is read from a file
+            sys.exit(f"{label}: {name} takes its values from a file: write them here (a LUT goes into look.lut)")
+    return chain
+
+
 def norm_look(look, e, project, label="look"):
     """A look of cut.json (the video's, or a source's merged over it) -> {grade, correct, lut, lut_mix}: one shape for
     every chain that colors the picture (look_chain), so a place's own color and the video's are applied the same way
     and a LUT is never applied twice."""
     look = look or {}
-    grade = (look.get("grade") or "").strip().strip(",")
-    correct = (look.get("correct") or "").strip().strip(",")
-    for name, chain in (("grade", grade), ("correct", correct)):
-        if any(c in chain for c in ";[]"):
-            sys.exit(f"cut.json: {label}.{name} must be a plain filter chain (no ';' or '[...]' labels)")
+    grade, correct = (plain_chain(look.get(k), f"cut.json: {label}.{k}") for k in ("grade", "correct"))
     lut = look.get("lut")
     if lut == "brand":
         _, _, _, bdir, brand = load_config(e)
@@ -450,8 +507,12 @@ def validate_range(r, source, fps, label):
         s, t, dur = float(r["start"]), float(r["end"]), float(source["info"]["dur"])
     except (KeyError, TypeError, ValueError):
         sys.exit(f"cut.json: {label}: finite start/end and source duration required")
-    if not all(math.isfinite(v) for v in (s, t, dur)) or s < 0 or t <= s or t > dur + 1 / fps:
-        sys.exit(f"cut.json: {label}: invalid range or outside source duration")
+    # a phone's sound may end half a second after its picture, and speech_mask.py proposes the end of the sound
+    over = 1 / fps
+    if dur + over < t <= dur + 1 and source["info"].get("w") is not None and source["info"].get("has_audio"):
+        over = (packets_end(source["path"], "a:0") or dur) - dur
+    if not all(math.isfinite(v) for v in (s, t, dur)) or s < 0 or t <= s or s >= dur or t > dur + over:
+        sys.exit(f"cut.json: {label}: invalid range {s:g}-{t:g} or outside source duration ({dur:.3f} s)")
     last = math.floor(dur * fps + 1e-6) / fps
     if source["info"].get("w") is not None and round(t * fps) > round(last * fps):
         # speech up to the very end of the recording: its sound is often a little longer than its picture, and the build
@@ -1029,6 +1090,9 @@ def check_final(f, fps, expected_frames=None):
 
 
 def extract(c, e):
+    """The cutaways of cut.json -> edit/<id>/<name>.mp4, in their places only when all of them are made: a build that stopped on the second
+    left the first one new beside the old cut (review 2027-01-02)."""
+    done = []
     for name, x in c["extract"].items():
         src = x.get("source") or (next(iter(c["sources"])) if len(c["sources"]) == 1 else None)
         if src not in c["sources"]:
@@ -1037,11 +1101,15 @@ def extract(c, e):
         sv = c["sources"][src]
         s, t = float(x["start"]), float(x["end"])
         out = extract_path(e, name)
+        new = out.with_name(f"{out.stem}.new{out.suffix}")
         lead = still_before(sv["path"], sv["info"], s, 1 / c["fps"])
         run(["ffmpeg", "-v", "error", "-y", "-ss", f"{s - lead:.4f}", "-t", f"{lead + t - s:.4f}", "-i", sv["path"],
              *lut_inputs(sv.get("look") or c), "-filter_complex", video_graph(c, sv, 1.0, lead=lead), "-map", "[v]", "-an", "-frames:v", str(round((t - s) * c["fps"])),
-             "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-movflags", "+faststart", out])
-        print(f"extract: {out.name} ({t - s:.2f} s from {src})")
+             "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-movflags", "+faststart", new])
+        done.append((new, out, f"extract: {out.name} ({t - s:.2f} s from {src})"))
+    for new, out, told in done:
+        put_in_place(new, out)
+        print(told)
 
 
 def auto_balance(e, speed=None):
@@ -1052,7 +1120,7 @@ def auto_balance(e, speed=None):
     not measured on every build (review 2026-10-18). A --ref measurement is never redone by itself: a changed look only
     says so. A balance gain with no record (by hand, or before 1.14) is kept. "balance": false turns it off."""
     import subprocess
-    from balance import frames_key, inputs_key, inputs_same, is_gain_mixer, look_key, split_filters
+    from balance import frames_key, inputs_key, inputs_same, is_gain_mixer, look_key
     raw = load_json(e / "cut.json", {}) or {}
     mark = raw.get("balance")
     look = raw.get("look") if isinstance(raw.get("look"), dict) else {}
@@ -1100,7 +1168,7 @@ def main():
         return rough_cut(a, project, e)
     # two builds of one video share the files of clips/: one laid the other's pieces into its own cut, of the same length, and
     # no check saw it (review 2026-12-23)
-    with locked(e / "clips", stale=BUILD_STALE):
+    with locked(e / "clips"):
         rough_cut(a, project, e)
 
 

@@ -4,12 +4,12 @@ of its own: the other scripts take these names from visual_plan."""
 import hashlib, json, math, re, shutil, sys
 from pathlib import Path
 
-from reels_common import (CORNER_BOX, LINE_FACE_MARGIN, edit_dir, framed_at, framed_source, load_config,
-                          load_json, local_media_args, ui_safe, ui_zone, warn)
+from reels_common import (CORNER_BOX, LINE_FACE_MARGIN, NO_SPACE, edit_dir, framed_at, framed_source, load_config,
+                          load_json, local_media_args, read_words, ui_safe, ui_zone, warn)
 from vp_core import (NUM_RE, STATUSES, _ru, editing_plan, fmt_t, jround, no_footage, overlap, read_need, resolve_at, srgb_lum, word_pin)
 from pic_track import own_motion, pic_shots
 from vp_camera import (camera_at, plan_camera)
-from vp_scenes import (COVER_MODES, RUBRIC_BOX, SCENE_SOURCES, rubric_span, default_box, hidden_windows, hides_subtitles, scene_tone)
+from vp_scenes import (COVER_MODES, RUBRIC_BOX, SCENE_SOURCES, rubric_span, default_box, hidden_windows, hides_subtitles, read_music, scene_tone)
 
 
 def check_callouts(e, plan, s, doc, fdata, callouts, brolls, memes, scenes, corner=False, hook=False, motions=None):
@@ -161,7 +161,7 @@ def check_callouts(e, plan, s, doc, fdata, callouts, brolls, memes, scenes, corn
         # the reading time: fully on screen after the entrance and before the fade
         tin = (tones.get(tn) or {}).get("in", CALLOUT_TIMES["calm_in"])
         busy = (callout_entrance(tin, len(lines) > 1) + (CALLOUT_TIMES["out"] if tin else 0)) / fps
-        n_words = len(" ".join(lines).split())
+        n_words = read_words(" ".join(lines)) if NO_SPACE.search(" ".join(lines)) else len(" ".join(lines).split())
         need = read_need(n_words, R)
         if c["dur"] - busy < need - 1e-6:
             E(c, f"too short to read: {max(0.0, c['dur'] - busy):.2f} s fully on screen after the entrance and before "
@@ -323,6 +323,7 @@ def add_callout(a):
     cap = load_json(e / "captions.json", {})
     w = callout_width(lines, variant)
     with editing_plan(e) as plan:
+        read_music(e, plan, a, a.at)
         start = resolve_at(a.at, plan, cap)
         n = 1 + max([int(i["id"][1:]) for i in plan["inserts"] if i["id"].startswith("l") and i["id"][1:].isdigit()] or [0])
         seg = next((g for g in plan["segments"] if g["start"] <= start < g["end"]), None)

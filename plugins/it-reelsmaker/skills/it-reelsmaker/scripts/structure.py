@@ -69,6 +69,7 @@ INNER = 0.15        # an edge past the 2nd word's start (or before the penultima
 # the next phrase (faster-whisper), which the "retake?" sign would put off a clean teaser
 LONG_WORD = 1.5
 TEASER_WORDS = (3, 12)  # an interjection ("OK, let's go") is not a line; a longer one is not a hook
+ASKS = ("?", "\uff1f")  # the question mark, and the full-width one of Chinese and Japanese
 GLUED = 0.1         # transcript times of two phrases closer than this touch: the pause between them is in a word
 MASK_WIDEN = 4      # 10 ms windows: the speech mask is widened by ~30 ms each side, so raw silence reaches past its gap
 EARLY = 1 / 3       # the slow start looks for its strong line in this share of the speech, never near the end
@@ -163,15 +164,15 @@ def signs(ps, end_of_speech, m=None):
         prev = ps[k - 1] if k else None
         nxt = ps[k + 1] if k + 1 < len(ps) else None
         s = []
-        if t.endswith("?"):
+        if t.endswith(ASKS):
             s.append("question")
-        if t.endswith("!"):
+        if t.endswith(("!", "\uff01")):
             s.append("exclaim")
         if repeated(t):
             s.append("repeat")
         if NUMBER_RE.search(t):  # a number of its own, not the digits of a name (T3: a brand name with digits gave the sign)
             s.append("number")
-        if prev and prev["text"].strip().endswith("?") and not t.endswith("?"):
+        if prev and prev["text"].strip().endswith(ASKS) and not t.endswith(ASKS):
             s.append("answer")
         gap = (nxt["start"] - p["end"]) if nxt else (end_of_speech - p["end"])
         if nxt is not None and m is not None and gap < GLUED:

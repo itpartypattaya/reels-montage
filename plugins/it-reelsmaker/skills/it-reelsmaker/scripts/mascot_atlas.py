@@ -1022,8 +1022,9 @@ def cmd_check(a):
                     errors.append(f"{name}: {kind} is outside the atlas")
                 if kind != "cell" and [w, h] != p["cell"][2:]:
                     errors.append(f"{name}: {kind} is not the size of the pose")
-        if not 1 <= len(p.get("eyes") or []) <= 2:
-            errors.append(f"{name}: eyes needs one or two points")
+        eyes = p.get("eyes")
+        if not isinstance(eyes, list) or not 1 <= len(eyes) <= 2 or not all(nums(pt, 2) for pt in eyes):
+            errors.append(f"{name}: eyes needs one or two points [x, y]")
         for k in ("skin", "ink"):
             if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(p.get(k, ""))):
                 errors.append(f"{name}: {k} must be #rrggbb")

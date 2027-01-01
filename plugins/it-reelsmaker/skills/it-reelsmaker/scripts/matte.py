@@ -36,6 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import picture_of
+from pic_track import shots_id
 from reels_common import local_media_args, inside, safe_slug, edit_dir, load_json, locked, probe, project_settings, put_in_place, run, save_json, ui_safe, utf8_stdio, warn
 
 W, H = 1080, 1920
@@ -259,7 +260,7 @@ class Local:
         res = src.parent / "out"
         res.mkdir(exist_ok=True)
         nice = ["nice", "-n", "19"] if os.name == "posix" and shutil.which("nice") else []
-        with locked(self.lock, timeout=wait, stale=limit + 600):
+        with locked(self.lock, timeout=wait):
             mem = free_mb()  # again under the lock: a previous cut-out has finished, other programs may have grown
             need = MODEL_RAM[self.model] + MEM_RESERVE
             if mem is not None and mem < need:
@@ -342,6 +343,9 @@ def cmd_cut(a, engine=None):
         frames = sorted(src.glob("*.jpg"))
         if not frames:
             raise Fail("ffmpeg produced no frames for the span")
+        if len(frames) < n - 1:  # the figure left before its scene did, and its length was written down as the one asked for
+            raise Fail(f"the video gives {len(frames)} frames of the {n} asked for: it ends at about {a.start + len(frames) / fps:.2f} s "
+                       f"(--to {a.end:g}): an earlier --to")
         # 2. rembg + packaging with edge cleanup, one at a time; memory checked again under the lock
         limit = max(300, est * 3)
         new = tmp / dst.name  # in place only when it is whole: a stopped run left a new figure with the old one's measurements
@@ -350,9 +354,26 @@ def cmd_cut(a, engine=None):
             raise Fail("rembg produced no frames")
         if not info["bbox"]:
             raise Fail("no figure was found in any frame: check the span, or take the window layout without a cut-out")
-        part = out / f".{a.name}.new.webm"
-        shutil.copyfile(new, part)
-        put_in_place(part, dst)
+        # looked at before it takes its place: a cut-out that failed stood where the good one had been (review 2027-01-02)
+        al = run(["ffprobe", "-v", "error", "-show_entries", "stream_tags=alpha_mode", "-of", "csv=p=0", new], check=False).stdout.strip()
+        touch, terr = edge_touch(new)
+        # check frame: the middle of the span over a light and a dark background; a fringe shows on one of them, stuck
+        # furniture or a piece of wall on both
+        made, chk = tmp / "check.png", out / f"{a.name}-check.png"
+        r = check_frame(new, dur / 2, made)
+        errors = []
+        if al != "1":
+            errors.append("the WebM has no alpha (alpha_mode != 1): the figure would be a rectangle; rebuild it")
+        if touch is None:
+            errors.append(f"the source-edge check was not performed ({terr}): place will not work without it")
+        if r.returncode != 0 or not made.exists():
+            errors.append(f"the check frame was not built: {r.stderr.strip()[-300:]}")
+        if errors:
+            raise Fail("; ".join(errors) + (f". {dst.name} is the one from before" if dst.exists() else ""))
+        for f, to in ((made, chk), (new, dst)):
+            part = out / f".{a.name}.new{to.suffix}"
+            shutil.copyfile(f, part)
+            put_in_place(part, to)
     except (Fail, RuntimeError, json.JSONDecodeError, subprocess.TimeoutExpired) as ex:
         sys.exit(f"no cut-out: {ex}")
     finally:
@@ -360,29 +381,16 @@ def cmd_cut(a, engine=None):
         shutil.rmtree(tmp, ignore_errors=True)
     k = W / info["w"]
     bbox = [round(v * k) for v in info["bbox"]] if info["bbox"] else None
-    touch, terr = edge_touch(dst)
     meta = {"from": a.start, "to": a.end, "fps": fps, "frames": info["frames"], "width": width, "model": a.model,
             "video": str(video), "webm": str(dst), "empty_frames": info["empty"],
             "bbox": bbox, "head_top": round(info["head_top_min"] * k) if info["head_top_min"] is not None else None,
-            "seconds": round(time.time() - t0), "touch": touch, "size": dst.stat().st_size}
+            "seconds": round(time.time() - t0), "touch": touch, "size": dst.stat().st_size,
+            **({} if a.video else {"shots_id": shots_id(load_json(e / "captions.json"))})}  # the rough cut its seconds are of
     save_json(out / f"{a.name}.json", meta)
-    al = run(["ffprobe", "-v", "error", "-show_entries", "stream_tags=alpha_mode", "-of", "csv=p=0", dst], check=False).stdout.strip()
-    print(f"{dst}: {info['frames']} frames in {meta['seconds']} s, alpha: {'yes' if al == '1' else 'NO'}; "
+    print(f"{dst}: {info['frames']} frames in {meta['seconds']} s, alpha: yes; "
           f"figure (in 1080x1920 coordinates) {bbox}, top of the head y {meta['head_top']}"
           + (f"; frames without the figure: {info['empty']}" if info["empty"] else ""))
-    errors = []
-    if al != "1":
-        errors.append("the WebM has no alpha (alpha_mode != 1): the figure would be a rectangle; rebuild it")
-    if touch is None:
-        errors.append(f"the source-edge check was not performed ({terr}): place will not work without it")
-    # check frame: the middle of the span over a light and a dark background; a fringe shows on one of them, stuck
-    # furniture or a piece of wall on both
-    chk = out / f"{a.name}-check.png"
-    r = check_frame(dst, dur / 2, chk)
-    if r.returncode == 0 and chk.exists():
-        print(f"check frame: {chk}: look at it before the layout: a fringe, furniture or wall in the mask, cut-off fingers")
-    else:
-        errors.append(f"the check frame was not built: {r.stderr.strip()[-300:]}")
+    print(f"check frame: {chk}: look at it before the layout: a fringe, furniture or wall in the mask, cut-off fingers")
     if touch:
         cut = [f"{k} ({touch[k]} of {touch['frames']} frames)" for k in ("left", "right", "top", "bottom") if touch[k]]
         if cut:
@@ -392,10 +400,6 @@ def cmd_cut(a, engine=None):
             print(f"\u26a0 the figure ends inside its frame (a table or a laptop in front of it) in {touch['inner']} of "
                   f"{touch['frames']} frames, source y {touch['inner_y'][0]}-{touch['inner_y'][1]}: a straight cut that "
                   f"no source edge hides; matte.py place says where it lands on screen")
-    for x in errors:
-        print("✗ " + x)
-    if errors:
-        sys.exit(1)
 
 
 def check_frame(webm, at, chk):

@@ -1,11 +1,11 @@
 """The visual plan's core: its constants and speech patterns, the plan file and the settings snapshot, building
 the spans, time and text helpers, and the ending (hook, end card, sting, corner logo) a stage keeps. Part of visual_plan.py, with no command line
 of its own: the other scripts take these names from visual_plan."""
-import contextlib, datetime, hashlib, math, re, sys, unicodedata
+import contextlib, datetime, hashlib, math, os, re, sys, unicodedata
 from pathlib import Path
 
-from reels_common import (NUMBER_RE, budget, editing_json, effective, load_config, load_json, locked, probe,
-                          save_json, take_words, warn)
+from reels_common import (NUMBER_RE, SENTENCE_END, budget, editing_json, effective, load_config, load_json, locked, probe,
+                          said_text, save_json, take_words, warn, warn_once)
 from passport import reel_mode
 from pic_track import pic_shots, shots_of_words
 
@@ -154,7 +154,26 @@ def load_plan(e):
         comp = gen["remotion"].get("component") if isinstance(gen.get("remotion"), dict) else None
         if comp is not None and not (isinstance(comp, str) and COMPONENT.fullmatch(comp)):
             sys.exit(f"{plan_path(e)}: {i['id']}: gen.remotion.component {str(comp)[:60]!r}: Latin letters, digits and _ only")
+    if p.get("id") != e.name and id_taken(e, p.get("id")):
+        warn_once(f"edit/{e.name} carries the plan of {p.get('id')}, its folder was copied from it: it goes under its own name now ({e.name}), "
+                  f"and the files of {p.get('id')} in the Remotion project are left alone")
+        own_name(p, e.name)
     return p
+
+
+def own_name(p, name):
+    """The plan of a copied video under a name of its own."""
+    p["id"] = name
+    for g in (i["gen"] for i in p.get("inserts") or [] if isinstance(i.get("gen"), dict) and isinstance(i["gen"].get("remotion"), dict)):
+        g["scene_of"] = g.pop("remotion").get("component")  # the scene's code is the first video's too: scaffold makes a copy of it
+
+
+def id_taken(e, vid):
+    """Another folder of edit/ is named vid and has a plan: this one is its copy, and a stage under that name put the copy's rough cut and
+    inserts over the first video's, whose passport still said it is ready (review 2027-01-02). A folder that was only renamed keeps
+    the name its composition reads; whose a name is then, the stage finds out (vp_stage.name_of)."""
+    d = e.parent / str(vid)
+    return plan_path(d).is_file() and not os.path.samefile(d, e)
 
 
 # the fields of an insert that are an object or a list: every command reads them as such
@@ -296,7 +315,7 @@ def phrases(cap, lim):
         if cur:
             prev = cur[-1]
             gap = w["start"] - prev["end"]
-            sentence = re.search(r"[.?!\N{HORIZONTAL ELLIPSIS}]$", prev["text"].strip())
+            sentence = SENTENCE_END.search(prev["text"].strip())
             cut = w.get("seg") != prev.get("seg")
             too_long = w["end"] - cur[0]["start"] > lim["phrase_max_s"]
             if gap > lim["pause_split_s"] or sentence or (cut and gap > 0.12) or too_long:
@@ -340,7 +359,7 @@ def build_plan(e, cap, s, prov, doc):
     for n, ph in enumerate(phs):
         start = 0.0 if n == 0 else round(ph[0]["start"], 3)
         end = round(phs[n + 1][0]["start"], 3) if n + 1 < len(phs) else round(dur or ph[-1]["end"], 3)
-        text = " ".join(w["text"].strip() for w in ph)
+        text = said_text(ph)
         cuts = sorted({w.get("seg") for w in ph if w.get("seg") is not None})  # the sound segments of the phrase
         under = sorted(shots_of_words(ph, cap), key=lambda i: (i is None, i))  # the picture shots under it
         hints = []
@@ -481,8 +500,11 @@ def follow_word(x, plan, cap):
     words, sources = _spoken(cap)
     if said and _anchor_word(pin) and _anchor_word(pin) != (said["word"], said.get("no")):
         said = None  # "at" was put on another word, or another one of the same, by hand after the last check
-    (k, exact), unsure = _find_said(said, words, sources) if said else (None, False), False
-    if k is not None and not exact and _anchor_word(pin) and sum(1 for w in words if plain_word(w["text"]) == said["word"]) == said["of"]:
+    k, exact, unsure = _find_said(said, words, sources) if said else (None, False, False)
+    of_now = sum(1 for w in words if plain_word(w["text"]) == said["word"]) if said else 0
+    if k is not None and not exact and of_now != said["of"]:
+        unsure = True  # near its old second, in a cut that says it more or less often: it may be its neighbor ("yes, yes")
+    elif k is not None and not exact and _anchor_word(pin):
         # near its old second only, in a cut that says it as often as before: a recording whose seconds moved puts another
         # "so" there. The number keeps its phrase then; when the two disagree, a person looks
         n = _word_at(pin, plan, cap, words)
@@ -508,7 +530,9 @@ def follow_word(x, plan, cap):
 
 
 def _find_said(said, words, sources):
-    """(the index of a remembered word (_said) in the cut of now or None, True: at the very second of the recording)."""
+    """(the index of a remembered word (_said) in the cut of now or None, True: at the very second of the recording, True: the cut shows
+    that second fewer times than it did, so the one it was on may be gone: an insert of a teaser that was cut out went to the
+    same words in the middle of the video without a word, review 2027-01-02)."""
     same = lambda w: plain_word(w["text"]) == said["word"]  # noqa: E731
     there = lambda w: w.get("src") is not None and sources.get(w.get("seg")) == said.get("source")  # noqa: E731
     hits = [k for k, w in enumerate(words) if there(w) and same(w) and abs(w["src"] - said["src"]) < 0.02]
@@ -516,7 +540,8 @@ def _find_said(said, words, sources):
     if not hits:  # another transcript, a retime: the same word next to its old second
         near = [(abs(w["src"] - said["src"]), w["src"]) for w in words if there(w) and same(w) and abs(w["src"] - said["src"]) <= SAID_NEAR]
         hits = [k for k, w in enumerate(words) if near and there(w) and same(w) and w["src"] == min(near)[1]]
-    return (hits[max(0, len(hits) - 1 - said.get("later", 0))] if hits else None), exact
+    at = len(hits) - 1 - said.get("later", 0)
+    return (hits[max(0, at)] if hits else None), exact, bool(hits) and at < 0
 
 
 def resolve_at(at, plan, cap):
@@ -658,7 +683,16 @@ def end_tail(a, plan):
         return END_CARD_S
     if getattr(a, "cmd", None) == "stage":
         return END_CARD_S if finish_of(a, plan)[0]["end"] else 0.0
-    return float((plan.get("end_card") or {}).get("seconds") or 0.0)
+    return float((plan.get("end_card") or {}).get("seconds") or 0.0) or (END_CARD_S if preset_finish(plan).get("end") else 0.0)
+
+
+def preset_finish(plan):
+    """The ending of the series' preset, for a video that was not staged yet: its first stage takes it (finish_of), so the check
+    before that counts it too. It called the last scene of a right plan too late for the video's end (review 2027-01-02)."""
+    if plan.get("finish") or plan.get("corner") or plan.get("end_card") or plan.get("hook"):
+        return {}
+    preset = (plan.get("settings") or {}).get("finish")
+    return preset if isinstance(preset, dict) else {}
 
 
 WHY_OLD_FINISH = "a plan staged before 1.22 keeps it under an older name that this version does not read, one staged before 1.13 not at all"
@@ -744,9 +778,9 @@ def end_now(a, plan):
     elif getattr(a, "sting", False):
         kind = "sting"
     else:
-        kind = (plan.get("end_card") or {}).get("kind")
+        kind = (plan.get("end_card") or preset_finish(plan).get("end") or {}).get("kind")
     # a standalone validate also trusts the last stage's record
-    corner = bool(getattr(a, "corner", False)) or bool(plan.get("corner"))
+    corner = bool(getattr(a, "corner", False)) or bool(plan.get("corner") or preset_finish(plan).get("corner"))
     hook = bool(getattr(a, "hook", None)) or bool(plan.get("hook"))
     return kind, corner, hook
 

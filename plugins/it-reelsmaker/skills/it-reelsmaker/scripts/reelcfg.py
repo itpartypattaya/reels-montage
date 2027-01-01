@@ -350,6 +350,9 @@ def cmd_defaults(a):
     if over.get("tone_override"):
         sys.exit("not saved: tone_override is for one video, on the person's request: reelcfg.py save edit/<id> --set "
                  "tone_override=true; a louder brand: brand.py tone")
+    if over.get("voice") == "none":  # cut.py reads it from the video alone, the plan from all the layers: the two disagreed
+        sys.exit("not saved: a video without speech is one video, not a project: reelcfg.py save edit/<id> --set voice=none (a series: "
+                 "reelcfg.py preset save)")
     known = KNOWN | set(addon_keys("SETTING_KEYS_BOOL")) | set(addon_keys("SETTING_KEYS"))
     unset = [RENAMED.get(k, k) for k in (a.unset or [])]
     for k in list(over) + unset:
@@ -374,11 +377,11 @@ def main():
     utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("show"); p.add_argument("edit", nargs="?"); p.add_argument("--set", nargs="*")
+    p = sub.add_parser("show"); p.add_argument("edit", nargs="?"); p.add_argument("--set", nargs="*", action="extend")
     p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_show)
-    p = sub.add_parser("save"); p.add_argument("edit"); p.add_argument("--set", nargs="+", required=True); p.set_defaults(fn=cmd_save)
+    p = sub.add_parser("save"); p.add_argument("edit"); p.add_argument("--set", nargs="+", action="extend", required=True); p.set_defaults(fn=cmd_save)
     p = sub.add_parser("defaults", help="show or edit the project's own defaults (<project>/reel-defaults.json)")
-    p.add_argument("--set", nargs="+"); p.add_argument("--unset", nargs="+"); p.set_defaults(fn=cmd_defaults)
+    p.add_argument("--set", nargs="+", action="extend"); p.add_argument("--unset", nargs="+", action="extend"); p.set_defaults(fn=cmd_defaults)
     p = sub.add_parser("preset", help="a series preset: save one video's answers, use them for the next ones")
     p.add_argument("action", choices=["save", "use", "list"]); p.add_argument("name", nargs="?")
     p.add_argument("edit", nargs="?", help="use: the video to apply the preset to")

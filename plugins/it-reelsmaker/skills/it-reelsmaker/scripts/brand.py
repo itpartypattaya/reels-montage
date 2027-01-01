@@ -802,7 +802,6 @@ def cmd_stage(a):
     if not (rem / "src").is_dir():
         sys.exit(f"not a Remotion project: {rem}")
     pub = inside(rem / "public" / "brands", rem / "public" / "brands" / a.slug, "brand folder")  # slug already checked
-    pub.mkdir(parents=True, exist_ok=True)
     taken = {}
 
     def put(p):
@@ -839,6 +838,17 @@ def cmd_stage(a):
                     f[key] = [put(p) for _, p in found if p]
         return f
 
+    # everything the profile names is looked at before the first copy: a stage that stopped on the second logo left the first one new
+    for k, v in (b.get("logos") or {}).items():
+        ours(v, LOGO_EXT, f"logo {k}", f"Copy it into the brand: brand.py logo {a.slug} <file> --role {k}")
+    faces = list((b.get("fonts") or {}).items()) + [(f"{k}.{r}", look[r]) for k, look in (b.get("looks") or {}).items() if isinstance(look, dict)
+                                                    for r in ("heading", "body") if r in look]
+    for role, f in faces:
+        named = [v for key in ("files", "italic") for v in f.get(key) or []] if isinstance(f, dict) and f.get("source") == "local" else []
+        if named and not [v for v in named if ours(v, FONT_EXT, "font file", f"Copy it to {d / 'assets'} and name it in brand.json as assets/<file>")]:
+            sys.exit(f"font {role}: {', '.join(map(str, named))} not found; nothing staged: the video would be drawn in another font. Copy the "
+                     f"file to {d / 'assets'}, or choose another font (brand.json fonts.{role})")
+    pub.mkdir(parents=True, exist_ok=True)
     logos = {}
     for k, v in (b.get("logos") or {}).items():
         p = ours(v, LOGO_EXT, f"logo {k}", f"Copy it into the brand: brand.py logo {a.slug} <file> --role {k}")
@@ -897,6 +907,14 @@ def read_component(p):
     num = lambda v: int(float(v)) if float(v).is_integer() else float(v)
     return {"box": [num(mb.group(1)), num(mb.group(2))], "anchor": [num(mb.group(3)), num(mb.group(4))],
             "poses": re.findall(r"[\"']([A-Za-z_]+)[\"']", mp.group(1))}, None
+
+
+def drawn_file(rem, component):
+    """The drawn mascot's .tsx, in src/ of the Remotion project: its code runs at every render, and brand.json can come from
+    another person with a path to a file beside it (review 2027-01-02)."""
+    if not re.fullmatch(r"[\w .()/\\-]+", str(component or "")):  # it is written into an import line
+        sys.exit(f"mascot.component {component!r}: a path to a .tsx in src/ of the Remotion project")
+    return inside(rem / "src", rem / component, "the mascot's component")
 
 
 def mascot_ident(slug):
@@ -965,7 +983,7 @@ def stage_mascot(slug, d, b, rem, pub):
     if not kind:
         return None
     if kind == "drawn":
-        got, why = read_component(rem / m.get("component", ""))
+        got, why = read_component(drawn_file(rem, m.get("component")))
         if not got:
             warn(f"mascot: {why}; the mascot is not staged")
             return None
@@ -1010,7 +1028,7 @@ def cmd_mascot(a):
                 comp = comp.resolve().relative_to(rem)
             except ValueError:
                 sys.exit(f"--drawn {a.drawn}: the component lives in the Remotion project {rem}")
-        got, why = read_component(rem / comp)
+        got, why = read_component(drawn_file(rem, comp.as_posix()))
         if not got:
             sys.exit(why)
         if "neutral" not in got["poses"]:
@@ -1048,7 +1066,7 @@ def main():
     p = sub.add_parser("show"); p.add_argument("slug"); p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_show)
     p = sub.add_parser("new")
     p.add_argument("--name", required=True); p.add_argument("--colors", required=True)
-    p.add_argument("--slug"); p.add_argument("--fonts"); p.add_argument("--scan", nargs="*")
+    p.add_argument("--slug"); p.add_argument("--fonts"); p.add_argument("--scan", nargs="*", action="extend")
     p.add_argument("--where", choices=["skill", "project"], default="project",
                    help="project (default): <project>/brands/; skill: brands/ next to the scripts folder, only in a "
                         "personal copy of the skill that already has that folder")
@@ -1057,7 +1075,7 @@ def main():
     p.add_argument("--language", default="en", help="the brand's language code, for example en, ru or th (default en)")
     p.add_argument("--motion", choices=["calm", "lively", "energetic"], help="explicit motion; without the flag it comes from the brand tone")
     p.add_argument("--tone", choices=TONE_PRESETS, help="brand tone; without the flag: expert marked \"unconfirmed\"")
-    p.add_argument("--logo", nargs="*", help="logo files: copied into brands/<slug>/assets/")
+    p.add_argument("--logo", nargs="*", action="extend", help="logo files: copied into brands/<slug>/assets/")
     p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_new)
     p = sub.add_parser("logo", help="add or replace a brand logo (a copy in brands/<slug>/assets/)")
     p.add_argument("slug"); p.add_argument("files", nargs="+")
@@ -1071,7 +1089,7 @@ def main():
     p = sub.add_parser("change"); p.add_argument("slug"); p.add_argument("pairs", nargs="+"); p.set_defaults(fn=cmd_change)
     p = sub.add_parser("tone", help="brand tone: preset + field overrides")
     p.add_argument("slug"); p.add_argument("preset", choices=TONE_PRESETS)
-    p.add_argument("--field", nargs="*", metavar="NAME=VALUE", help="preset fields: memes.max=1 flash_max=1 scene_tone=calm ...")
+    p.add_argument("--field", nargs="*", action="extend", metavar="NAME=VALUE", help="preset fields: memes.max=1 flash_max=1 scene_tone=calm ...")
     p.add_argument("--reset", action="store_true", help="remove the previous overrides")
     p.add_argument("--profile", help="the brand's own tone for this video profile (educational, entertaining, "
                                      "expert-clip, promo, ad); the main tone's preset removes it")

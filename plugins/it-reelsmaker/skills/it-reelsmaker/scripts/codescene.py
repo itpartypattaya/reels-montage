@@ -15,7 +15,7 @@ handled by the online-sources add-on `it-reelsmaker-online`; without it they sta
 Brief fields (insert.gen in visual_plan.json):
   engine (code|model), subject, action, camera, composition, lighting, mood, start, end, [setting], [style], [seconds], [use_from]
 """
-import argparse, hashlib, math, os, re, subprocess, sys
+import argparse, hashlib, math, os, re, shutil, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -251,6 +251,8 @@ def own_scene(plan, iid):
     if i.get("kind") != "broll" or i.get("source") != "generated":
         sys.exit(f"{iid} is not a code scene (kind {i.get('kind')}, source {i.get('source')}): this command is for B-roll with source "
                  f"generated; nothing was changed")
+    if i.get("status") == "skipped":  # the person said no to it: a render made it ready and put it into the video
+        sys.exit(f"{iid} is declined (skipped), nothing was changed. The person wants it after all: set its status to planned in the plan")
     return i
 
 
@@ -351,13 +353,22 @@ def cmd_scaffold(a):
     g = i.setdefault("gen", {})
     g["engine"] = "code"
     sec = math.ceil(num(g.get("seconds"), 6) or 6)
+    from vp_stage import free_name, owner_of
+    other = owner_of(e, pid, rem)
+    if other:  # one name, one file of code: the scene written here would be the other video's
+        sys.exit(f"nothing written: {pid} in the Remotion project is the video of {other.as_posix()}, and its scenes have this name. Give this "
+                 f"video one of its own first: visual_plan.py stage {a.edit} --remotion {a.remotion} --name {free_name(e, pid, rem)}")
     comp = comp_of(plan, i)
     f = inside(rem / "src" / "gen", rem / "src" / "gen" / f"{comp}.tsx", "the scene's file")
     reg = rem / "src" / "gen" / "registry.ts"
     with locked(reg):
         ensure_registry(rem)
         new = registered(reg, comp)  # a registry it cannot go into stops here, before the scene's file is written
-        if f.exists() and not a.force:
+        first = rem / "src" / "gen" / f"{g.get('scene_of')}.tsx"  # a copied video: the scene as it is in the first one, under a name of its own
+        if g.get("scene_of") and first.is_file() and not f.exists() and not a.force:
+            f.write_text(re.sub(rf"\b{re.escape(g['scene_of'])}\b", comp, first.read_text(encoding="utf-8")), encoding="utf-8")
+            print(f"{f}: the scene of {g['scene_of']}, copied; change it here")
+        elif f.exists() and not a.force:
             print(f"{f} already exists; write the scene in it (--force overwrites it with the stub)")
         else:
             fields = "; ".join(f"{k}: {g.get(k)}" for k in FIELDS if g.get(k))
@@ -370,6 +381,7 @@ def cmd_scaffold(a):
         if new != reg.read_text(encoding="utf-8"):
             save_text(reg, new)
     g["remotion"] = {"component": comp, "file": rel(f, rem)}
+    g.pop("scene_of", None)
     put(e, i, ("gen",))
     print(f"{f}\ncomposition {comp} in src/gen/registry.ts; next: write the scene, then "
           f"`codescene.py render {a.edit} {a.insert} --remotion {a.remotion}`")
@@ -413,9 +425,14 @@ def cmd_render(a):
     rem = Path(a.remotion).resolve()
     if not (rem / "package.json").is_file():
         sys.exit(f"not a Remotion project (no package.json): {rem}")
+    if (i.get("gen") or {}).get("scene_of"):
+        sys.exit(f"{a.insert}: this video is a copy, and its scene has no code of its own yet: codescene.py scaffold {a.edit} {a.insert} --remotion "
+                 f"{a.remotion} (it takes the scene over), then render")
     comp = comp_of(plan, i)
     raw = e / "generated" / f"{i['id']}.mp4"
     raw.parent.mkdir(parents=True, exist_ok=True)
+    if not shutil.which(npx()):  # nothing ran, so the scene that is in the video stays in it
+        sys.exit(f"{a.insert}: npx is not found, Node.js is not installed or not on PATH in this shell (doctor.py). Nothing was changed")
     # the clip of the render before steps aside first: after a failed render `ingest` took it for the new one (review 2026-12-23);
     # the new one gets the clip's name when the render has ended well: one that broke off left half a clip under it
     new = raw.with_name(f"{i['id']}.part.mp4")

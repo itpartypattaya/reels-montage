@@ -127,6 +127,8 @@ def choose(L, aspect, faces, keep, size=None, slot=None):
     fx = sum(f[0] + f[2] / 2 for f in faces) / len(faces) if faces else None
     for sz in order[start:]:
         side = L["sizes"][sz]
+        if side > (L.get("brand_max") or side):  # above what the brand's tone allows: the check would refuse the place found here
+            continue
         if aspect < 0.6 or aspect > 1.67:  # a narrow or wide meme with the same long side comes out tiny
             side = max(side, min(L["max_side"], L.get("brand_max") or L["max_side"], round(side * 1.3)))
         w, h = fit(aspect, side)

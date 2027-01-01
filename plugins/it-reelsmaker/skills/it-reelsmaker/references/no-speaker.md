@@ -120,7 +120,7 @@ it takes to read, so a 7-10 s idea of the brief often becomes 13-18 s, and that 
 ```
 
 A block is a text scene: its role gives the type (`hook`, `label` -> hook; `setup`, `translation` -> quote; `point`,
-`punchline` -> slogan; `cta` -> cta), or set `type` (hook, quote, slogan, contrast, cta), `variant`, `mode`, `box`,
+`punchline` -> slogan; `cta` -> cta), or set `type` beside the role (hook, quote, slogan, contrast, cta; every block keeps its `role`), `variant`, `mode`, `box`,
 `tone`, `label`, `accent`, `transition` (a cut by default: the texts hand over at the join), `hold` (seconds the block stays after its reading: the punchline's
 reaction), `what`, `why`. A number and a list are blocks too: `"type": "stat"` with `"value": {"to": 12,
 "suffix": "%"}` (`lines`: what the number is), `"type": "list"` with `"items"`, 2–6 lines of the brief (`lines`: the title); each item

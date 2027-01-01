@@ -1,11 +1,11 @@
 """The visual plan's stage command: the plan and the brand become the props of the Remotion project. Part of visual_plan.py, with no command line
 of its own: the other scripts take these names from visual_plan."""
-import filecmp, os, sys
+import filecmp, os, re, sys
 from pathlib import Path
 
 from reels_common import (at_home, project_of, CORNER_BOX, FRAMED_RADIUS, FRAMED_SUB_GAP, SUB_BLOCK_H, UI_SAFE, copy_over, edit_dir, framed_at,
                           framed_source, framed_sub_area, inside, load_json, project_root, put_in_place, safe_slug, save_json, ui_safe, voice_mode, warn)
-from vp_core import (END_CARD_S, editing_plan, finish_of, jround, load_plan, no_footage, plan_path)
+from vp_core import (END_CARD_S, editing_plan, finish_of, jround, load_plan, no_footage, own_name, plan_path)
 from vp_camera import (camera_shots, subtitle_top, subtitles_in)
 from vp_scenes import (hidden_windows, public_copy, rubric_span, scene_export, scene_keep_entries, span_frames)
 from vp_callouts import (callout_context, callout_keep_entries, callout_path, callout_width)
@@ -74,6 +74,57 @@ def cmd_export(a):
         stage(a, e)
 
 
+def owner_of(e, name, rem):
+    """The folder of another video that goes under this name in the Remotion project, or None: the one staged there last, or, for a video
+    that was renamed, a neighbor with the same name in its plan: which of them the files there are of is not known from here."""
+    was = (load_json(rem / "src" / "plans" / f"{name}.json") or {}).get("edit")
+    others = [(rem / was).resolve()] if was else []
+    if name != e.name:
+        others += [d for d in e.parent.iterdir() if plan_path(d).is_file() and plan_id(d) == name]
+    return next((d for d in others if plan_path(d).is_file() and not os.path.samefile(d, e)), None)
+
+
+def free_name(e, name, rem):
+    """A name for this video that is not the one in question and that no plan has in the Remotion project."""
+    new = re.sub(r"[^A-Za-z0-9_]+", "-", e.name).strip("-") or "video"
+    n, base = 1, new
+    while new == name or (rem / "src" / "plans" / f"{new}.json").is_file():
+        n += 1
+        new = f"{base}-{n}"
+    return new
+
+
+def name_of(a, e, plan, rem):
+    """The name of this video in the Remotion project: public/<name>/, src/plans/<name>.json. Never one that another folder's video has
+    there, unless --name gives it: a copy's rough cut went into the first video's render (review 2027-01-02)."""
+    if a.name:
+        return safe_slug(a.name, "--name", dots=True)
+    name = str(plan["id"])
+    ask = f"give this video a name there: --name {free_name(e, name, rem)}"
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name):
+        sys.exit(f"nothing staged: {name!r} cannot be a folder's name in the Remotion project (Latin letters, digits, - and _): {ask}")
+    other = owner_of(e, name, rem)
+    if other:
+        keep = f"; the one that is in the render now keeps its own with --name {name}" if name != e.name else ""
+        sys.exit(f"nothing staged: {name} in the Remotion project is the video of {other.as_posix()} (this folder is a copy of it, or the other way "
+                 f"round): {ask}{keep}")
+    return name
+
+
+def folder_from(rem, e):
+    try:
+        return Path(os.path.relpath(e, rem)).as_posix()
+    except ValueError:  # another drive
+        return e.as_posix()
+
+
+def plan_id(d):
+    try:
+        return (load_json(plan_path(d)) or {}).get("id")
+    except ValueError:  # another video's broken plan is no matter of this one
+        return None
+
+
 def stage(a, e):
     errs, _ = cmd_validate(a, quiet=True)
     if errs and not a.force:
@@ -90,6 +141,8 @@ def stage(a, e):
     if notes:  # reviews 2026-10-18: a warning and a dropped card made the video 2.6 s shorter, and the next stage was silent
         sys.exit("nothing staged, the plan is unchanged: " + "; ".join(notes))
     end = fin["end"] or {}
+    if len(end.get("lines") or []) > 2:  # the kit draws two: the third was in the plan and not in the video
+        sys.exit(f"nothing staged: the end card has {len(end['lines'])} lines, the kit draws 2: --card \"line 1\" \"line 2\"")
     if kept:
         print(f"kept from {'the last stage' if plan.get('finish') else 'the series preset'}: {', '.join(kept)} "
               f"(--no-hook, --no-corner, --no-end take them off)")
@@ -107,7 +160,11 @@ def stage(a, e):
         if made_from and brand_id(plan["brand"], project_of(e)) not in (None, made_from):
             sys.exit(f"nothing staged: the brand {plan['brand']} changed after it was put into the Remotion project, and the props take that "
                      f"copy: run brand.py stage {plan['brand']} --remotion {a.remotion}, then this stage again")
-    name = safe_slug(a.name or plan["id"], "--name", dots=True)
+    name = name_of(a, e, plan, rem)
+    if name != plan["id"] and owner_of(e, plan["id"], rem):  # a copy named with --name once: its own from now on, the code of its scenes too
+        with editing_plan(e) as p2:
+            own_name(p2, name)
+        own_name(plan, name)
     pub = inside(rem / "public", rem / "public" / name / "inserts", "inserts folder")
     out, skipped, taken = [], [], {}
     for i in plan["inserts"]:
@@ -182,7 +239,7 @@ def stage(a, e):
                       f"callout label(s) (for faces.py audit)")
     # written last: it also says "this video was staged" to the next run (vp_core.finish_of). A first stage that stopped
     # on a missing brand left it behind, and the next one refused as "staged by an older version" (review 2026-12-19)
-    plan_doc = (rem / "src" / "plans" / f"{name}.json", {"id": name, "duration": plan["duration"], "inserts": out,
+    plan_doc = (rem / "src" / "plans" / f"{name}.json", {"id": name, "edit": folder_from(rem, e), "duration": plan["duration"], "inserts": out,
                                                      **({"scenes": scenes} if scenes else {})})
     told = (f"src/plans/{name}.json: {len(out)} insert(s) go into the render" + (f"; no insert (fallback): {'; '.join(skipped)}" if skipped else "")
           + (f"; {len(scenes)} scene(s)" if scenes or any(x.startswith("c") for x in sk) else "")
@@ -357,6 +414,8 @@ def stage(a, e):
     # The full choice goes into "finish" (the next stage keeps it, finish_of); the markers are what validate and the
     # profile's items read (end_tail, end_now, profile_issues)
     with editing_plan(e) as p2:
+        if name == e.name:  # named with --name once: its own from now on
+            p2["id"] = name
         if plan.get("format") == "silent" and not p2.get("script_blocks"):  # a plan of a version before 1.46: from here on an
             from vp_script import block_ids, load_script  # edit of script.json is seen; an existing record is init's alone
             p2["script_blocks"] = block_ids(load_script(e))

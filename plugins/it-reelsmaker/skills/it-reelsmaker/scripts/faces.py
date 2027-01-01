@@ -121,11 +121,17 @@ def available():
     return True, ""
 
 
-def detect(paths, scale=1.0, thr=0.6):
-    """Faces in images -> [[ [x,y,w,h,score], ... ] per image], coordinates x scale. None: the detector is unavailable."""
+def model_ready():
+    """available(), with the reason said."""
     ok, why = available()
     if not ok:
         warn(f"face detection is unavailable: {why}")
+    return ok
+
+
+def detect(paths, scale=1.0, thr=0.6):
+    """Faces in images -> [[ [x,y,w,h,score], ... ] per image], coordinates x scale. None: the detector is unavailable."""
+    if not model_ready():
         return None
     res = []
     for k in range(0, len(paths), 400):  # bounded detector output; paths travel through stdin
@@ -176,6 +182,8 @@ def scan_video(video, step=0.25, raw=False, geometry="auto", frame=None):
         geometry = "source" if sw and sh and sw > sh else "cover"
     if geometry == "source" and not (sw and sh):
         sys.exit(f"could not read the size of {video}; measuring in source geometry is impossible")
+    if not model_ready():  # before the frames are taken out of the video
+        return None
     tmp = Path(tempfile.mkdtemp(prefix="faces-"))
     try:
         if geometry == "source":
