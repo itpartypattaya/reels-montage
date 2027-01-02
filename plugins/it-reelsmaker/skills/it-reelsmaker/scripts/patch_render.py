@@ -40,7 +40,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import patched, stage_marks, stale_note
-from reels_common import command_line, copy_over, load_json, local_media_args, locked, npx, put_in_place, remotion_tmp, save_json
+from reels_common import (command_line, copy_over, load_json, local_media_args, locked, npx, plain_log, put_in_place, remotion_tmp, render_flags,
+                          save_json, starved, STARVED)
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -54,7 +55,7 @@ def run(args, cwd=None, what="command"):
                        errors="replace")
     if r.returncode != 0:
         # the gist of the error is at the start; the tail is a Node/Rust stack trace, drop it
-        txt = re.sub(r"\x1b\[[0-9;]*m", "", (r.stderr or "") + (r.stdout or ""))
+        txt = plain_log((r.stderr or "") + "\n" + (r.stdout or ""))
         keep = [l for l in txt.splitlines() if l.strip() and not re.match(r"\s*(at |\d+: )", l)]
         sys.exit(f"{what} failed (code {r.returncode}):\n" + "\n".join(keep[:12]))
     return r
@@ -285,12 +286,14 @@ def main():
     try:
         # 1. the patch in Remotion
         patch = work / "patch.mp4"
-        cmd = [npx(), "--no", "remotion", "render", a.comp, str(patch), f"--frames={k1}-{k2 - 1}", "--muted", "--log=error"]
+        cmd = [npx(), "--no", "remotion", "render", a.comp, str(patch), f"--frames={k1}-{k2 - 1}", "--muted", *render_flags(rem)]
         if a.props:
             cmd.append(f"--props={a.props}")
         t = time.time()
         with remotion_tmp(rem, json.loads(a.props) if (a.props or "").lstrip().startswith("{") else a.props, a.comp) as (_run_dir, extra):  # a run folder of its own, removed afterwards
-            run(cmd + extra, cwd=rem, what="patch render (Remotion)")
+            r = run(cmd + extra, cwd=rem, what="patch render (Remotion)")
+        if starved((r.stdout or "") + (r.stderr or "")):
+            sys.exit(f"{STARVED}: the render stays as it was. Close other programs (browser windows first) and run the same command again")
         pm = probe_video(patch)
         if pm["frames"] != k2 - k1:
             sys.exit(f"patch: {pm['frames']} frames instead of {k2 - k1}")

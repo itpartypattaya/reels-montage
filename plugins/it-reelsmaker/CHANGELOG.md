@@ -15,6 +15,15 @@ English it is the more exact one. Transcripts you have stay as they are; `--mode
 - **A suspicious spot** heard again with `snip` gets the speech before it when TinyASR hears it: cut out tight it lost words.
 - **Speech far from the microphone**, a hall or a discussion: take `--model medium`, TinyASR leaves out twice as many words there.
 
+## 1.49.1
+
+- **The speaker's face no longer freezes and jumps in the finished video.** When the computer runs out of memory, Remotion puts neighbor
+  frames into the picture and reports no error; such a video counted as good. Now the plugin sees it, renders once more by itself, and if
+  there is still too little memory, says so and does not pass the video on. The same holds for a patch of some seconds and a code scene.
+- **A render takes less memory:** one browser tab and half the store of frames. It is slower: a 3.5 s piece took 58 s instead of 37 on an
+  8 GB laptop. With memory to spare: `kit.py render --concurrency 4`.
+- If a video made before has such a place, render it again. No change in the kit.
+
 ## 1.49.0
 
 Fixes from a full review of the last five releases. After the update run `kit.py update` in your Remotion project (kit 1.27.1: no frame of
