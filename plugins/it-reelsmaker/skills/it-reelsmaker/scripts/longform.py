@@ -440,7 +440,7 @@ def cmd_init(a):
     print(f"{e / 'longform.json'}: {src.name}, {tc(pr['dur'])}, {pr['w']}x{pr['h']}, {pr['fps']} fps"
           + (" (horizontal: the clips use the framed format unless the preset says otherwise)" if horiz else ""))
     print("next, one of:\n"
-          f"  transcribe.py {e.name} \"{rel(src, project)}\"   word by word, locally (~{est:.0f} min on a laptop; run it in "
+          f"  transcribe.py {e.name} \"{rel(src, project)}\"   word by word, locally (faster-whisper ~{est:.0f} min on a laptop, TinyASR for Russian about 3 times quicker; run it in "
           "the background, it is cached)\n"
           f"  longform.py import {e.name} <subtitles.srt|.vtt|.json>   subtitles you already have: no Whisper, ±1-2 s")
 

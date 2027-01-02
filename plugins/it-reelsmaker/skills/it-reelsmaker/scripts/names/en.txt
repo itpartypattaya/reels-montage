@@ -1,0 +1,87 @@
+# How names are written, see ../spelling.py. Five columns between tabs:
+# the name	in Russian letters	kind	sure: heard so, means nothing else	ask: heard so, also an ordinary word
+Telegram		social	telegram,tele gram	
+Instagram		social	instagram,insta gram	
+Facebook		social	facebook	face book
+WhatsApp		social	whatsapp,whats app	what's app
+YouTube		social	youtube	you tube
+TikTok		social	tiktok,tik tok	tick tock
+LinkedIn		social	linkedin	linked in
+Pinterest		social	pinterest	
+Snapchat		social	snapchat,snap chat	
+CapCut		service	capcut	cap cut
+App Store		service	app store,appstore	
+Google Docs		service	google docs	
+Google Drive		service	google drive	
+Google Play		service	google play	
+Gmail		service	gmail,g mail	
+WordPress		service	wordpress	word press
+GitHub		service	github,git hub	
+Canva		service	canva	canvas
+Figma		service	figma	
+Photoshop		service	photoshop	photo shop
+PowerPoint		service	powerpoint	power point
+DaVinci Resolve		service	davinci resolve,da vinci resolve	
+Netflix		brand	netflix	
+Spotify		brand	spotify	
+Airbnb		brand	airbnb,air bnb,air b and b	
+AliExpress		brand	aliexpress,ali express	
+Wildberries		brand	wildberries	
+NVIDIA		it	nvidia,in vidia	
+Microsoft		it	microsoft	
+Samsung		it	samsung	
+SpaceX		it	spacex,space x	
+GoPro		device	gopro	go pro
+iPhone		device	iphone	i phone
+iPad		device	ipad	i pad
+MacBook		device	macbook,mac book	
+AirPods		device	airpods,air pods	
+iOS		device	ios,i o s	
+OpenAI		ai	openai,open ai	
+ChatGPT		ai	chatgpt,chat gpt,chat g p t	
+GPT		ai	gpt,g p t	
+Anthropic		ai	anthropic	
+Claude		ai	claude,claud	clawed
+Claude Code		ai	claude code,claud code	cloud code
+Gemini		ai		gemini
+DeepSeek		ai	deepseek,deep seek	deep seat
+Perplexity		ai		perplexity
+Copilot		ai		copilot
+Hugging Face		ai	hugging face,huggingface	
+HeyGen		ai	heygen	hey gen
+NotebookLM		ai	notebooklm,notebook lm,notebook l m	
+Nano Banana		ai	nano banana	
+Qwen		ai	qwen,quen	
+n8n		ai	n8n,n eight n,n 8 n	
+SEO		term	seo,s e o	
+CRM		term	crm,c r m	
+KPI		term	kpi,k p i	
+API		term	api,a p i	
+A/B test		term	a b test,ab test	
+JavaScript		term	javascript,java script	
+Wi-Fi		term	wi fi,wifi	
+Bluetooth		term	bluetooth	blue tooth
+Elon Musk		person	elon musk,elan musk,elon mask	
+Steve Jobs		person	steve jobs	
+Bill Gates		person	bill gates	
+Sam Altman		person	sam altman,sam altmann	
+Mark Zuckerberg		person	mark zuckerberg,mark zuckerburg	
+Jeff Bezos		person	jeff bezos	
+Pavel Durov		person	pavel durov	
+Jensen Huang		person	jensen huang,jenson huang	
+Tim Cook		person	tim cook	
+Satya Nadella		person	satya nadella	
+Dario Amodei		person	dario amodei,dario amoday	
+Demis Hassabis		person	demis hassabis	
+Ilya Sutskever		person	ilya sutskever	
+Andrej Karpathy		person	andrej karpathy,andre karpathy,andrew karpathy	
+Warren Buffett		person	warren buffett,warren buffet	
+Word		service		word
+Notion		service		notion
+Meta		it		meta
+Reels		social		reels
+Shorts		social		shorts
+Threads		social		threads
+Cursor		ai		cursor
+Whisper		ai		whisper
+Uber		brand	=uber,yuber,euber	

@@ -1,0 +1,73 @@
+# Names of people, and a few other words, that sound like a product and are in no dictionary, written
+# by hand: Ivonne is no iPhone, Тайсон is no Dyson. One
+# word a line, in small letters; a Russian one stands for all its cases.
+# iPhone
+ivane
+ivon
+ivona
+ivone
+ivoni
+ivonie
+ivonn
+ivonna
+ivonne
+ivonny
+ivony
+yvon
+yvona
+yvone
+yvoni
+yvonie
+yvonn
+yvonna
+yvonni
+yvonnie
+yvonny
+айван
+айвон
+айвона
+# HeyGen
+eigen
+eugen
+хаген
+# Claude
+claudi
+claudie
+claudy
+klaudi
+klaudie
+klaudy
+# Dyson
+тайсон
+# Qwen
+гвен
+квинн
+# Gmail
+джамиля
+джемал
+# LEGO
+лика
+# Xiaomi
+сима
+# Docker
+тагир
+# Sony
+санни
+сонни
+# Grok
+крок
+# Павел Дуров
+дурова
+# DJI
+диджей
+# Trello
+дрилл
+# Grafana
+графен
+графон
+графоний
+гравина
+# Ozon: a friend, a pose of yoga, a call to prayer
+асан
+асана
+азан

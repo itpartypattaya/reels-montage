@@ -6,7 +6,7 @@
 Required (exit code 1 if missing): Python 3.9+, ffmpeg and ffprobe with libx264 and the loudnorm filter.
 Recommended: Pillow (contact sheets, covers, logos), Node.js 18+ and a Remotion project (graphics and render).
 Optional: numpy (music.py, music composed in code for a no-speech reel).
-Optional, per feature: faster-whisper and its model (transcribe.py), OpenCV and the YuNet face model (faces.py),
+Optional, per feature: TinyASR, faster-whisper and its model (transcribe.py), OpenCV and the YuNet face model (faces.py),
 rembg and its model (matte.py), libvpx-vp9 in ffmpeg (cut-out figure with alpha).
 Nothing is installed or downloaded by this script: it only prints the commands.
 The Remotion project comes from --remotion, else it-reelsmaker.json -> remotion_dir.
@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kit import KIT, STARTER, diff, gen_missing, kit_version, newer, remotion_fix, remotion_version, script_cmd
+import tinyasr
 from reels_common import (SETTINGS_FILE, editing_json, is_project, load_json, online, project_root, project_settings,
                           remotion_leftovers, utf8_stdio)
 
@@ -91,11 +92,14 @@ def check_python_packages():
     add("Pillow", "recommended", has_module("PIL"), "", INSTALL["pillow"])
     add("numpy (music.py: music composed in code)", "optional", has_module("numpy"), "", INSTALL["numpy"])
     add("OpenCV (faces.py; track.py: callouts that follow an object)", "optional", has_module("cv2"), "", INSTALL["opencv"])
+    gone = tinyasr.missing()
+    add("TinyASR (transcribe.py: Russian)", "recommended", not gone, "" if gone else tinyasr.LABEL,
+        f"missing: {', '.join(gone)}. {tinyasr.INSTALL}")
     fw = has_module("faster_whisper")
     # the model itself is not looked up: its download cache belongs to another tool, and the plugin reads no other
     # tool's folders (1.9.1). transcribe.py loads it from disk only (local_files_only)
     # and stops when it is missing, so the one-time download command is always shown (PR review)
-    add("faster-whisper (transcribe.py)", "optional", fw,
+    add("faster-whisper (transcribe.py: other languages)", "optional", fw,
         "the model is not checked here; download it once before the first transcript: " + INSTALL["whisper-model"] if fw else "",
         INSTALL["faster-whisper"] + "; then the model, once: " + INSTALL["whisper-model"])
 

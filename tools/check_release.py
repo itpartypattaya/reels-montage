@@ -227,7 +227,8 @@ def check_plugin(pdir, private_terms):
         if ext == ".md" and "skills" in f.parts and "!`" in text:  # skill text: an exclamation mark before a backtick runs a shell command
             line = text[: text.index("!`")].count("\n") + 1
             errors.append(f"{rel}:{line}: '!' right before a backtick (Claude Code runs it as a shell command)")
-        if f.name != "README.ru.md" and CYRILLIC.search(text):
+        # the lists of names are words as they are heard, Russian ones too (scripts/names/, read by spelling.py)
+        if f.name != "README.ru.md" and "/scripts/names/" not in rel and CYRILLIC.search(text):
             line = next(i for i, l in enumerate(text.splitlines(), 1) if CYRILLIC.search(l))
             errors.append(f"{rel}:{line}: Cyrillic text in the English tree")
         if name == CORE:

@@ -86,3 +86,12 @@ def test_a_forbidden_word_or_cyrillic_in_a_file_name_is_an_error(tmp_path, monke
                                                    "references/\u0437\u0430\u043c\u0435\u0442\u043a\u0438.md": b"notes\n"})
     assert any("pexels_search.py" in e and "file name" in e for e in errors), errors
     assert any("references/" in e and "Cyrillic" in e and "file name" in e for e in errors), errors
+
+
+def test_the_lists_of_names_may_be_russian_and_nothing_else_may(tmp_path, monkeypatch):
+    # words as they are heard in Russian speech; what the directory refuses is refused in them too
+    word = "\u0437\u0443\u043c\n".encode()
+    errors, _ = fake_core(tmp_path, monkeypatch, {"skills/x/scripts/names/ru.txt": word, "skills/x/scripts/notes.txt": word})
+    assert [e.split(":")[0].rsplit("/", 1)[1] for e in errors if "Cyrillic" in e] == ["notes.txt"], errors
+    errors, _ = fake_core(tmp_path / "2", monkeypatch, {"skills/x/scripts/names/ru.txt": b"midjourney\n"})
+    assert any("names/ru.txt" in e for e in errors), errors

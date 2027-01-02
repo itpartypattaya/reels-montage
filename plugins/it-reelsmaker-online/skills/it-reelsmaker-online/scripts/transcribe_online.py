@@ -9,7 +9,7 @@ Part of the it-reelsmaker-online add-on; run through the core:
 Why two sources. Measured on a 97 s phone video (Russian): OpenAI's gpt-transcribe wrote the cleanest text (it caught
 a word the local model dropped and a case ending it got wrong), but it returns no time for words; whisper-1 returns
 word times, but they were off by more than 0.15 s for one word in five (a word's start placed on its last sound),
-while the local faster-whisper times matched the audio. Subtitles and edges need the time, so by default
+while the local times (TinyASR or faster-whisper) matched the audio. Subtitles and edges need the time, so by default
 (--words local) the local transcript stays the skeleton and the cloud text is laid onto it:
   - the same word: local time, the cloud's spelling and punctuation;
   - a different word in the same place: local time, the cloud's word (the local one is kept in "local");
@@ -398,10 +398,23 @@ def keep_old(out, src, providers):
         return
     model = str(old.get("model", ""))
     keep = local_copy(out, src)
-    if model.startswith("faster-whisper") and not keep.exists():
+    if model.startswith(LOCAL_MODELS) and not keep.exists():
         shutil.copyfile(out, keep)
-    elif not model.startswith(tuple(providers)) and not (model.startswith("faster-whisper") and load_json(keep) == old):
+    elif not model.startswith(tuple(providers)) and not (model.startswith(LOCAL_MODELS) and load_json(keep) == old):
         set_aside(out, stem)
+
+
+LOCAL_MODELS = ("faster-whisper", "tinyasr")  # what the core's transcribe.py writes as "model"
+
+
+def timed_by(base):
+    """The local model whose word times a cloud text lies on, for the transcript's label."""
+    return next((m for m in LOCAL_MODELS if str((base or {}).get("model", "")).startswith(m)), LOCAL_MODELS[0])
+
+
+def made_by(doc, provider, model):
+    """Is this transcript the provider's text on local word times, whichever local model they came from?"""
+    return doc.get("model") in [f"{provider} {model} text + {m} timing" for m in LOCAL_MODELS]
 
 
 def local_copy(out, src):
@@ -436,16 +449,17 @@ def local_words(e, src, identity, a):
     keep = local_copy(out, src)
     for f in (out, keep):  # the one in use first: it may be corrected since the copy was made (review 2026-12-23)
         d = load_json(f) or {}
-        if (d.get("source_identity") == identity and str(d.get("model", "")).startswith("faster-whisper")
+        if (d.get("source_identity") == identity and str(d.get("model", "")).startswith(LOCAL_MODELS)
                 and same_request(d, SimpleNamespace(language=a.language, prompt=None))):
             if f is out:
                 shutil.copyfile(out, keep)
             return d, None
     prev = set_aside(out, src.stem)
     try:
-        core.cmd_full(SimpleNamespace(edit=a.edit, source=a.source, force=True, model="medium", compute="int8",
-                                      language=a.language))
-    except SystemExit as ex:  # no faster-whisper or no model on this computer
+        # a core with TinyASR (1.50) chooses the model by the language; one before it needs the name
+        core.cmd_full(SimpleNamespace(edit=a.edit, source=a.source, force=True, compute="int8", language=a.language,
+                                      model=None if hasattr(core, "tinyasr") else "medium", names="", spelling="official"))
+    except SystemExit as ex:  # no local model on this computer
         warn(f"no local transcript ({ex}); word times come from the cloud (--words cloud)")
         return None, None
     finally:
@@ -504,17 +518,16 @@ def transcribe(a, tmp):
     cloud_words = a.words == "cloud"
     model = p["words_model"] if cloud_words else p["text_model"]
     price = secs / 60 * (p["words_usd_min"] if cloud_words else p["text_usd_min"])
-    label = f"{a.provider} {model}" + ("" if cloud_words else " text + faster-whisper timing")
+    label = f"{a.provider} {model}"
     old = load_json(out) or {}
     fresh = out.exists() and not a.force and old.get("source_identity") == identity and same_request(old, a)
-    if fresh and old.get("model") == label:
-        print(f"cached: {out} ({label}; --force to transcribe again)")
+    if fresh and (old.get("model") == label if cloud_words else made_by(old, a.provider, model)):
+        print(f"cached: {out} ({old['model']}; --force to transcribe again)")
         return 0
     # the fallback's text, made when the main provider failed, is a finished transcript of the same source: a second run
     # does not send the audio to both again (Codex review); --force tries the main provider anew
     fbn = None if cloud_words else fallback_name(e, a.provider)
-    if (fbn and fresh
-            and old.get("model") == f"{fbn} {PROVIDERS[fbn]['text_model']} text + faster-whisper timing"):
+    if fbn and fresh and made_by(old, fbn, PROVIDERS[fbn]["text_model"]):
         print(f"cached: {out} ({old['model']}, the fallback; --force to try {a.provider} again)")
         return 0
     size = wav.stat().st_size
@@ -538,7 +551,7 @@ def transcribe(a, tmp):
         raw = paid_answer(raw_file(fbn), {**asked, "model": q}, a.force)
         if raw is not None:
             used, model, request = fbn, q, {**asked, "model": q}
-            label = f"{fbn} {q} text + faster-whisper timing"
+            label = f"{fbn} {q}"
     if raw is not None:
         price = 0.0
         print(f"  {used} has already answered this request ({raw_file(used).name}): nothing is sent or paid"
@@ -600,7 +613,7 @@ def transcribe(a, tmp):
             warn(f"{a.provider} {model}: {ex}. Fallback: {fb} {q['text_model']} (text only, the local word times; "
                  f"≈ ${secs / 60 * q['text_usd_min']:.4f})")
             used, model, price = fb, q["text_model"], secs / 60 * q["text_usd_min"]
-            label = f"{fb} {model} text + faster-whisper timing"
+            label = f"{fb} {model}"
             request = {**asked, "model": model}
             try:
                 raw = provider_call(fb, upload, api_key(q["key"]), model, a.language, a.prompt)
@@ -631,7 +644,7 @@ def transcribe(a, tmp):
         words, rep = lay_text(join(local) if join else local, text)
         lang = a.language or base.get("language_code") or ""
     doc = {"language_code": lang, "text": text, "words": words, "source": src.name, "source_identity": identity,
-           "model": label, "timeline": "video", "audio_offset": off}
+           "model": label if cloud_words else f"{label} text + {timed_by(base)} timing", "timeline": "video", "audio_offset": off}
     if a.prompt:
         doc["prompt"] = a.prompt
     doc["made"] = words_mark(doc)

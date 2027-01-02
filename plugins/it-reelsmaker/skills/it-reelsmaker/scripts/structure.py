@@ -129,7 +129,8 @@ def phrases(words, breaks=()):
                         "inner": (float(cur[1]["start"]), float(cur[-2]["end"])) if len(cur) > 1 else None,
                         "est": sum(1 for w in cur if w.get("est")),
                         "suspect": [str(w["text"]).strip() for w in cur
-                                    if not 0.02 <= float(w["end"]) - float(w["start"]) <= LONG_WORD],
+                                    if not 0.02 <= float(w["end"]) - float(w["start"])
+                                    <= LONG_WORD * (len(str(w.get("heard", "")).split()) or 1)],  # a name heard as several words
                         "unfinished": bool(UNFINISHED.search(str(cur[-1]["text"]).strip()))})
             cur.clear()
 

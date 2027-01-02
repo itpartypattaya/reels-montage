@@ -2,6 +2,11 @@
 
 What changed in IT Reelsmaker Online. The newest version is on top.
 
+## 1.11.0
+
+- **A local transcript by TinyASR** (the core from 1.50) gives the word times for a cloud text, as one by faster-whisper does. An earlier
+  version of the add-on sets such a transcript aside and hears the sound again with faster-whisper.
+
 ## 1.10.0
 
 - **Money.** A “yes” to a clip that failed does not buy the next try: it is a new plan with its own price. Seconds with a fraction are

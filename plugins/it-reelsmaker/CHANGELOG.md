@@ -2,6 +2,19 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.50.0
+
+**Russian speech is heard by another model, TinyASR.** On six phone recordings it got 3.6 % of the words wrong, faster-whisper medium
+6.0 %; it does not glue a pause or a repeated phrase into one word, needs 40 MB instead of 1.5 GB and a fifth of the memory. It is
+installed once, after your yes (`references/speech.md`). Until then, and for every other language, faster-whisper works as before: in
+English it is the more exact one. Transcripts you have stay as they are; `--model tinyasr` makes a new one.
+
+- **Names are written right.** “Chat gee pee tee” becomes ChatGPT, “epstor” App Store, in Russian and in English speech, with either
+  model: about 300 products, companies and people. Every change is printed; where a word may be a name or an ordinary word (the zoom of a
+  lens), you are asked. `--names "Acme, GitHub"` names what will be said, `--spelling russian` or `heard` writes names another way.
+- **A suspicious spot** heard again with `snip` gets the speech before it when TinyASR hears it: cut out tight it lost words.
+- **Speech far from the microphone**, a hall or a discussion: take `--model medium`, TinyASR leaves out twice as many words there.
+
 ## 1.49.0
 
 Fixes from a full review of the last five releases. After the update run `kit.py update` in your Remotion project (kit 1.27.1: no frame of
