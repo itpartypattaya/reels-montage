@@ -19,8 +19,8 @@ import argparse, hashlib, math, os, re, shutil, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import (SKILL, command_line, edit_dir, effective, forbidden_hits, inside, locked, npx, online, rel, remotion_tmp,
-                          safe_slug, save_json, save_text, utf8_stdio, warn)
+from reels_common import (SKILL, command_line, edit_dir, effective, forbidden_hits, inside, locked, npx, online, plain_log, rel, remotion_tmp,
+                          render_flags, safe_slug, starved, STARVED, save_json, save_text, utf8_stdio, warn)
 from vp_core import COMPONENT
 
 FIELDS = ["subject", "action", "camera", "composition", "lighting", "mood", "start", "end"]
@@ -444,11 +444,13 @@ def cmd_render(a):
         i.pop("file", None)
         put(e, i)
     # --no: use the project's own Remotion, never install packages on the fly
-    cmd = [npx(), "--no", "remotion", "render", comp, str(new), "--codec=h264", "--muted", "--log=error"]
+    cmd = [npx(), "--no", "remotion", "render", comp, str(new), "--codec=h264", "--muted", *render_flags(rem)]
     try:
         with remotion_tmp(rem):  # its temp files go when it ends; a code scene keeps the whole public/
             r = subprocess.run(command_line(cmd), cwd=rem, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        code, out, err = r.returncode, r.stdout, r.stderr
+        code, out, err = r.returncode, plain_log(r.stdout), plain_log(r.stderr)
+        if code == 0 and starved(r.stdout + r.stderr):
+            code, err = 1, f"{STARVED}. Close other programs and render again"
     except OSError as ex:  # npx is not installed or not on PATH
         code, out, err = 1, "", f"npx: {ex}"
     if code == 0 and new.exists():

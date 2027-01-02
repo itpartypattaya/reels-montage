@@ -3,7 +3,7 @@
   python scripts/kit.py new reels                # a new Remotion project in ./reels with the kit wired in
   python scripts/kit.py check --remotion reels   # is the kit there, which version, which files differ
   python scripts/kit.py update --remotion reels  # copy the plugin's kit over the project's copy (backup first)
-  python scripts/kit.py render edit/4821 [--concurrency 2] [--out out/4821.mp4]   # the full render (SKILL.md step 9)
+  python scripts/kit.py render edit/4821 [--out out/4821.mp4]   # the full render (SKILL.md step 9)
   python scripts/kit.py still edit/4821 --frame 120 [--comp ReelCover]             # one frame
   python scripts/kit.py clean-temp [--yes]       # old Remotion temp folders: listed; --yes removes them
 
@@ -36,8 +36,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from passport import stage_marks, stale_note
 from reels_common import (REMOTION_LEFTOVERS, SETTINGS_FILE, SKILL, command_line, edit_dir, editing_json, is_project, load_json, npx, probe,
-                          project_root, remotion_leftovers, remotion_tmp, remove_tree, save_json, sweep_tmp, tmp_root,
-                          utf8_stdio, warn)
+                          project_root, remotion_leftovers, remotion_tmp, remove_tree, render_flags, save_json,
+                          starved, STARVED, STORE_RE, sweep_tmp, tabs_of, tmp_root, utf8_stdio, VERBOSE_RE, warn)
 
 KIT = SKILL / "assets" / "remotion-kit"
 STARTER = SKILL / "assets" / "remotion-starter"
@@ -302,9 +302,16 @@ def run_logged(cmd, rem, log, mode="w"):
     with open(log, mode, encoding="utf-8", errors="replace") as f:
         p = subprocess.Popen(command_line(cmd), cwd=rem, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              encoding="utf-8", errors="replace")
+        store = {}  # thread -> the size of its store
         for line in p.stdout:  # universal newlines: a "\r" progress update counts as a line too
+            plain = ANSI_RE.sub("", line)
+            if VERBOSE_RE.match(plain):  # of the verbose log only the store of frames, when its size changes: starved() reads it
+                m = STORE_RE.search(plain)
+                if not m or m.group(4) == store.get(m.group(1)) or m.group(1) not in store and m.group(2) == "0":
+                    continue
+                store[m.group(1)] = m.group(4)
             f.write(line if line.endswith("\n") else line + "\n")
-            plain = ANSI_RE.sub("", line).strip()
+            plain = plain.strip()
             m = PROGRESS_RE.search(plain)
             if m:
                 k, n = int(m.group(2)), int(m.group(3))
@@ -333,17 +340,19 @@ ATTEMPT_MARK = "===== kit.py: attempt"  # the line render.log gets before each f
 
 def retry_reason(log):
     """The line of the last attempt in the log that names RETRY_ON, or None: a render that failed with it is run once
-    more by itself. Seen once on an 8 GB laptop (2026-10-20, a 34-min talk's clip): the same command worked when run
-    again by hand; the cause is not known. Any other failure is not retried."""
+    more by itself: the memory ran out (reels_common.RENDER_CACHE), and there may be more of it now. Any other failure is not retried."""
+    line = next((l.strip() for l in last_attempt(log).splitlines() if RETRY_ON in l), None)
+    return line[:200] if line else None
+
+
+def last_attempt(log):
     try:
         txt = Path(log).read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
-    parts = txt.split(ATTEMPT_MARK)
+        return ""
+    parts = ANSI_RE.sub("", txt).split(ATTEMPT_MARK)
     # after a mark, its own line's rest is not the attempt's output (Codex review: it named the error and was taken for it)
-    last = parts[-1].splitlines()[1:] if len(parts) > 1 else parts[-1].splitlines()
-    line = next((ANSI_RE.sub("", l).strip() for l in last if RETRY_ON in l), None)
-    return line[:200] if line else None
+    return parts[-1].partition("\n")[2] if len(parts) > 1 else parts[-1]
 
 
 def cmd_render(a, still=False):
@@ -380,8 +389,7 @@ def cmd_render(a, still=False):
         if part and rec.get("ok") and rec.get("out") and Path(rec["out"]) == out:
             sys.exit(f"--frames {part} would replace the full render {out}: give the piece another --out")
         cmd = [npx(), "--no", "remotion", "render", a.comp, str(out), f"--props={props}"]
-        if a.concurrency:
-            cmd.append(f"--concurrency={a.concurrency}")
+        cmd += render_flags(rem, a.concurrency, own)
         if a.frames:
             cmd.append(f"--frames={a.frames}")
     cmd += own
@@ -401,14 +409,16 @@ def cmd_render(a, still=False):
             if rec.get("ok"):  # nothing was started: the render before is as good as it was
                 save_json(e / "render.json", rec)
             sys.exit(f"cannot run npx ({x}): Node.js with Remotion is needed (doctor.py)")
-        why = retry_reason(log) if code != 0 and not still else None
+        why = None if still else retry_reason(log) if code != 0 else STARVED if starved(last_attempt(log), tabs_of(a.concurrency, own)) else None
         attempts.append({"code": code, "seconds": round(time.time() - t1, 1), **({"error": why} if why else {})})
         if not why or len(attempts) > RETRIES:
             break
-        print(f"  the render failed with Remotion's \"{RETRY_ON}\" ({why}): a rerun of the same command worked before, "
+        print(f"  the render failed ({why}): a rerun of the same command worked before, "
               f"so it runs once more by itself (both attempts stay in {log.name})", flush=True)
         with open(log, "a", encoding="utf-8") as f:
-            f.write(f"\n{ATTEMPT_MARK} {len(attempts) + 1} (the one before failed with Remotion's frame error) =====\n")
+            f.write(f"\n{ATTEMPT_MARK} {len(attempts) + 1} (the one before had too little memory for its frames) =====\n")
+    if code == 0 and why:  # a whole video with frames that are not the right ones
+        code = 1
     fresh = out.is_file() and out.stat().st_mtime >= t0 - 1 and out.stat().st_size > 0
     took = time.time() - t0
     if still:
@@ -417,9 +427,10 @@ def cmd_render(a, still=False):
         print(f"still: {out} (frame {a.frame}, {took:.0f} s)")
         return 0
     dur = probe(out).get("dur") if fresh else None
+    short = f"{STARVED}. Close other programs (browser windows first) and render again. " if why else ""
     if part:
         if code != 0 or not fresh or not dur:
-            sys.exit(f"the render of frames {part} failed (code {code}). Log {log}:\n{log_tail(log)}")
+            sys.exit(f"{short}the render of frames {part} failed (code {code}). Log {log}:\n{log_tail(log)}")
         print(f"frames {part}: {out} — {dur:.2f} s, to look at; the full render and render.json are as they were")
         return 0
     save_json(e / "render.json", {"out": str(out), "comp": a.comp, "props": str(props), "ok": bool(code == 0 and dur),
@@ -428,7 +439,7 @@ def cmd_render(a, still=False):
                                   "at": time.strftime("%Y-%m-%d %H:%M:%S")})
     if code != 0 or not fresh or not dur:
         why = f"code {code}" + ("" if fresh else (", the file is from an earlier render" if out.exists() else ", no file"))
-        sys.exit(f"the render failed ({why}); do not master it. Log {log}:\n{log_tail(log)}")
+        sys.exit(f"{short}the render failed ({why}); do not master it. Log {log}:\n{log_tail(log)}")
     print(f"render: {out} — {dur:.2f} s of video, {out.stat().st_size / (1 << 20):.1f} MB, in {took / 60:.1f} min "
           f"(log {log.name})")
     return 0
@@ -483,7 +494,8 @@ def main(argv=None):
         p.add_argument("--out", help="render: default <remotion>/out/<id>.mp4; still: edit/<id>/verify/still-<comp>-<frame>.png")
         p.add_argument("--extra", help="more Remotion flags, quoted: \"--scale=0.5 --log=verbose\"")
         if name == "render":
-            p.add_argument("--concurrency", type=int, help="Remotion's threads (1-2 on an 8 GB laptop with other apps open)")
+            p.add_argument("--concurrency", type=int, help="Remotion's browser tabs (default 1). More is faster, but with too little memory "
+                           "the render gets wrong frames and is refused")
             p.add_argument("--frames", help="a range of frames, A-B")
             p.add_argument("--stale-props", action="store_true", help="render even though the plan, the words, the brand or the "
                            "settings changed after the stage the props are from (without it such a render is refused)")

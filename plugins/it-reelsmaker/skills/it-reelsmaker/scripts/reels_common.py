@@ -2048,6 +2048,55 @@ def stage_public(rem, props, dest):
     return n
 
 
+# Remotion keeps the decoded frames of a video in memory. Each time it finds less than 100 MB free on the computer it halves that store for
+# the rest of the run, without a word (emergency_memory_free_up in its compositor). When the store no longer holds the frame
+# asked for, it stops with "No frame found at position N", or gives a neighbor frame and goes on: in a real reel the speaker's face froze
+# and jumped (2027-01-02, an 8 GB laptop: 384 MB fell to 3). So a render takes less memory, and its log is read for the size of the store.
+RENDER_CACHE = 192 * 2 ** 20
+FRAMES_NEEDED = 4  # in the store, for one tab: a render with 3 had wrong frames, with 4 none
+# several tabs ask for frames of different seconds: 2 tabs had wrong ones with 57 MB, 4 tabs with 57 and none with 230; halved from 384 is refused
+TABS_NEED = (12, 288)  # frames for each tab, and no more than so many MB for all
+STORE_RE = re.compile(r"on thread (\d+)\D.*?(?:frames in cache:|keeping) (\d+)[,.] cache (?:size )?on thread: (\d+)MB.*max cache on thread: (\d+)MB", re.I)
+VERBOSE_RE = re.compile(r"\s*(?:(?:compositor|chrome|stitchFramesToVideo\(\)|Tab \d+, \w+\(\))\s|Cleaning up\.|Cleanup (?:job|done) |\[\d+/\d+\.\d+:INFO:)")
+STARVED = "the computer ran out of memory during the render, and Remotion puts wrong frames into the video then"
+
+
+def tabs_of(n=None, own=()):
+    """Browser tabs of a render: n, or --concurrency among the person's own arguments; one unless asked."""
+    own = list(own)
+    given = next((x[14:] if x[13:14] == "=" else y for x, y in zip(own, [*own[1:], ""]) if x.startswith("--concurrency")), None)
+    return n or (1 if given is None else int(given) if given.isdigit() else os.cpu_count() or 4)
+
+
+def render_flags(rem, n=None, own=()):
+    """The arguments of a Remotion render that shows a video: one tab and a smaller store of frames (one tab asks for them in order and
+    needs few), and the log that starved() reads. What the person gave by themselves stays."""
+    own, tabs = list(own), tabs_of(n, own)
+    flags = [] if any(x.startswith("--concurrency") for x in own) else [f"--concurrency={tabs}"]
+    cfg = Path(rem) / "remotion.config.ts"
+    theirs = re.search(r"^\s*Config\.setOffthreadVideoCacheSizeInBytes\((.*)\)", cfg.read_text(encoding="utf-8", errors="replace"), re.M) if cfg.is_file() else None
+    if tabs == 1 and (not theirs or theirs.group(1).replace(" ", "") == "384*1024*1024") and not any(x.startswith("--offthreadvideo-cache") for x in own):
+        flags.append(f"--offthreadvideo-cache-size-in-bytes={RENDER_CACHE}")  # 384 is what kit.py new wrote, not a choice
+    return flags + ([] if any(x.startswith("--log") for x in own) else ["--log=verbose"])
+
+
+def starved(text, tabs=1):
+    """True: in this render the store of frames became too small for the tabs (see RENDER_CACHE), its picture is not to be trusted."""
+    seen = [[int(x) for x in m.groups()] for m in STORE_RE.finditer(text)]
+    threads = len({thread for thread, *_ in seen})  # the store is divided among them, one or two for each video
+    frame = 0
+    for _, n, held, most in seen:
+        frame = max(frame, held / n if n else 0)
+        if most < FRAMES_NEEDED * frame or tabs > 1 and most * threads < min(TABS_NEED[0] * frame * tabs, TABS_NEED[1]):
+            return True
+    return False
+
+
+def plain_log(text):
+    """A verbose Remotion log without what only Remotion's developers read."""
+    return "\n".join(l for l in re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text).splitlines() if not VERBOSE_RE.match(l))
+
+
 @contextlib.contextmanager
 def remotion_tmp(rem=None, props=None, comp=None, quiet=False):
     """with remotion_tmp(rem, props, comp) as (run_dir, args): subprocess.run(cmd + args, cwd=rem)
