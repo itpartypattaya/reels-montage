@@ -219,7 +219,7 @@ def test_two_source_audio_selection_without_media_binary(project, monkeypatch):
     monkeypatch.setattr(transcribe, "load_model", lambda *a: None)
     monkeypatch.setattr(transcribe, "probe", lambda p: {"dur": 1})
     monkeypatch.setattr(transcribe, "extract_audio", lambda src, out: out.write_bytes(src.read_bytes()))
-    monkeypatch.setattr(transcribe, "words_of", lambda model, wav, lang: ("en", wav.read_text(),
+    monkeypatch.setattr(transcribe, "words_of", lambda model, wav, lang, **_: ("en", wav.read_text(),
         [{"text": wav.read_text(), "start": 0, "end": 0.5}]))
     for name in ("first", "second"):
         src = project / f"{name}.mp4"
