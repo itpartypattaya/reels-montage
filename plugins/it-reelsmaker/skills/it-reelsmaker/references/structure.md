@@ -29,7 +29,8 @@ original order: a mechanic goes in only when the person picks it.
    shared: review); a short opening (< 6 s) said again within 12 s, or a run of words said again inside the speech, is
    a `false start`; a whole sentence said again word for word is a `take` to review; a word said twice, or marked cut
    off (“skil...”) and said whole, is a `stutter`. A restart word at the seam (“wait”, “once more”) raises the
-   confidence. The phrases of the earlier member get `take?` and leave the teaser list. Which take stays is your call
+   confidence. A pair whose two sides differ in a number or in a “not”, a “without” keeps the difference in `differ`,
+   is printed with “ask” and never rises above review. The phrases of the earlier member get `take?` and leave the teaser list. Which take stays is your call
    (SKILL.md step 3): real edits kept the first as often as the last. Tuned on real videos: every take the text shows
    was found and none on clean footage; a repeat the recognizer merged into one word stays sign 1 (`retake?`). The
    text-similarity idea is adapted from the cut-mistakes script of

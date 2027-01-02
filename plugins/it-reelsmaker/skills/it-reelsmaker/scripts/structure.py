@@ -44,13 +44,14 @@ member farther out gets no clean range.
 It writes edit/<id>/structure.json. Nothing is cut: the variants go into the cut plan (SKILL.md, step 3a) and the
 person chooses.
 """
-import argparse, json, re, sys, unicodedata
+import argparse, difflib, json, re, sys, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reels_common import (AUDIO_EXT, NO_SPACE, NUMBER_RE, SENTENCE_END, STEM_LEN, VIDEO_EXT, edit_dir, load_json, project_root, restart_at,
                           said_text, save_json, significant, speaker_of, stem as stem_of, take_words, utf8_stdio, warn, words_in)
 from cut import punct_only
+from said_numbers import tokens
 from transcribe import join_hyphen_parts
 
 # a phrase here is a unit of meaning, not a subtitle line: a 16-word cap split a 22-word question into two halves,
@@ -86,6 +87,10 @@ TAKE_NEXT, TAKE_SPAN = 8, 75.0   # a stretch is compared with the next 8 within 
 SIGNATURE = 18       # the first significant stems of a stretch that are compared
 TAKE_HIGH, TAKE_MIN, TAKE_LOW = 0.45, 0.34, 0.24  # Jaccard of the signatures: a take, high; a take; to review
 FALSE_START = (6.0, 12.0)  # s: a broken opening shorter than this, said again within this
+# words that turn a phrase around, English (and every n't) and Russian (not, no, nor, without, one must not, never, nobody, nothing, nowhere, except)
+TURNS = set("not no never nor without cannot none nothing nobody nowhere except".split()
+            + "\u043d\u0435 \u043d\u0435\u0442 \u043d\u0438 \u0431\u0435\u0437 \u043d\u0435\u043b\u044c\u0437\u044f \u043d\u0438\u043a\u043e\u0433\u0434\u0430 \u043d\u0438\u043a\u0442\u043e \u043d\u0438\u0447\u0435\u0433\u043e \u043d\u0438\u0433\u0434\u0435 \u043a\u0440\u043e\u043c\u0435".split())
+TURN_RUN = 3          # words: a longer stretch said otherwise is another wording, not one word turned around
 REPEAT_RUN, REPEAT_SIG = 3, 2  # a run of words said again: this many words, this many significant (+1 mid-stretch)
 STUTTER_GAP, PREFIX_GAP = 0.5, 1.0  # s: a word said twice within this; a cut-off word and the whole one within this
 
@@ -495,6 +500,24 @@ def stutters(words, toks):
     return out
 
 
+def differences(a, b):
+    """Where two takes say different things: [[words of a, words of b]] with another number, or with a "not" or a "without" in one of
+    them only. Any other wording is the speaker's to change. A phrase that goes on or ends otherwise is an ordinary take: at the end only
+    a number against a number counts, or one word against one."""
+    a, b = tokens(a), tokens(b)
+    turned = lambda said, other: any(w in TURNS or w.endswith("n't") or w[:2] == "\u043d\u0435" and w[2:] in other for w in said)  # noqa: E731
+    count = lambda said: [w for w in said if w[0].isdigit()]  # noqa: E731
+    out = []
+    for op, i, i2, j, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        x, y = a[i:i2], b[j:j2]
+        last = i2 == len(a) and j2 == len(b)
+        number = count(x) != count(y) and (bool(count(x) and count(y)) or not last and count(x) + count(y) != ["1"])  # "one" is often no number
+        turn = turned(x, y) != turned(y, x) and max(len(x), len(y)) <= (1 if last else TURN_RUN)
+        if op != "equal" and (number or turn):
+            out.append([" ".join(x), " ".join(y)])
+    return out
+
+
 def retakes(words, m=None):
     """Take candidates in a transcript -> [{kind, a, b, score, opening, est, confidence}]; a and b are the earlier and
     the later member, {start, end, text, range} (range: the member cut out cleanly by the audio, or None).
@@ -502,7 +525,8 @@ def retakes(words, m=None):
     TAKE_HIGH; from TAKE_LOW with 2 of the first 4 stems shared: "review"); "false start": an opening said again,
     as a short stretch (< FALSE_START[0] s) whose 2-3 first stems open the next one within FALSE_START[1] s, or as a
     run of words said again inside the speech; "stutter": a word said twice or cut off and said whole. A restart word
-    ("wait", "once more") at the seam raises the confidence. opening: the stems the two members open with."""
+    ("wait", "once more") at the seam raises the confidence. opening: the stems the two members open with. differ (only when
+    there is something): what the two say differently and cannot be cut unasked (differences()); such a pair is a "review"."""
     toks = [take_words(w["text"]) for w in words]
     segs = take_segments(words, toks)
     found = []
@@ -557,7 +581,10 @@ def retakes(words, m=None):
             out.append(r)
     out.sort(key=lambda r: (r["a"]["start"], r["b"]["start"]))
     for r in out:
-        r.pop("_w")
+        w0, w1, v0, v1 = r.pop("_w")
+        differ = [] if r["kind"] == "stutter" else differences(said_text(words[w0:w1]), said_text(words[v0:v1]))
+        if differ:
+            r.update(differ=differ, confidence="review")
     return out
 
 
@@ -779,7 +806,8 @@ def cmd_suggest(a):
           "pair below (not a teaser), unfinished = the line trails off")
     print("\nTakes (candidates; which one to keep: SKILL.md step 3): the same words said again, by the text. take = two "
           "stretches alike, false start = an opening said again, stutter = a word said twice or cut off; the script "
-          "does not pick the take to keep. A repeat the recognizer merged into one word is not here: see retake? above")
+          "does not pick the take to keep. “ask”: the two differ in a number or in a “not”, so they may be two statements: keep "
+          "both, or ask the person which one is right. A repeat the recognizer merged into one word is not here: see retake? above")
     if not takes:
         print("  none by the text")
     for r in takes:
@@ -790,7 +818,8 @@ def cmd_suggest(a):
               f"      {x['start']:7.2f}-{x['end']:7.2f} “{x['text'][:70]}”"
               + (f" range {x['range'][0]:.3f}-{x['range'][1]:.3f}" if x["range"] else "") + "\n"
               f"      {y['start']:7.2f}-{y['end']:7.2f} “{y['text'][:70]}”"
-              + (f" range {y['range'][0]:.3f}-{y['range'][1]:.3f}" if y["range"] else ""))
+              + (f" range {y['range'][0]:.3f}-{y['range'][1]:.3f}" if y["range"] else "")
+              + ("\n      ask: " + ", ".join(f"“{p or '-'}” / “{q or '-'}”" for p, q in r["differ"]) if r.get("differ") else ""))
     print("\nteaser candidates: a short list by signs only (3-12 words, 0.8-4.5 s, no estimated or retake-suspect word; "
           "clean edges, a whole sentence and a beat after it rank higher). The script cannot judge meaning: pick the line "
           "by meaning, from here or from any clean phrase above")

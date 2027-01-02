@@ -356,12 +356,12 @@ def geometry(c):
     return 1080, 1920
 
 
-def build(c, e, segments, shots, total_video, level=True, final=None):
+def build(c, e, segments, shots, total_video, level=True, final=None, words=()):
     """final (default final.mp4): the sound from the sound segments (padded with silence to the picture's end), the picture from the
     shots, then the mux, as cut.py join() does it (video and audio apart, AAC alone, -c copy). -> the leveling report."""
     import cut_voice
     import footage
-    from cut import lut_inputs, still_before, video_graph
+    from cut import lut_inputs, stands, still_before, video_graph
     F = c["fps"]
     clips = e / "clips"
     clips.mkdir(exist_ok=True)
@@ -384,7 +384,7 @@ def build(c, e, segments, shots, total_video, level=True, final=None):
                  "anullsrc=r=48000:cl=stereo", "-c:a", "pcm_s16le", out])
         parts.append(out)
     if segments:
-        joined, leveling = cut_voice.join_pieces(e, parts, segments, level)
+        joined, leveling = cut_voice.join_pieces(e, parts, segments, level, words)
         run(["ffmpeg", "-v", "error", "-y", "-i", joined, "-af", f"apad=whole_len={n},atrim=end_sample={n}",
              "-c:a", "pcm_s16le", "-ar", str(cut_voice.RATE), "-ac", "2", sound])
     w, h = geometry(c)
@@ -401,8 +401,9 @@ def build(c, e, segments, shots, total_video, level=True, final=None):
             look = sv.get("look") or c
             lead = still_before(sv["path"], sv["info"], g["_s"], g["speed"] / F)
             run(["ffmpeg", "-v", "error", "-y", "-ss", f"{g['_s'] - lead:.15g}", "-t", f"{lead + nf / F * g['speed'] + 0.2:.15g}",
-                 "-i", sv["path"], *lut_inputs(look), "-filter_complex", video_graph(c, sv, g["speed"], lead=lead), "-map", "[v]",
-                 "-an", "-frames:v", str(nf), "-c:v", "libx264", "-preset", "medium", "-crf", "16", out])
+                 "-i", sv["path"], *lut_inputs(look), "-filter_complex",
+                 video_graph(c, sv, g["speed"], lead=lead, hold=stands(sv, g["_s"] + nf / F * g["speed"])), "-map", "[v]", "-an",
+                 "-frames:v", str(nf), "-c:v", "libx264", "-preset", "medium", "-crf", "16", out])
         else:
             sv = c["sources"][g["source"]]
             try:

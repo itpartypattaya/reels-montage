@@ -4,6 +4,7 @@ of its own: the other scripts take these names from visual_plan."""
 import filecmp, json, math, re, sys, unicodedata
 from pathlib import Path
 
+import said_numbers
 from reels_common import (FRAMED_HOOK_MIN, GIF_EXT, IMAGE_EXT, MEME_SIZES, SUB_BLOCK_H, SUB_TOP_KIT, copy_over, edit_dir, framed_area,
                           framed_at, free_name, inside, load_json, media_kind, numbers, probe, read_words, run, ui_zone, voice_mode, warn, HEIF_EXT,
                           UnreadablePhoto, photo_file)
@@ -840,6 +841,18 @@ def check_scenes(e, plan, s, doc, brand, fdata, cap, scenes, brolls, memes, tail
                   "report (open items)")
         elif typ == "stat" and src.get("kind") in ("client", "brief") and not str(src.get("ref") or "").strip():
             W(sc, f"a number from {src['kind']}: give source.ref")
+        #    from the speech: the speaker says it. A warning: a number may be counted from a list, or said in words not known here
+        elif typ != "quote" and src.get("kind") == "speech" and words_ok and cap.get("language", "en") in said_numbers.LANGUAGES:
+            v = sc.get("value") or {}
+            num = f"{v['to']:.10g}" if isinstance(v, dict) and isinstance(v.get("to"), (int, float)) else ""
+            shown = ([(f"{v.get('prefix') or ''}{num}{v.get('suffix') or ''}", said_numbers.said(f"{num}{v.get('suffix') or ''}"))] if num else [])
+            for t in [*lines, *(str(it.get("text") or "") for it in items if isinstance(it, dict))]:
+                shown += said_numbers.in_digits(t)
+            heard = said_numbers.said(" ".join(str(w.get("text", "")) for w in cap["words"]))
+            strange = list(dict.fromkeys(n for n, means in shown if not means & heard))
+            if strange:
+                W(sc, f"{', '.join(strange)} is not in the speech, and the source is the speech: take the number the speaker says, or "
+                      "name where it comes from (source: brief|client with a ref, agent)")
         # 8. the overlay/split/window box
         if not nofoot and mode in ("overlay", "split", "window"):
             box = sc.get("box") or default_box(mode)

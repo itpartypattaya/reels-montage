@@ -100,7 +100,7 @@ import argparse, functools, json, math, os, re, sys, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from level import describe as describe_level, level_audio
+from level import describe as describe_level, level_audio, takes
 from passport import media_of
 from pic_track import copy_shots, one_mark
 from reels_common import (PHOTO_EXT, brand_file, edit_dir, file_mark, inside, load_config, load_json, locked, no_gap, packets_end, probe, project_root, publish, put_in_place,
@@ -113,6 +113,7 @@ MIN_VOICE = 1.0  # s: a sound-only source shorter than this is no narration
 REPLAY = 0.2     # s: two pieces of one source overlapping by more than this replay the same speech (a teaser, a restart)
 GAP_MAX = 1.0    # s: a gap this short between two pieces of one run is a removed pause, not a dropped line
 KEEP_CHARS = 48  # characters: a keep phrase longer than this may not fit two subtitle lines (Plate, Accent): named
+STANDS = 1.0     # s: a sound longer than its picture by more goes on over the last frame; by less, the cut ends with the picture
 JOIN_REPEAT = 3  # words: an identical run this long in two adjacent pieces is a take said twice (repeats_at_joins)
 SLOW_MIN = 0.75  # a picture shot slowed further repeats its frames visibly (no interpolation in the core)
 
@@ -508,12 +509,17 @@ def validate_range(r, source, fps, label):
     except (KeyError, TypeError, ValueError):
         sys.exit(f"cut.json: {label}: finite start/end and source duration required")
     # a phone's sound may end half a second after its picture, and speech_mask.py proposes the end of the sound
-    over = 1 / fps
-    if dur + over < t <= dur + 1 and source["info"].get("w") is not None and source["info"].get("has_audio"):
+    over, last = 1 / fps, dur
+    if dur + over < t and source["info"].get("w") is not None and source["info"].get("has_audio"):
         over = (packets_end(source["path"], "a:0") or dur) - dur
-    if not all(math.isfinite(v) for v in (s, t, dur)) or s < 0 or t <= s or s >= dur or t > dur + over:
+        if over > STANDS:
+            last = dur + over
+    if not all(math.isfinite(v) for v in (s, t, dur)) or s < 0 or t <= s or s >= last or t > dur + over:
         sys.exit(f"cut.json: {label}: invalid range {s:g}-{t:g} or outside source duration ({dur:.3f} s)")
-    last = math.floor(dur * fps + 1e-6) / fps
+    if last > dur:
+        warn(f"{label} ends at {t:.3f} s, the picture of the source at {dur:.3f} s and its sound at {last:.3f} s: the last picture "
+             f"stands still to the end, as a screen recorder leaves it when nothing moves. A file copied in part looks the same: check it")
+    last = math.floor(last * fps + 1e-6) / fps
     if source["info"].get("w") is not None and round(t * fps) > round(last * fps):
         # speech up to the very end of the recording: its sound is often a little longer than its picture, and the build
         # stopped after all the encoding on the one frame that is not there (review 2026-12-23)
@@ -524,6 +530,12 @@ def validate_range(r, source, fps, label):
     if n < 1:
         sys.exit(f"cut.json: {label}: range must contain at least one output frame")
     return s, t
+
+
+def stands(src, t):
+    """Whether the picture of a source is over before second t: its last frame then stands (validate_range has let it through)."""
+    info = src.get("info") or {}
+    return info.get("w") is not None and info.get("dur") is not None and t > info["dur"] + 1e-6
 
 
 def scale_filter(info, mode, name):
@@ -618,14 +630,15 @@ def to_sdr(path, info):
               f"tonemap=mobius:param=0.5:peak=4.93:desat=0,zscale=t=bt709:" + ("r=pc,format=gbrp" if photo else "m=bt709:r=tv,format=yuv420p"))
 
 
-def video_graph(c, src, speed, out_label="v", lead=0.0, video="[0:v]"):
+def video_graph(c, src, speed, out_label="v", lead=0.0, video="[0:v]", hold=False):
     """filter_complex for the video: speed, fps, scale, HDR to SDR, source correction, LUT (input 1), grade, yuv420p.
-    lead, video: the input was opened that much earlier (still_before), and its label.
+    lead, video: the input was opened that much earlier (still_before), and its label. hold: the last frame stands on without
+    an end (stands()), so the output needs its -frames:v; before the speed and the fps grid, which would drop a frame older than 0.
     The fps grid starts at 0 (start_time=0): a range snapped to the output grid may start between two source frames
     (a 25 fps source cut at 30 fps), its first source frame then came 0.02 s after 0, landed on slot 1, and the
     segment began at 1/30 s and ended a frame short under -t (a 25 fps talk: 729 frames of 738). Timestamps stay
     those of the source after the input seek (PTS, not PTS-STARTPTS), so the picture keeps time with the sound."""
-    chain = []
+    chain = ["tpad=stop=-1:stop_mode=clone"] if hold else []
     if lead:
         chain.append(from_seek(lead, speed))
     elif speed != 1.0:
@@ -1011,14 +1024,15 @@ def encode_segment(c, g, out):
         inputs += ["-ss", f"{s - lead:.6f}", "-t", f"{lead + e - s + 0.2:.6f}", "-i", sv["path"]]
     fade = min(FADE, d / 4)
     audio = a_in + f"apad,atrim=0:{d:.15g},afade=t=in:st=0:d={fade:.15g},afade=t=out:st={d - fade:.15g}:d={fade:.15g}[a]"
-    run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", video_graph(c, sv, speed, lead=lead, video=video) + ";" + audio,
+    run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", video_graph(c, sv, speed, lead=lead, video=video, hold=stands(sv, e)) + ";" + audio,
          "-map", "[v]", "-map", "[a]", "-frames:v", str(n), "-t", f"{d:.15g}",
          "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", out])
 
 
-def join(e, parts, segments, level=True, out=None):
+def join(e, parts, segments, level=True, out=None, words=()):
     """Video and audio joined separately (see the module docstring), then muxed into out (default final.mp4). With level,
-    the joined audio is leveled first (level.py); returns its report (None without leveling or when it could not run)."""
+    the joined audio is leveled first (level.py; words: the subtitle words, for who speaks); returns its report (None without
+    leveling or when it could not run)."""
     clips = e / "clips"
     lst = clips / "list.txt"
     shown = one_mark(parts) if len({g["source"] for g in segments}) > 1 else parts  # one camera: one format already
@@ -1029,14 +1043,9 @@ def join(e, parts, segments, level=True, out=None):
     join_audio(clips, parts, [g["_n"] / g["_fps"] for g in segments], atmp, ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"])
     report, audio = None, atmp
     if level:
-        segs, t = [], 0.0
-        for g in segments:
-            d = g["_n"] / g["_fps"]
-            segs.append((g["source"], t, d))
-            t += d
         alev = clips / "audio_level.m4a"
         try:
-            report = level_audio(atmp, alev, segs)
+            report = level_audio(atmp, alev, takes(segments, words))
             audio = alev
         except RuntimeError as x:
             warn(f"speech leveling skipped: {x}")
@@ -1104,7 +1113,8 @@ def extract(c, e):
         new = out.with_name(f"{out.stem}.new{out.suffix}")
         lead = still_before(sv["path"], sv["info"], s, 1 / c["fps"])
         run(["ffmpeg", "-v", "error", "-y", "-ss", f"{s - lead:.4f}", "-t", f"{lead + t - s:.4f}", "-i", sv["path"],
-             *lut_inputs(sv.get("look") or c), "-filter_complex", video_graph(c, sv, 1.0, lead=lead), "-map", "[v]", "-an", "-frames:v", str(round((t - s) * c["fps"])),
+             *lut_inputs(sv.get("look") or c), "-filter_complex", video_graph(c, sv, 1.0, lead=lead, hold=stands(sv, t)), "-map", "[v]", "-an",
+             "-frames:v", str(round((t - s) * c["fps"])),
              "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-movflags", "+faststart", new])
         done.append((new, out, f"extract: {out.name} ({t - s:.2f} s from {src})"))
     for new, out, told in done:
@@ -1263,7 +1273,7 @@ def rough_cut(a, project, e):
         encode_segment(c, g, out)
         parts.append(out)
     built = clips / "final_new.mp4"
-    leveling = join(e, parts, segments, c["level"] and not a.no_level, built)
+    leveling = join(e, parts, segments, c["level"] and not a.no_level, built, captions)
     if leveling:
         print(describe_level(leveling))
     media = accept(c, e, built, sum(g["_n"] for g in segments))
@@ -1302,7 +1312,7 @@ def build_own_picture(c, e, segments, captions, shots, total, video_total, level
     import cut_picture
     from pic_track import picture_id
     built = e / "clips" / "final_new.mp4"
-    leveling, frames = cut_picture.build(c, e, segments, shots, video_total, level, built)
+    leveling, frames = cut_picture.build(c, e, segments, shots, video_total, level, built, captions)
     if leveling:
         print(describe_level(leveling))
     media = accept(c, e, built, frames)

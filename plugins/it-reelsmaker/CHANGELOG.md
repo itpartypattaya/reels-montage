@@ -2,6 +2,18 @@
 
 What changed in IT Reelsmaker, written for the people who use it. The newest version is on top. The skill shows a short “What's new” note from this file once, on the first edit after an update.
 
+## 1.51.0
+
+- **The voice keeps its level over a cut-out pause.** The pieces of one take were leveled one by one, and at a joint the voice and the noise
+  of the room could step by up to 7 dB. Neighboring pieces of one source and one speaker are now leveled as one take. Build a cut again to
+  hear it; a narration needs `cut.py --force`.
+- **Two takes that are not the same.** A pair that differs in a number or in a “not” (“500” / “700”, “without prepayment” / “with
+  prepayment”) is marked “ask” and the difference is named. It looked like a sure repeat before.
+- **A number the speaker does not say.** A designed scene whose source is the speech gets a warning when its number is not in the speech, in
+  digits or in words (English and Russian).
+- **A screen that stands still.** A screen recorder writes no picture while nothing moves, and the voice goes on. Such a range was refused;
+  now the last picture stands to its end, with a warning.
+
 ## 1.50.0
 
 **Russian speech is heard by another model, TinyASR.** On six phone recordings it got 3.6 % of the words wrong, faster-whisper medium
