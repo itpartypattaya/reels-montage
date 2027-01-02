@@ -16,9 +16,12 @@ How (measured on the speech only, so pauses and room noise never set the gain):
     most −30 dBFS, at least −60: a silent file has no speech, not quiet speech). Per source, not one for the video: a
     take 20+ dB quieter than the loudest would fall under a shared threshold whole and get no gain at all;
   - the level of a stretch = the power mean of its speech windows (like LUFS, which is a gated power mean);
-  - each piece of the cut (captions.json segments) gets its own level; a piece with under 1 s of speech takes the level
-    of its source (too little to measure). The target is the mean of the sources' speech levels in dB, weighted by
-    their speech time (a power mean would lean to the loudest take);
+  - pieces of one take (the next one goes on in the same source, by the same speaker, within ONE_TAKE) are leveled as one
+    piece (takes()): leveled phrase by phrase, a pause cut out of a talk made the gain step by up to 7 dB at the joint, and
+    the voice and the noise of the room jumped with it (real cuts, 2027-01-02). "Piece" below is such a take;
+  - each piece gets its own level; a piece with under 1 s of speech takes the level of its source (too little to measure).
+    The target is the mean of the sources' speech levels in dB, weighted by their speech time (a power mean would lean to
+    the loudest take);
   - inside a piece the local level is measured over ±1.5 s of speech and corrects the piece's gain by at most ±4 dB
     (a speaker turning away, a phrase said closer to the phone); a stress on one word does not move a 3 s window much;
   - the gain holds through pauses (no speech within 0.3 s) instead of following the noise, is smoothed over ±0.4 s and
@@ -50,7 +53,29 @@ SMOOTH = 0.4         # s: half-width of the moving average of the gain
 SLEW = 3.0           # dB per s inside a piece
 PEAK_LIMIT = -2.0    # dBFS sample peak after the gain (all channels, own rate): room for the AAC encode
 QUIETEST = -60.0     # dBFS: nothing quieter is speech (silence, a source without sound: its threshold sinks with it)
+ONE_TAKE = 5.0       # s of a source left out between two pieces that are still one take: a pause, a slip
 SR_OUT = 48000
+
+
+def takes(segments, words=()):
+    """The cut's segments (captions.json) -> [(source, start, length)] in its seconds, the pieces of one take put together. words: the
+    subtitle words; where the speaker who ends a piece is not the one who begins the next, each keeps a level of their own."""
+    who = {}
+    for w in words:
+        who.setdefault(w.get("seg"), []).append(w.get("speaker"))
+    out, before = [], None
+    for g in segments:
+        start, end = g["out_start"], g["out_start"] + g["out_dur"]
+        if before:  # the two times are rounded apart: the piece before reaches to this one
+            out[-1] = (*out[-1][:2], start - out[-1][1])
+        said = [(who.get(s.get("i")) or [None])[k] for s, k in ((before, -1), (g, 0))] if before else []
+        if (before and before["source"] == g["source"] and 0 <= round(g["src_start"] - before["src_end"], 3) <= ONE_TAKE
+                and (None in said or said[0] == said[1])):
+            out[-1] = (*out[-1][:2], end - out[-1][1])
+        else:
+            out.append((g["source"], start, end - start))
+        before = g
+    return out
 
 
 def pmean(dbs):
@@ -285,7 +310,7 @@ def apply(audio_in, audio_out, g):
 
 
 def level_audio(audio_in, audio_out, segs):
-    """Measure, plan and apply; returns the report. segs: [(source, out_start, out_dur)]."""
+    """Measure, plan and apply; returns the report. segs: [(source, out_start, out_dur)], takes()."""
     envelope, peak = analyze(audio_in)
     g, rep = gain_curve(envelope, segs, peak)
     apply(audio_in, audio_out, g)
@@ -343,7 +368,7 @@ def run_level(a, e):
     tmp = e / "clips" / "final_level.mp4"
     (e / "clips").mkdir(exist_ok=True)
     au = e / "clips" / "audio_level.m4a"
-    rep = level_audio(final, au, segs)
+    rep = level_audio(final, au, takes(cap.get("segments", []), cap.get("words") or []))
     r = subprocess.run(local_media_args(["ffmpeg", "-v", "error", "-y", "-i", str(final), "-i", str(au), "-map", "0:v", "-map",
                                          "1:a", "-c", "copy", "-movflags", "+faststart", str(tmp)]), capture_output=True, text=True)
     if r.returncode != 0:

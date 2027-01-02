@@ -119,7 +119,7 @@ Scene texts, like card texts, are **shown to the person before rendering** in th
 1. the required fields for the type; the mode is allowed for the type; the scene tone is allowed by the brand tone;
 2. the reading-time floor (below) for the scene tone;
 3. `quote` with `source.kind = speech`: the lines, joined and normalized (case, letter variants and punctuation ignored), are a contiguous run of words in the transcript; otherwise “the quote is not verbatim”; `client` and `brief` need `source.ref`;
-4. `stat` without `source` is an error; `source.kind = agent` is a warning, “to verify”, carried into the report, for a number and for any other scene text the agent took or worded itself (a hook, a contrast, a list item);
+4. `stat` without `source` is an error; `source.kind = agent` is a warning, “to verify”, carried into the report, for a number and for any other scene text the agent took or worded itself (a hook, a contrast, a list item); with `source.kind = speech` a number of the scene (its `value` and the digits in its text) that the speech does not have, in digits or in English or Russian words, is a warning: take the number the speaker says, or name its real source;
 5. contrast of the brand color pairs the scene writes text with (`primary`/`text_on_primary`, `accent`/`text_on_accent`, `light`/`primary`): large text ≥ 3.0;
 6. budget: `full`, `split`, `panel`, `window` count toward intensity coverage together with B-roll; `overlay` counts like a card, through `keep_clear`; the number of `full` scenes and “not in a row”;
 7. the brand tone's ceilings: memes, transitions, light flashes, whips, full-frame scenes;

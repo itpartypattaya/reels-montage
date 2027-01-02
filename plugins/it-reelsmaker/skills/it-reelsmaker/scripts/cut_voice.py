@@ -23,7 +23,7 @@ import hashlib, os, re, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from level import describe as describe_level, level_audio
+from level import describe as describe_level, level_audio, takes
 from pic_track import copy_shots
 from reels_common import load_json, publish, run, warn
 
@@ -122,22 +122,17 @@ def join_audio(clips, parts, lengths, out, codec):
     run(["ffmpeg", "-v", "error", "-y", *ains, "-filter_complex", afc, "-map", "[a]", *codec, out])
 
 
-def join_pieces(e, parts, segments, level):
+def join_pieces(e, parts, segments, level, words=()):
     """The pieces joined in order (each padded/trimmed to its frames), leveled (level.py) -> the narration WAV and the
-    leveling report (None without leveling)."""
+    leveling report (None without leveling). words: the subtitle words, for who speaks."""
     clips = e / "clips"
     joined = clips / "voice_joined.wav"
     join_audio(clips, parts, [g["_n"] / g["_fps"] for g in segments], joined, WAV)
     if not level:
         return joined, None
-    segs, t = [], 0.0
-    for g in segments:
-        d = g["_n"] / g["_fps"]
-        segs.append((g["source"], t, d))
-        t += d
     leveled = clips / "voice_level.wav"
     try:
-        return leveled, level_audio(joined, leveled, segs)
+        return leveled, level_audio(joined, leveled, takes(segments, words))
     except RuntimeError as x:
         warn(f"speech leveling skipped: {x}")
         return joined, None
@@ -177,7 +172,7 @@ def build(c, e, segments, captions, total, extra, speed_arg=None, level=True, fo
         out = clips / f"voice_{g['i']:02d}.wav"
         encode_piece(c, g, out)
         parts.append(out)
-    audio, leveling = join_pieces(e, parts, segments, level)
+    audio, leveling = join_pieces(e, parts, segments, level, captions)
     if leveling:
         print(describe_level(leveling))
     frames = sum(g["_n"] for g in segments)

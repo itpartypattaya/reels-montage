@@ -62,7 +62,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cut import key_lead, load_cut, lut_inputs, split_filters, to_sdr, video_graph
+from cut import key_lead, load_cut, lut_inputs, split_filters, stands, to_sdr, video_graph
 from reels_common import (PHOTO_EXT, edit_dir, editing_json, file_mark, local_media_args, photo_file, photo_input, project_root, rel,
                           utf8_stdio, warn)
 from reels_common import probe as media_probe
@@ -169,7 +169,10 @@ def picture_windows(c, source=None):
     photo is one window of no length, the background none). source: only that place's windows; None: the places
     without a look of their own (they take the video's look)."""
     if not c.get("own_picture"):
-        out = [(r["source"], r["start"], r["end"]) for r in c["ranges"] if not sound_only_source(c["sources"][r["source"]])]
+        # where the last picture stands on under a longer sound (cut.py stands) there is no other frame to measure
+        over = lambda r: c["sources"][r["source"]]["info"]["dur"] - 1.5 / c["fps"]  # noqa: E731
+        out = [(r["source"], min(r["start"], over(r)), min(r["end"], over(r)) if stands(c["sources"][r["source"]], r["end"]) else r["end"])
+               for r in c["ranges"] if not sound_only_source(c["sources"][r["source"]])]
     else:
         import cut_picture
         from cut import load_words, timeline
