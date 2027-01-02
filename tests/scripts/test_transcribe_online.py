@@ -439,3 +439,20 @@ def test_the_next_attempt_builds_on_the_corrected_local_words(online, project, m
     assert run(online, "--yes") == 0
     assert "дорогой" in [w["text"] for w in json.loads(f.read_text(encoding="utf-8"))["words"]]
     assert second_words(project, "IMG_4821.local.json") == ["дорогой"]
+
+
+@needs_ffmpeg
+def test_a_local_transcript_by_tinyasr_gives_the_times_and_is_kept(online, project, monkeypatch, capsys):
+    # the add-on knew a local transcript by the name faster-whisper: one by TinyASR was set aside, and the sound heard again
+    late_audio_video(project / "IMG_4821.MOV")
+    f = local_transcript(project)
+    f.write_text(f.read_text(encoding="utf-8").replace("faster-whisper medium int8", "tinyasr c2e03f2"), encoding="utf-8")
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setattr(online.core, "cmd_full", lambda a: pytest.fail("the local transcript is there already"))
+    monkeypatch.setattr(online, "openai_call", lambda *a, **k: {"text": TEXT, "usage": {"type": "duration", "seconds": 3}})
+    assert run(online, "--yes") == 0
+    assert json.loads(f.read_text(encoding="utf-8"))["model"] == "openai gpt-transcribe text + tinyasr timing"
+    assert json.loads(f.with_name("IMG_4821.local.json").read_text(encoding="utf-8"))["model"] == "tinyasr c2e03f2"
+    capsys.readouterr()
+    assert run(online, "--yes") == 0
+    assert capsys.readouterr().out.startswith("cached")

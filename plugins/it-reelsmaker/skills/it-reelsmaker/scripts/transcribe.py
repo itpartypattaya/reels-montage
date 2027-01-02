@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Word-level transcript with faster-whisper, in the format the other scripts read.
+"""Word-level transcript, in the format the other scripts read: TinyASR for Russian, faster-whisper for the other
+languages.
 
-    python scripts/transcribe.py edit/4821 IMG_4821.MOV [--model medium] [--language ru]   # -> edit/4821/transcripts/IMG_4821.json
+    python scripts/transcribe.py edit/4821 IMG_4821.MOV [--language ru] [--names "Acme, GitHub"]   # -> edit/4821/transcripts/IMG_4821.json
     python scripts/transcribe.py snip edit/4821 IMG_4821.MOV --from 12.3 --to 16.8          # re-transcribe a <= 5 s piece
     python scripts/transcribe.py splice edit/4821 edit/4821/snip/IMG_4821_12.30-16.80.json  # put a snip into the transcript
     python scripts/transcribe.py check edit/4821/transcripts/IMG_4821.json                  # is a transcript in the right format
@@ -26,7 +27,19 @@ same way; cut.py writes "speaker"). faster-whisper has no speaker labels, and on
 two people up: tell them apart by the lips (SKILL.md step 2) and put the speakers into cut.json ("speaker" per range,
 "speakers" for a switch inside one; cut.py --help); items with another "type" (spacing, audio events) are ignored.
 
-snip: a suspicious spot (a merged retake, a stretched word) cut out with a run-up from silence and transcribed alone,
+Which model: --model tinyasr, or a faster-whisper model (medium, large-v3-turbo); without it TinyASR when the speech is
+Russian (--language, else told by the sound), faster-whisper medium for another language, and also while
+TinyASR is not installed (references/speech.md); English goes to TinyASR where faster-whisper is not installed.
+Measured on six phone recordings in Russian, 987 words: 3.6 % of the words wrong with TinyASR, 6.0 % with medium; of 80 pauses medium glued 12 into a word, TinyASR one.
+
+Names: what is heard as a name is written the way its owner writes it (ChatGPT, App Store), by the lists in names/
+(spelling.py), in Russian and in English speech, with either model; each change is printed, and the word keeps what was heard
+("heard"). A word that may be a name or an ordinary word is only named. --names: the names that will be said (a brand, products,
+people): TinyASR listens for them, and they are no question in the lists. --spelling russian writes the names of a
+Russian video in Russian letters, --spelling heard leaves them as they were heard.
+
+snip: a suspicious spot (a merged retake, a stretched word, speech without words) transcribed again. TinyASR hears it
+with the 2 s before it, and only the piece's own words are kept. faster-whisper hears the piece cut out, with a run-up from silence,
 without the context of the whole video (condition_on_previous_text off). The language is --language, else the one of
 the source's cached transcript (a 5 s piece is too short to detect it reliably). The prompt is a short sample of
 speech with fillers and repeats IN THAT LANGUAGE (English and Russian), so Whisper keeps them; for another or an
@@ -53,14 +66,15 @@ written in digits ("270", "1,5", "10%") has no vowels to count but takes time to
 the vowels and the speech time (the mask windows under the word), and the output says how many (T5: a price in
 digits read 2.18 syllables/s on a segment spoken at the video's usual pace).
 
-Needs faster-whisper (`pip install faster-whisper`). The model is not downloaded by this script: if it is not on this
-computer yet, the script prints the one command that downloads it. Defaults: medium, int8, CPU (~2.5 min per 96 s of
-audio on a laptop); small is faster and less accurate; large does not fit a laptop with 8 GB.
+Needs TinyASR or faster-whisper (`pip install faster-whisper`). No model is downloaded by this script: what is missing it
+names, with the command. faster-whisper: medium, int8, CPU (~2.5 min per 96 s of audio on a laptop); small is faster
+and less accurate; large does not fit a laptop with 8 GB.
 """
-import argparse, json, math, os, re, sys, uuid, wave
+import argparse, functools, importlib.util, json, math, os, re, sys, uuid, wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import spelling, tinyasr
 from reels_common import (ANALYSIS_AF, audio_offset, edit_dir, file_identity, load_json, locked, probe, project_root, rel, run,
                           said_text, same_file, save_json, utf8_stdio, warn)
 
@@ -157,6 +171,102 @@ def extract_audio(src, out, start=None, end=None):
     return out
 
 
+def choose(a, wav, language):
+    """Which model hears this -> (the name for --model, the language, None when the model is to tell it)."""
+    lang = whisper_language(language)
+    if a.model:
+        if a.model != "tinyasr":
+            return a.model, language
+        if tinyasr.missing():
+            sys.exit(f"TinyASR is not ready on this computer, missing: {', '.join(tinyasr.missing())}. {tinyasr.INSTALL}")
+        if not lang:
+            lang = heard_language(wav)
+        if lang not in tinyasr.LANGUAGES:
+            sys.exit(f"TinyASR is used for Russian and English here, and this is {lang or 'no speech it can hear'}: leave out --model, "
+                     f"or name the language with --language")
+        return "tinyasr", lang
+    whisper = importlib.util.find_spec("faster_whisper") is not None
+    if language and lang not in tinyasr.FIRST and (whisper or lang not in tinyasr.LANGUAGES):
+        return "medium", language
+    if tinyasr.missing():
+        if not whisper:
+            sys.exit(f"no speech model on this computer. For Russian: {tinyasr.INSTALL}. For English and other languages: "
+                     f"pip install faster-whisper")
+        warn(f"faster-whisper medium is used: TinyASR, quicker and more exact in Russian, is not installed "
+             f"({tinyasr.INSTALL})")
+        return "medium", language
+    if not lang:
+        lang = heard_language(wav)
+        print(f"the language by the sound: {lang or 'not told'} (--language sets it)", file=sys.stderr)
+    if lang in tinyasr.LANGUAGES and lang not in tinyasr.FIRST and not whisper:
+        warn("TinyASR hears this English: faster-whisper, more exact in it, is not installed (pip install faster-whisper)")
+        return "tinyasr", lang
+    return ("tinyasr", lang) if lang in tinyasr.FIRST else ("medium", lang if lang in tinyasr.LANGUAGES else None)
+
+
+@functools.lru_cache(1)
+def tiny():
+    return tinyasr.Recognizer()
+
+
+def heard_language(wav):
+    return whisper_language(tiny().language(wav))
+
+
+def write_names(words, language, names="", mode="official"):
+    """The names among the words as their owners write them -> (words, [(heard, written, at)], [(heard, maybe, at)] for a
+    person to decide). A name of several words keeps a word of its own for each, so that a quote of the transcript still
+    finds them; the time of what was heard is shared out between them by the letters."""
+    done, asked = [], []
+    texts = [str(w["text"]) for w in words]
+    out = list(words)
+    # "names:" in front: the first name of the list would else be the beginning of a sentence, where a capital says nothing
+    for f in reversed(spelling.found(texts, language, mode, instruction=f"names: {names}" if names else "")):
+        heard, at = " ".join(texts[f.lo:f.hi]), words[f.lo]["start"]
+        if not f.sure:
+            asked.append((heard, f.text, at))
+            continue
+        done.append((heard, f.text, at))
+        said, parts = words[f.lo:f.hi], f.text.split()
+        if len(said) == len(parts):
+            new = [{**w, "text": p} for w, p in zip(said, parts)]
+        else:
+            t0, t1 = said[0]["start"], said[-1]["end"]
+            total, k, new = sum(map(len, parts)), 0, []
+            for p in parts:
+                new.append({**said[0], "text": p, "start": round(t0 + (t1 - t0) * k / total, 3),
+                            "end": round(t0 + (t1 - t0) * (k + len(p)) / total, 3)})
+                k += len(p)
+        new[0]["heard"] = heard
+        out[f.lo:f.hi] = new
+    return out, done[::-1], asked[::-1]
+
+
+def say_names(done, asked):
+    if done:
+        print("names written by the lists: " + ", ".join(f"{h} -> {t} ({at:.2f})" for h, t, at in done))
+    if asked:
+        print("a name or an ordinary word? Decide by the sense, and put a name into cut.json with fix_at: "
+              + ", ".join(f"{h} ({at:.2f}): {t}?" for h, t, at in asked))
+
+
+def hear(a, wav, language, piece=None, prompt=None):
+    """(the model's label, language, words with names written, what say_names prints). wav: the source's whole sound;
+    piece: (start, end, its own WAV), only that stretch."""
+    name, language = choose(a, wav, language)
+    print(f"transcribing with {name} ...", file=sys.stderr)
+    if name == "tinyasr":
+        label = tinyasr.LABEL
+        words = tiny().words(wav, language, a.names, *(piece[:2] if piece else ()))
+    else:
+        label = f"faster-whisper {name} {a.compute}"
+        model = load_model(name, a.compute)
+        language, _, words = words_of(model, piece[2] if piece else wav, language, snip=bool(piece),
+                                      offset=piece[0] if piece else 0.0, prompt=prompt)
+    words, done, asked = write_names(words, language, a.names, a.spelling)
+    return label, language, words, (done, asked)
+
+
 def load_model(name, compute):
     try:
         from faster_whisper import WhisperModel
@@ -250,7 +360,7 @@ def check_doc(doc):
     # a note for a person to listen to (> 1.0 s); structure.py's "retake?" sign starts at 1.5 s, because a word of
     # 1.0-1.5 s is usually stretched over the pause after it (structure.LONG_WORD)
     long = [w for w in words if isinstance(w.get("start"), (int, float)) and isinstance(w.get("end"), (int, float))
-            and w["end"] - w["start"] > 1.0]
+            and w["end"] - w["start"] > 1.0 * (len(str(w.get("heard", "")).split()) or 1)]  # "ChatGPT" was said in four words
     if long:
         out.append(f"note: {len(long)} word(s) longer than 1 s, a typical sign of a merged retake (SKILL.md step 3): "
                    + ", ".join(f"{w.get('text')} {w['start']:.2f}" for w in long[:5]))
@@ -291,6 +401,7 @@ def cmd_audio(a):
 
 
 def cmd_full(a):
+    a = argparse.Namespace(**{"names": "", "spelling": "official", **vars(a)})  # an online add-on before 1.11 calls this without them
     project = project_root()
     e = edit_dir(a.edit, project, create=True)
     src = resolve_src(a.source, project, e)
@@ -302,9 +413,11 @@ def cmd_full(a):
     if isinstance(old, dict) and same_file(old.get("source_identity"), src):
         # a model or a language asked for that the cached transcript was not made with: transcribe again (it was
         # "cached" with the other one, and --model large-v3 changed nothing, review 2026-11-17 #22)
-        made = f"faster-whisper {a.model} {a.compute}"
-        other = ([f"model {old.get('model')}"] if a.asked_model and old.get("model") != made else []) + \
-                ([f"language {old.get('language_code')}"] if a.language and old.get("language_code") != a.language else [])
+        made = tinyasr.LABEL if a.model == "tinyasr" else f"faster-whisper {a.model} {a.compute}"
+        other = ([f"model {old.get('model')}"] if a.model and old.get("model") != made else []) + \
+                ([f"language {old.get('language_code')}"] if a.language and old.get("language_code") != a.language else []) + \
+                (["other --names"] if a.names and old.get("names") != a.names else []) + \
+                (["other --spelling"] if a.spelling != old.get("spelling", "official") else [])
         if not other:
             print(f"cached: {out} (--force to transcribe again)")
             return
@@ -312,19 +425,18 @@ def cmd_full(a):
     with locked(wav):
         own_name(e, src, a.force)  # again: a run for the other recording may have ended while this one waited
         wav, identity, off = source_wav(e, src, a.force)
-        model = load_model(a.model, a.compute)
-        dur = probe(src).get("dur") or 0
-        print(f"transcribing {src.name} ({dur:.0f} s) with {a.model} {a.compute} ...", file=sys.stderr)
-        lang, text, words = words_of(model, wav, a.language)
-    doc = {"language_code": lang, "text": text, "words": words, "source": src.name, "source_identity": identity,
-           "model": f"faster-whisper {a.model} {a.compute}", "timeline": "video", "audio_offset": off}
+        print(f"{src.name}: {probe(src).get('dur') or 0:.0f} s", file=sys.stderr)
+        label, lang, words, said = hear(a, wav, a.language)
+    doc = {"language_code": lang, "text": said_text(words), "words": words, "source": src.name, "source_identity": identity,
+           "model": label, "timeline": "video", "audio_offset": off, "spelling": a.spelling, **({"names": a.names} if a.names else {})}
     keep_before(out, words)
     save_json(out, doc)
     problems = [p for p in check_doc(doc) if not p.startswith("note:")]
     notes = [p for p in check_doc(doc) if p.startswith("note:")]
     for n in notes:
         warn(n[6:])
-    print(f"{out}: {len(words)} words, language {lang}" + (f"; problems: {'; '.join(problems)}" if problems else ""))
+    say_names(*said)
+    print(f"{out}: {len(words)} words, language {lang}, {label}" + (f"; problems: {'; '.join(problems)}" if problems else ""))
 
 
 def cmd_snip(a):
@@ -338,13 +450,18 @@ def cmd_snip(a):
     name = f"{src.stem}_{a.start:.2f}-{a.end:.2f}"
     language = snip_language(a.language, e, src)
     prompt = None if a.no_prompt else snip_prompt(language)
-    wav = extract_audio(src, e / "snip" / f"{name}.wav", a.start, a.end)
-    model = load_model(a.model, a.compute)
-    lang, text, words = words_of(model, wav, language, snip=True, offset=a.start, prompt=prompt)
+    with locked(e / f"audio16k-{src.stem}.wav"):
+        wav, _, _ = source_wav(e, src)
+        own = extract_audio(src, e / "snip" / f"{name}.wav", a.start, a.end)
+        label, lang, words, said = hear(a, wav, language, (a.start, a.end, own), prompt)
+    if label == tinyasr.LABEL:
+        prompt = None
+    text = said_text(words)
     save_json(e / "snip" / f"{name}.json", {"language_code": lang, "text": text, "words": words, "source": src.name, "file": rel(src, project),
-                                           "from": a.start, "to": a.end, "prompt": prompt})
-    how = (f"language {language}" if language else "language detected on the piece (set it with --language)") + (
-        f", a {language} prompt with fillers" if prompt else ", no prompt")
+                                           "from": a.start, "to": a.end, "prompt": prompt, "model": label})
+    say_names(*said)
+    how = f"{label}, " + (f"language {language}" if language else "language detected (set it with --language)") + (
+        f", a {language} prompt with fillers" if prompt else "")
     print(f"{a.start:.2f}-{a.end:.2f} ({how}): {text}")
     for w in words:
         print(f"  {w['start']:8.2f} {w['end']:8.2f}  {w['text']}")
@@ -590,8 +707,12 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p):
-        p.add_argument("--model", help="faster-whisper model name or folder (default medium)")
-        p.add_argument("--compute", help="compute type (default int8)")
+        p.add_argument("--model", help="tinyasr, or a faster-whisper model name or folder (default: tinyasr for Russian, "
+                                       "medium for the rest)")
+        p.add_argument("--compute", default="int8", help="faster-whisper compute type (default int8)")
+        p.add_argument("--names", default="", help="names that will be said, as they are written: \"Acme, GitHub\"")
+        p.add_argument("--spelling", default="official", choices=spelling.MODES,
+                       help="names of the lists: as the owner writes them (default), in Russian letters, or as heard")
         p.add_argument("--language", help="language code, e.g. ru, en (default: detected)")
 
     p = sub.add_parser("full", help="the whole source -> edit/<id>/transcripts/<name>.json")
@@ -616,9 +737,6 @@ def main():
     p.add_argument("edit"); p.add_argument("--source", help="only this cut.json source name")
     p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_rate)
     a = ap.parse_args(argv)
-    if hasattr(a, "model"):  # asked for, or the default: only an asked one makes a cached transcript stale
-        a.asked_model = a.model is not None or a.compute is not None
-        a.model, a.compute = a.model or "medium", a.compute or "int8"
     a.fn(a)
 
 

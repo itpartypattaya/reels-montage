@@ -61,7 +61,7 @@ A few more things are in the kit and the references but not yet checked in a fin
 - `ffmpeg` and `ffprobe` 5.1 or newer (7.1 for HEIC photos; a full build with `zscale` for HDR video).
 - Node.js 18+ and a [Remotion](https://www.remotion.dev/) project. No project yet: `python scripts/kit.py new reels` creates one with the plugin's Remotion kit wired in, then run `npm install` in that folder. Remotion has its own license: free for individuals, non-profits and companies of up to 3 employees; a larger company (an agency, for example) needs a Remotion company license ([license terms](https://github.com/remotion-dev/remotion/blob/main/LICENSE.md)).
 - Python 3.9 or newer, for the plugin's scripts (rough cut, speech mask, visual plan, brands, cover, mastering), plus [Pillow](https://pypi.org/project/pillow/) (`pip install Pillow`) for contact sheets, covers and logos.
-- A word-level transcriber. The default is local [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper).
+- A word-level transcriber. The default is local: [TinyASR](https://github.com/dkaraush/tinyasr) for Russian (40 MB, `pip install wasmtime`; setup in `skills/it-reelsmaker/references/speech.md`), [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper) for other languages.
 
 Optional:
 - the YuNet face model and OpenCV, for face-aware layout (setup in `skills/it-reelsmaker/references/faces.md`);
@@ -138,8 +138,8 @@ What changed in each version is in [CHANGELOG.md](CHANGELOG.md). After an update
 The plugin collects nothing and has no server or telemetry. Your videos, transcripts and brand profiles stay in your project folder. Data leaves your computer only in these cases:
 
 - **Claude.** As with any use of Claude Code, the conversation goes to Anthropic. That includes transcripts, file excerpts and the frames Claude looks at, under your Claude account terms.
-- **A cloud transcriber.** Only if you choose one instead of local `faster-whisper`. Its own terms apply.
-- **Dependency and model downloads.** npm packages for Remotion and its own headless browser downloaded on the first render; Python packages such as faster-whisper, OpenCV and rembg (PyPI); Google Fonts loaded by `@remotion/google-fonts` at render time; and the models for the features you use — faster-whisper (Hugging Face), the YuNet face model (GitHub) and the rembg segmentation model (downloaded by rembg on first use).
+- **A cloud transcriber.** Only if you choose one instead of the local one. Its own terms apply.
+- **Dependency and model downloads.** npm packages for Remotion and its own headless browser downloaded on the first render; Python packages such as wasmtime, faster-whisper, OpenCV and rembg (PyPI); Google Fonts loaded by `@remotion/google-fonts` at render time; and the models for the features you use — TinyASR and the YuNet face model (GitHub), faster-whisper (Hugging Face) and the rembg segmentation model (downloaded by rembg on first use).
 
 Face detection only finds face boxes for layout. It does not identify people. Get consent from the people on camera before you publish.
 
